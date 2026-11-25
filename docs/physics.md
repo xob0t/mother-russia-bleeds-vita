@@ -225,3 +225,19 @@ For run 5, read `late`, `anim` and `update` and Character.LateUpdate / Enemy.Upd
 
 What to read: fps, frame, fixed and physics per setting; from MRB_PHYS, `steps_per_frame`, `speed` (the price of the cap), `skipped`, `fu` and `busy`.
 If the cap's slow-down shows (speed well under 1 in 5-5), `-mrb-max-steps 4` or `5` trades some of the frame rate back.
+
+## Status: paused (2026-11-25 ~09:45, user pause)
+
+Work stopped in the middle of the 30 Hz correctness task (the coordinator's request after the build-28 console A/B: ph3 gave 27.6 fps at 30 Hz and 31.3 at 25 Hz in 5-5, against 17.5 at 50 Hz).
+Done, in the tree, compiling (`uv run tools/rewrite.py` exit 0), not yet in any Vita build or test build:
+- `-mrb-fixed-hz <hz>|game` now applies only in the scenes of `-mrb-fixed-hz-scenes <a,b,...>|all` (PS Vita defaults: 30 Hz, scenes `5-5`; off the PS Vita: game, all). The rate is set again at each scene load (`MRB_PHYS scene ...: fixed step` line).
+- Rewriter pass `ScaleStepDelta`: the game's six per-step uses of the frame's delta (Character.UpdateBoxes: the hit shake's `body_vibration_time` and three pull lerps; Character.CheckFreeze's lerp; Corpse.FixedUpdate's slide friction) go through `PerfPhysicsStep.StepDelta`, scaled by fixed step / 0.02 (exactly 1 at 50 Hz).
+- `-mrb-knock-test <s>` (`tools/compat/PerfPhysicsKnock.cs`): knocks an idle AI character every s seconds with the game's `Character.HurtHard` ((12,12) and (20,8) in turn) and logs `MRB_KNOCK` distance, air time, recovery and peak.
+
+Audit findings so far (from the decompiled code):
+- Per step and rate-safe (they scale by Time.fixedDeltaTime): Character.FixedUpdate's friction, slash and slide-back decay, wind and suction; Weapon.FixedUpdate; Helicopter (AddForce, damping); Parallax and CameraFollowing lerps (per-second rate nearly equal).
+- Per step and rate-dependent: the six reads above (compensated). The game's OnTriggerStay2D damage (Machine, Train, Wave) is gated to once per overlap.
+- No Rigidbody2D interpolation on characters (only static floors and walls), and CameraFollowing moves the camera in FixedUpdate: at 30 Hz the picture moves 30 times a second, which shows only above 30 fps; hence the per-scene scope (5-5 runs below 30 fps; its crowd of 32-37 characters is unique: elsewhere at most 9 in the console logs).
+- Tunnelling: ejections set the Body's velocity directly, at most 20 units/s for characters and 30 for weapons; CheckWalls' linecast windows (1.0 and 1.5 units) still overlap from step to step at 30 Hz (0.67 and 1.0 units a step).
+
+Not done: the analysis of the two PC knock runs (`work/physics/pcruns/k50-output.txt`, `k30-output.txt`: 99 knocks each at 30 fps, no exception), a Vita3K check of a build with these changes, and the 5-5 fight at 30 Hz end to end; then the write-up and the console A/B list for the per-scene rate.

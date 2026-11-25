@@ -412,6 +412,18 @@ Live-switched through perf.txt, `-mrb-difficulty 3`, ARM 444 / GPU 222, depth ga
 - `-mrb-max-steps 2` buys 3-4 fps for 7% game slowdown in the heaviest seconds.
 - 4-3 isn't affected by the physics settings (about 1 fixed step a frame there).
 
+## Paused (2026-11-25 09:40, by the user)
+
+Console .151 left clean: game quit, `args.txt` empty, `perf.txt` and `lights.txt` removed, device lock released.
+Build 30 (23930cbf, copy in `work/perf/build-b30` with `il2cpp_b30.elf` as its symbols) is installed on the console.
+
+The build-30 session (`work/perf/session-b30.sh`) was stopped part-way:
+- done: sync; `ph5-55-late` (the physics agent's LateUpdate/Update/anim idle gates; log in `work/perf/runs/ph5-55-late`, not yet read out for the physics agent);
+- interrupted: `st30-55-update`, the 5-5 stall sample in the Update phase. The sample itself fired (a new dump on the console, `psp2core-1795588722-0x00031e3227-eboot.bin.psp2dmp`, 09:38:59 local), but it wasn't pulled: `uv run tools/vita.py crashes --pull --name psp2core-1795588722-0x00031e3227-eboot.bin.psp2dmp --build work/perf/build-b30`, then `uv run tools/perf_stack.py work/vita/dumps/<dump> --build work/perf/build-b30`;
+- not run: `st30-55-prerender` (the second 5-5 stall sample) and the Rewired direct re-check (`TAG=4 bash work/perf/session-direct.sh`; if clean, make `-mrb-rewired-direct on` the PS Vita default in tools/compat/PerfInput.cs).
+
+Still to do after that: the 2-2 lighting A/B and the 5-2/8-1 list-cost runs on build 31 (docs/lighting.md: l22-game, l22-onepass, l22-list, l22-list8, l22-onepass-nofx, plus 5-2 and 8-1 on defaults).
+
 ## Status (2026-11-24 22:40, console paused by the user)
 
 Where the frame goes now, Level 4-3 at ARM 444 / GPU 222 on build 13: about 62 ms (16 fps). uGUI's per-frame HUD rebuild and batching are 33 ms of it, the rest is the game's scripts (about 8 ms), the fixed steps (about 6 ms at this frame rate), camera submission (3 ms), Animators (2 ms) and the engine's renderer updates.

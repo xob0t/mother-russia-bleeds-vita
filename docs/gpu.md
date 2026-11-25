@@ -175,6 +175,48 @@ Particle systems are one draw each, so particles cost fill, not draws; the lit o
 - **Render target switches.** One a frame with BrightnessContrastGamma (none with `auto`), plus one with the depth texture after a sun-shaft pulse (none with `auto`), plus one with `-mrb-gpu-res`.
 - **The Menu.** 27 fps with 19.5 ms of prerender and no world sprites; its UI overdraw is only 1.6 layers (counted with `-mrb-gpu-overdraw-ui`), so its cost is CPU-side too (58 UI Animators, canvas rebuilds), not GPU.
 
+## Berserk's camera effects (in progress, paused 2026-11-25)
+
+`CameraZoom.ActiveBerserk` enables three full-screen effects on the main camera for the whole Berserk: GlitchEffect, ColorCorrectionRamp and Colorful's LensDistortionBlur (Distortion swinging 0 to -0.2, Quality Medium = 8 taps; every scene's camera has the same settings, displacement map unset).
+Cost per pixel at 960x544 (psp2shaderperf on the PS Vita programs; `work/scratch/gpu/fx_cost.py`, `lens_cost.py` for the loop unrolled at 8 taps):
+
+| Pass | ALU cycles | texture reads |
+|---|--:|--:|
+| GlitchShader | 17 | 3 |
+| Color Correction Effect (ramp) | 9 | 4 |
+| LensDistortionBlur, 8 taps | 40 | 8 (dependent) |
+| game total, 3 passes (3 render targets, plus the camera's) | 66 | 15 |
+| merged (`-mrb-gpu-berserk merged`), 1 pass | 37 | 7 |
+| lite (`-mrb-gpu-berserk lite`), 1 pass | 25 | 5 |
+
+At one cycle a pixel ~ 0.15 ms with all 16 pipes busy, the game's set is ~10 ms of ALU plus two more render-target round trips (~4 MB each); merged ~5.5 ms in one pass, lite ~3.7 ms.
+Whether that shows in the frame depends on whether 2-2 under Berserk is GPU-bound (4-3 and 3-2 were not): the console A/B below decides.
+
+The `depth=1` in the lighting agent's 2-2 probe isn't Berserk's: none of the three effects asks for a depth texture (ColorCorrectionRamp and GlitchEffect are ImageEffectBase). It is SunshaftEffect's flag left on after a pulse (`-mrb-gpu-depth game` keeps it). `-mrb-gpu-depth auto` was reworked to be safe and stays off by default: the flag now follows the effect right before each camera culls (Camera.onPreCull), so a pulse enabled during a frame gets that frame's depth texture before its OnRenderImage samples it; it is never cleared while the effect is enabled.
+
+**Built (tools/compat/PerfGpuBerserk.cs, `-mrb-gpu-berserk game|merged|lite`, PS Vita default merged; `rewrite.py` exit 0):**
+
+- Just before the camera culls, while the game has ColorCorrectionRamp and LensDistortionBlur enabled, the three are disabled for that render and a component on the camera draws one pass; at the end of the frame (WaitForEndOfFrame) the game's enabled flags are put back, so CameraZoom always sees its own state. Not at onPostRender: a camera's OnRenderImage runs after it.
+- The pass is a SubShader at LOD 100 of the game's `Hidden/Colorful/LensDistortionBlur` (`tools/shaders/vita_gpu.py`, tag `MrbBerserk`), chosen by `Shader.maximumLOD` for that render only and put back at the end of the frame. If the build's shader lacks it (tag missing), the switch logs a warning and falls back to `game`.
+- merged: 3 blur taps at k = 0, (N-1)/2, N-1 of the game's N (instead of N), the glitch's red/blue shift and 1.2 gain from one more tap while its filterRadius is positive (GlitchEffect's random state machine is run in C# as its OnRenderImage would), then the ramp per channel. lite: the middle tap only (the zoom, no blur). Order differs from the game's (glitch, ramp, blur): blur average, shift, ramp.
+- Nothing is released: the material is made once and kept, the ramp is the game's texture, and the render textures are Unity's image-effect chain.
+- `translate.py` rerun (Sprites/Default unchanged; LensDistortionBlur gains the SubShader and two hidden properties); `check_compile.py --scene berserk --project work/gputest`: 103/103, 0 errors, 540 programs.
+
+**Where it stopped.**
+The Vita3K run of the test player (`check_compile.py --scene berserk`: the game's three effects as decompiled copies, over clean PC frames of 2-2 and 5-2, cycling off / game / merged / lite every 6 s, distortion held at -0.2) finished on green as `/opt/vita3k/out/20261125-073638-i32` (45 shots); its shots aren't fetched or reviewed yet, and `check_d3d.py` hasn't been rerun since the SubShader was added.
+Still to do: review those shots against the PC's own Berserk frame (`work/scratch/gpu/pc_berserk_2-2.png`); Vita3K shots of the installed game's Berserk for "before" (by title ID, 2-2 and one other level); run `check_d3d.py`; then the console A/B below.
+
+**Console A/B (perf.py style, once a build has PerfGpuBerserk and the retranslated shader):**
+
+```
+# 2-2 with the bot, which berserks often; the switch flips every 40 s through lights.txt
+uv run tools/perf.py run berserk-22 --seconds 330 --wait 1500   --live "40:lights.txt:-mrb-gpu-berserk merged" --live "80:lights.txt:-mrb-gpu-berserk game"   --live "120:lights.txt:-mrb-gpu-berserk lite" --live "160:lights.txt:-mrb-gpu-berserk game"   --live "200:lights.txt:-mrb-gpu-berserk merged" --live "240:lights.txt:"   -- -mrb-level 2-2 -mrb-autoplay -mrb-god -mrb-heartbeat 2 -mrb-phases -mrb-gpu-berserk game -mrb-gpu-probe 5 -mrb-shots 20
+# is Berserk GPU-bound at all: the same with the GPU clock halved while it is on
+uv run tools/perf.py run berserk-22-gpu --seconds 250 --wait 1500   --live "40:perf.txt:-mrb-gpu-mhz 111" --live "120:perf.txt:"   -- -mrb-level 2-2 -mrb-autoplay -mrb-god -mrb-heartbeat 2 -mrb-phases -mrb-gpu-berserk game -mrb-gpu-probe 5
+```
+
+Read it with `python work/scratch/gpu/split.py <run>/pull/log.txt`, keeping only beats near a probe line with `fx=...GlitchEffect+ColorCorrectionRamp+LensDistortionBlur` (the probe runs before rendering, so it shows the game's flags in every mode; the mode is the segment's `berserk=`), since the bot isn't berserk all the time; the `MRB_GPU berserk <mode> on/off` lines mark each Berserk.
+
 ## Recommended PS Vita defaults
 
 - `-mrb-gpu-depth auto`: off by default since build 25's crash audit (docs/loading.md, "Texture lifetimes"). No visual change when on.
