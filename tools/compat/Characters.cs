@@ -1,0 +1,203 @@
+using System.Linq;
+using UnityEngine;
+
+// The four playable characters, loaded when the game first needs one (the asset side: tools/rewriter/
+// character_assets.py; the rewriter pass LoadCharactersOnDemand, rewriter/Passes.cs; docs/code.md).
+// Every level's GameManager listed all four characters' prefabs and spawn prefabs (player_prefabs,
+// player_spawn_prefabs), so each level loaded all four, and its static copy (current_player_prefabs,
+// current_player_spawn_prefabs, cloned at the first level) kept them until the menu. In the PS Vita project the
+// prefabs live in Resources/MrbPlayers and the scenes' entries are empty; the game's reads of the four arrays come
+// here:
+// - a read of player_prefabs[i] or player_spawn_prefabs[i] answers the scene's entry, or when it is empty the prefab
+//   loaded by name (Prefab);
+// - the static copy is made of markers, not of the scene's entries (CurrentArray): in it the game sets an entry to
+//   null when the character is taken (SelectPlayer) and puts it back when it is free again (ReAddPlayer), so "not
+//   loaded yet" is a marker, a hidden GameObject, and null keeps meaning taken. A read of an entry for its object
+//   loads the marker's character (Current); the game's null tests read the entry as it is;
+// - where the game only stores or passes an entry without using it (ReAddPlayer, the unused prefab argument of
+//   PlayerSelection.Init) it gets the marker (Unloaded), so nothing loads;
+// - going back to the menu (GameManager.ResetPlayers, which drops the static copy) drops the loaded prefabs, and the
+//   Loading scene's single load unloads the ones nothing uses.
+// With the game's own data (the PC game: the scenes' entries are there) every rule answers what the game read.
+// MRB_CHARACTERS lines log each load, and with -mrb-char-census the loaded characters' textures at each level.
+namespace MrbCompat
+{
+    public static class Characters
+    {
+        // Character index -> prefab names in Resources/MrbPlayers (character_assets.CHARACTERS).
+        static readonly string[] Prefabs = { "SergueiPrefab", "IvanPrefab", "NatashaPrefab", "BorisPrefab" };
+        static readonly string[] Spawns = { "SergeiSpawnPrefab", "IvanSpawnPrefab", "NatashaSpawnPrefab", "BorisSpawnPrefab" };
+        const string Folder = "MrbPlayers/";
+
+        static readonly GameObject[] loaded = new GameObject[4], loadedSpawns = new GameObject[4];
+        static GameObject marker;
+
+        static GameObject Marker
+        {
+            get
+            {
+                if (marker == null)
+                {
+                    marker = new GameObject("MrbCharacterNotLoaded");
+                    marker.SetActive(false);
+                    marker.hideFlags = HideFlags.HideAndDontSave;
+                    Object.DontDestroyOnLoad(marker);
+                }
+                return marker;
+            }
+        }
+
+        // -mrb-chars-simulate (for the PC game, whose scenes still list the characters): every rule acts as if the
+        // scenes' entries were empty, and "loading" takes the prefab from the scene's array instead of Resources. The
+        // markers, the null tests, the loads and the release then run as on the PS Vita; the memory doesn't change.
+        static bool? simulate;
+        static readonly GameObject[][] store = new GameObject[2][];
+
+        static bool Simulate
+        {
+            get
+            {
+                if (simulate == null) simulate = System.Array.IndexOf(Platform.Args, "-mrb-chars-simulate") >= 0;
+                return simulate.Value;
+            }
+        }
+
+        static GameObject Load(int index, bool spawn)
+        {
+            if (index < 0 || index >= Prefabs.Length) return null;
+            GameObject[] cache = spawn ? loadedSpawns : loaded;
+            if (cache[index] != null) return cache[index];
+            string name = (spawn ? Spawns : Prefabs)[index];
+            float started = Time.realtimeSinceStartup;
+            GameObject[] scene = store[spawn ? 1 : 0];
+            cache[index] = Simulate ? (scene == null ? null : scene[index])
+                                    : Resources.Load(Folder + name, typeof(GameObject)) as GameObject;
+            Debug.Log("MRB_CHARACTERS loaded " + name + " in " + ((Time.realtimeSinceStartup - started) * 1000f).ToString("F0") + " ms" +
+                      (cache[index] == null ? " (MISSING from Resources/" + Folder + ")" : ""));
+            return cache[index];
+        }
+
+        // player_prefabs[index] / player_spawn_prefabs[index]: the scene's entry, else the prefab loaded.
+        public static GameObject Prefab(GameObject[] array, int index, bool spawn)
+        {
+            if (Simulate) store[spawn ? 1 : 0] = array;
+            GameObject entry = Simulate ? null : array[index];
+            return entry != null ? entry : Load(index, spawn);
+        }
+
+        // The static copy, made where the game clones player_prefabs (or player_spawn_prefabs): the clone itself when
+        // the scene has its entries, else a marker per character.
+        public static object CurrentArray(object clone, bool spawn)
+        {
+            var array = clone as GameObject[];
+            if (Simulate && array != null) store[spawn ? 1 : 0] = array;
+            if (array == null || (!Simulate && array.Any(entry => entry != null))) return clone;
+            return Enumerable.Repeat(Marker, array.Length).ToArray();
+        }
+
+        // current_player_prefabs[index] / current_player_spawn_prefabs[index] read for its object: null (taken) stays
+        // null, a marker becomes its character.
+        public static GameObject Current(GameObject[] array, int index, bool spawn)
+        {
+            GameObject entry = array[index];
+            if (entry != null && entry == marker) return Load(index, spawn);
+            return entry;
+        }
+
+        // player_prefabs[index] stored or passed without being used: the scene's entry, else the marker.
+        public static GameObject Unloaded(GameObject[] array, int index, bool spawn)
+        {
+            GameObject entry = Simulate ? null : array[index];
+            return entry != null ? entry : Marker;
+        }
+
+        // GameManager.ResetPlayers, which drops the static copy (back to the menu).
+        public static void Release()
+        {
+            int count = loaded.Count(p => p != null) + loadedSpawns.Count(p => p != null);
+            if (count > 0) Debug.Log("MRB_CHARACTERS released " + count + " prefabs");
+            for (int i = 0; i < loaded.Length; i++) loaded[i] = loadedSpawns[i] = null;
+            store[0] = store[1] = null;
+        }
+
+        static bool? censusFlag;
+
+        // -mrb-chars-bot <1-4> (a test of co-op): each GameManager.LoadLevel of a level, while player 1 is set and player
+        // 2 isn't, makes player 2 a bot with that character (PlayerPrefs Player2, Bot2, Syringe2, as the player
+        // selection's ADD A BOT does), so the level spawns it through SpawnNewPlayer.
+        static int cycle;
+
+        public static void TestBot(string level)
+        {
+            // -mrb-chars-cycle (a test of switching): each level loaded from the menu gives player 1 the next character.
+            if (System.Array.IndexOf(Platform.Args, "-mrb-chars-cycle") >= 0 && level != "Menu" && level != "Loading" &&
+                PlayerPrefs.GetInt("Player1", -1) != -1 && UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == "Menu")
+            {
+                PlayerPrefs.SetInt("Player1", cycle % 4 + 1);
+                Debug.Log("MRB_CHARACTERS test cycle: player 1 is character " + (cycle % 4 + 1) + " for " + level);
+                cycle++;
+            }
+            string value = Platform.Value("-mrb-chars-bot");
+            int character;
+            if (value == null || !int.TryParse(value, out character) || level == "Menu" || level == "Loading") return;
+            if (PlayerPrefs.GetInt("Player1", -1) == -1 || PlayerPrefs.GetInt("Player2", -1) != -1) return;
+            PlayerPrefs.SetInt("Player2", Mathf.Clamp(character, 1, 4));
+            PlayerPrefs.SetInt("Bot2", 1);
+            PlayerPrefs.SetInt("Syringe2", 0);
+            Debug.Log("MRB_CHARACTERS test bot: player 2 is character " + character + " for " + level);
+        }
+
+        static string censusScene;
+        static float censusSince;
+
+        // -mrb-char-census: 5 s into each scene (GameManager.Update calls this each frame), the loaded textures of each
+        // character, their count and size (width x height x 4 bytes, the uncompressed size: a comparison, not the
+        // memory used).
+        public static void Census(string scene)
+        {
+            if (censusFlag == null) censusFlag = System.Array.IndexOf(Platform.Args, "-mrb-char-census") >= 0;
+            if (!censusFlag.Value) return;
+            float now = Time.realtimeSinceStartup;
+            if (scene != censusScene)
+            {
+                censusScene = scene;
+                censusSince = now;
+                return;
+            }
+            if (censusSince < 0 || now - censusSince < 5f) return;
+            censusSince = -1;
+            // The characters' textures by name: Serguei_*, Ivan_*, Natasha_*, and J4_* for Boris (the game's "player 4").
+            string[] names = { "SERGUEI", "IVAN", "NATASHA", "J4_" };
+            int[] counts = new int[4];
+            long[] bytes = new long[4];
+            foreach (Texture2D texture in Resources.FindObjectsOfTypeAll<Texture2D>())
+            {
+                string name = texture.name.ToUpperInvariant();
+                for (int i = 0; i < names.Length; i++)
+                    if (name.StartsWith(names[i]))
+                    {
+                        counts[i]++;
+                        bytes[i] += (long)texture.width * texture.height * 4;
+                    }
+            }
+            Debug.Log("MRB_CHAR_CENSUS scene=" + scene + " " + string.Join(" ", names.Select((n, i) => n + "=" + counts[i] + "/" + (bytes[i] / 1048576.0).ToString("F1") + "MB").ToArray()) +
+                      " players=" + Players());
+        }
+
+        // GameManager.players' characters (Player.char_name, is_bot), by reflection: MrbCompat doesn't reference the game.
+        static string Players()
+        {
+            try
+            {
+                System.Type manager = System.AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("GameManager", false)).FirstOrDefault(t => t != null);
+                var players = manager.GetField("players", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).GetValue(null) as System.Array;
+                return string.Join(",", players.Cast<object>().Where(p => p != null && !p.Equals(null)).Select(p =>
+                    p.GetType().GetField("char_name").GetValue(p) + ((bool)p.GetType().GetField("is_bot").GetValue(p) ? "(bot)" : "")).ToArray());
+            }
+            catch (System.Exception exception)
+            {
+                return "? (" + exception.GetType().Name + ")";
+            }
+        }
+    }
+}

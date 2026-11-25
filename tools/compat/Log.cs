@@ -1,0 +1,115 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Threading;
+using UnityEngine;
+
+// The player's log on the PS Vita, where Unity's log goes only to a development kit's console: every message
+// goes to ux0:data/MRB/log.txt (the run before in log.prev.txt), which Vita3K's tests read back from its ux0.
+// Errors and exceptions carry their stack traces; a message repeated back to back is one line with a count;
+// nothing more is written once the file reaches MaxBytes, so an error every frame can't fill the card.
+// A thread of its own writes and flushes the lines (a write to the memory card can take seconds, and the
+// main thread logs), at least every FlushMs; a crash loses at most that much.
+// Installed before the first scene loads, from MrbCompat itself: nothing in the game calls it.
+namespace MrbCompat
+{
+    public static class Log
+    {
+        const long MaxBytes = 8 << 20;
+        const int FlushMs = 500;
+
+        static readonly object gate = new object();
+        static readonly Queue<string> pending = new Queue<string>();
+        static StreamWriter writer;
+        static string last;
+        static int repeats;
+        static long written;
+        static bool full;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+        static void Install()
+        {
+            if (!Platform.Vita || writer != null) return;
+            try
+            {
+                string folder = Platform.Folder();
+                string path = folder + "/log.txt", previous = folder + "/log.prev.txt";
+                if (File.Exists(path))
+                {
+                    if (File.Exists(previous)) File.Delete(previous);
+                    File.Move(path, previous);
+                }
+                writer = new StreamWriter(path, false, new UTF8Encoding(false));
+                writer.WriteLine("Mother Russia Bleeds, Unity " + Application.unityVersion + ", " + Application.platform +
+                                 ", started " + DateTime.Now.ToString("s") + ", args: " + string.Join(" ", Platform.Args));
+                writer.Flush();
+                new Thread(WriteLines) { IsBackground = true, Name = "MrbLog" }.Start();
+                Application.logMessageReceivedThreaded += Received;
+            }
+            catch (Exception exception)
+            {
+                writer = null;
+                Debug.LogWarning("MrbCompat: no log file in " + Platform.DataFolder + ": " + exception.Message);
+            }
+        }
+
+        static void Received(string message, string stack, LogType type)
+        {
+            string entry = type == LogType.Log || type == LogType.Warning
+                ? (type == LogType.Warning ? "Warning: " : "") + message
+                : type + ": " + message + "\n" + stack;
+            lock (gate)
+            {
+                if (full) return;
+                if (entry == last)
+                {
+                    repeats++;
+                    return;
+                }
+                if (repeats > 0) Queue("  (the line above " + repeats + " more times)");
+                last = entry;
+                repeats = 0;
+                Queue(Time.realtimeSinceStartup.ToString("F2") + " " + entry.TrimEnd());
+            }
+        }
+
+        // Under gate.
+        static void Queue(string line)
+        {
+            written += line.Length + 1;
+            if (written > MaxBytes)
+            {
+                full = true;
+                line = "(log full)";
+            }
+            pending.Enqueue(line);
+            Monitor.Pulse(gate);
+        }
+
+        static void WriteLines()
+        {
+            var lines = new List<string>();
+            while (true)
+            {
+                lock (gate)
+                {
+                    if (pending.Count == 0) Monitor.Wait(gate, FlushMs);
+                    lines.AddRange(pending);
+                    pending.Clear();
+                }
+                if (lines.Count == 0) continue;
+                try
+                {
+                    foreach (string line in lines) writer.WriteLine(line);
+                    writer.Flush();
+                }
+                catch (Exception)
+                {
+                    return;  // the card is gone or full: nothing left to report to
+                }
+                lines.Clear();
+            }
+        }
+    }
+}

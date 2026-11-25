@@ -1,0 +1,263 @@
+using System;
+using UnityEngine;
+
+// -mrb-gpu-res native|<w>x<h>|<scale> (docs/gpu.md): the main camera renders into a render texture of that size, and a
+// presenting camera, right after it, draws the texture over the screen area the main camera had (one textured quad,
+// point or bilinear, -mrb-gpu-res-filter). The main camera's ScreenSpaceCamera canvases (the HUD, the menus) render
+// into the texture with it, at its resolution. Its rect, which CameraZoom letterboxes to 16:9 (960x540 of 960x544),
+// becomes the whole texture while scaled, and the presenter clears the rest of the screen to black. The canvases'
+// CanvasScalers are adjusted so the UI keeps its size on screen (ScaleCanvases).
+// Graphics.Blit to null can't present here: with Camera.main rendering to a texture, Unity sends a null destination
+// to that texture. So the presenter draws the quad in its OnPostRender with Graphics.DrawTexture.
+namespace MrbCompat
+{
+    public class PerfGpuRes : MonoBehaviour
+    {
+        static PerfGpuRes presenter;
+        static Camera main;
+        static RenderTexture texture;
+        static Rect gameRect = new Rect(0f, 0f, 1f, 1f);
+        static Material material;
+        static string described = "native";
+
+        public static string Described
+        {
+            get { return described; }
+        }
+
+        internal static void SceneLoaded()
+        {
+            // The scene's camera is a new one; the old one went with its scene, and its canvases with it (a canvas kept
+            // across scenes, such as the game's _Global, stays scaled and stays listed).
+            main = null;
+            var gone = new System.Collections.Generic.List<int>();
+            foreach (var pair in canvases)
+                if (pair.Value.canvas == null) gone.Add(pair.Key);
+            foreach (int id in gone) canvases.Remove(id);
+        }
+
+        internal static void Update(PerfGpu.Settings settings)
+        {
+            try
+            {
+                if (settings == null || !settings.Scaled)
+                {
+                    Stop();
+                    return;
+                }
+                Camera camera = Camera.main;
+                if (camera == null || (camera.targetTexture != null && camera.targetTexture != texture))
+                {
+                    // No main camera, or one the game itself renders to a texture: leave it.
+                    if (presenter != null) presenter.cam.enabled = false;
+                    return;
+                }
+                if (camera != main)
+                {
+                    if (main != null) Release(main);
+                    main = camera;
+                    gameRect = camera.rect;
+                }
+                // CameraZoom.Start sets the rect after the scene loads; take the game's latest as the area to present to.
+                if (camera.rect != new Rect(0f, 0f, 1f, 1f))
+                {
+                    gameRect = camera.rect;
+                    camera.rect = new Rect(0f, 0f, 1f, 1f);
+                }
+                int width, height;
+                if (settings.width > 0)
+                {
+                    width = settings.width;
+                    height = settings.height;
+                }
+                else
+                {
+                    float scale = settings.pixel ? PixelScale() : settings.scale;
+                    width = Mathf.Max(64, Mathf.RoundToInt(Screen.width * gameRect.width * scale));
+                    height = Mathf.Max(64, Mathf.RoundToInt(Screen.height * gameRect.height * scale));
+                }
+                FilterMode filter = settings.filter == "point" ? FilterMode.Point : FilterMode.Bilinear;
+                if (texture == null || texture.width != width || texture.height != height)
+                {
+                    if (texture != null)
+                    {
+                        camera.targetTexture = null;
+                        texture.Release();
+                        UnityEngine.Object.Destroy(texture);
+                    }
+                    // 24-bit depth gives a stencil buffer too (the game's Sprites/Stencil Mask shaders).
+                    texture = new RenderTexture(width, height, 24, RenderTextureFormat.Default);
+                    texture.name = "MrbGameView";
+                    texture.Create();
+                    Debug.Log("MRB_GPU res " + width + "x" + height + " (screen " + Screen.width + "x" + Screen.height + ", game rect " + gameRect + ") " + filter);
+                }
+                texture.filterMode = filter;
+                if (camera.targetTexture != texture) camera.targetTexture = texture;
+                ScaleCanvases(camera, (float)width / (Screen.width * gameRect.width));
+                described = width + "x" + height + " " + filter;
+                Presenter().Show(camera.depth);
+            }
+            catch (Exception exception)
+            {
+                Debug.LogError("MRB_GPU res failed: " + exception);
+                Stop();
+            }
+        }
+
+        // Unity 5.3's CanvasScaler sizes a canvas from Screen.width/height, not from its camera's target, so a
+        // ScreenSpaceCamera canvas on the scaled camera would come out 1/scale too large: its scaler's reference
+        // resolution (or its scale factor) is scaled to match while the camera renders to the texture.
+        class CanvasOriginal
+        {
+            public Canvas canvas;
+            public UnityEngine.UI.CanvasScaler scaler;
+            public Vector2 reference;
+            public float factor;
+        }
+
+        static readonly System.Collections.Generic.Dictionary<int, CanvasOriginal> canvases = new System.Collections.Generic.Dictionary<int, CanvasOriginal>();
+        static float nextCanvasScan, canvasScale = 1f;
+
+        static void ScaleCanvases(Camera camera, float scale)
+        {
+            float now = Time.realtimeSinceStartup;
+            if (now < nextCanvasScan && scale == canvasScale) return;
+            nextCanvasScan = now + 0.5f;
+            if (scale != canvasScale) RestoreCanvases();
+            canvasScale = scale;
+            foreach (Canvas canvas in UnityEngine.Object.FindObjectsOfType<Canvas>())
+            {
+                if (!canvas.isRootCanvas || canvas.renderMode != RenderMode.ScreenSpaceCamera || canvas.worldCamera != camera) continue;
+                if (canvases.ContainsKey(canvas.GetInstanceID())) continue;
+                CanvasOriginal original = new CanvasOriginal { canvas = canvas, scaler = canvas.GetComponent<UnityEngine.UI.CanvasScaler>() };
+                if (original.scaler != null && original.scaler.enabled)
+                {
+                    original.reference = original.scaler.referenceResolution;
+                    original.factor = original.scaler.scaleFactor;
+                    if (original.scaler.uiScaleMode == UnityEngine.UI.CanvasScaler.ScaleMode.ScaleWithScreenSize)
+                        original.scaler.referenceResolution = original.reference / scale;
+                    else if (original.scaler.uiScaleMode == UnityEngine.UI.CanvasScaler.ScaleMode.ConstantPixelSize)
+                        original.scaler.scaleFactor = original.factor * scale;
+                    else continue;
+                }
+                else
+                {
+                    original.scaler = null;
+                    original.factor = canvas.scaleFactor;
+                    canvas.scaleFactor = original.factor * scale;
+                }
+                canvases[canvas.GetInstanceID()] = original;
+            }
+        }
+
+        static void RestoreCanvases()
+        {
+            foreach (CanvasOriginal original in canvases.Values)
+            {
+                if (original.canvas == null) continue;
+                if (original.scaler == null) original.canvas.scaleFactor = original.factor;
+                else if (original.scaler.uiScaleMode == UnityEngine.UI.CanvasScaler.ScaleMode.ScaleWithScreenSize)
+                    original.scaler.referenceResolution = original.reference;
+                else original.scaler.scaleFactor = original.factor;
+            }
+            canvases.Clear();
+            canvasScale = 1f;
+        }
+
+        // The game's art is drawn at 4 texels per art pixel for 1080p with the camera at 5.4: 2 screen pixels per art pixel
+        // at 960x544, so 0.5 keeps every art pixel. Unzoomed scenes (CameraZoom.default_size 6.75) show it at 1.6 pixels:
+        // 0.625. The size is the scene's default, not the zooms' (fatalities, pulses), so the texture isn't remade.
+        static System.Reflection.FieldInfo defaultSize;
+        static bool lookedUp;
+        static float pixelScale = 0.5f, nextPixelScale;
+
+        static float PixelScale()
+        {
+            // Read once a second (a boxed float): CameraZoom.Start sets it some frames into a scene.
+            if (Time.realtimeSinceStartup < nextPixelScale) return pixelScale;
+            nextPixelScale = Time.realtimeSinceStartup + 1f;
+            if (!lookedUp)
+            {
+                lookedUp = true;
+                foreach (System.Reflection.Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    Type zoom = assembly.GetType("CameraZoom", false);
+                    if (zoom == null) continue;
+                    defaultSize = zoom.GetField("default_size", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                    break;
+                }
+            }
+            float size = defaultSize != null ? (float)defaultSize.GetValue(null) : 5.4f;
+            return pixelScale = size > 6f ? 0.625f : 0.5f;
+        }
+
+        static void Release(Camera camera)
+        {
+            RestoreCanvases();
+            if (camera == null) return;
+            if (camera.targetTexture == texture) camera.targetTexture = null;
+            camera.rect = gameRect;
+        }
+
+        static void Stop()
+        {
+            if (texture == null && presenter == null) return;
+            Release(main);
+            main = null;
+            if (presenter != null) presenter.cam.enabled = false;
+            if (texture != null)
+            {
+                texture.Release();
+                UnityEngine.Object.Destroy(texture);
+                texture = null;
+                Debug.Log("MRB_GPU res native");
+            }
+            described = "native";
+        }
+
+        static PerfGpuRes Presenter()
+        {
+            if (presenter != null) return presenter;
+            GameObject holder = new GameObject("MrbPresent");
+            holder.hideFlags = HideFlags.HideAndDontSave;
+            DontDestroyOnLoad(holder);
+            Camera cam = holder.AddComponent<Camera>();
+            cam.cullingMask = 0;
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = Color.black;
+            cam.orthographic = true;
+            cam.useOcclusionCulling = false;
+            cam.hdr = false;
+            presenter = holder.AddComponent<PerfGpuRes>();
+            presenter.cam = cam;
+            // Unity's own blit shader (Graphics.Blit's; no blending), else Sprites/Default (texture times the white vertex
+            // colour, premultiplied by its alpha, which the camera's opaque clear leaves at 1).
+            Shader shader = Shader.Find("Hidden/BlitCopy") ?? Shader.Find("Sprites/Default");
+            material = new Material(shader);
+            material.hideFlags = HideFlags.HideAndDontSave;
+            Debug.Log("MRB_GPU res presenter draws with " + shader.name);
+            return presenter;
+        }
+
+        Camera cam;
+
+        void Show(float mainDepth)
+        {
+            // Right after the main camera, before any other camera that draws over the screen.
+            cam.depth = mainDepth + 0.01f;
+            cam.enabled = true;
+        }
+
+        void OnPostRender()
+        {
+            if (texture == null) return;
+            Rect area = new Rect(gameRect.x * Screen.width, gameRect.y * Screen.height, gameRect.width * Screen.width, gameRect.height * Screen.height);
+            GL.PushMatrix();
+            GL.LoadPixelMatrix(0f, Screen.width, Screen.height, 0f);
+            // White: DrawTexture's default colour is the GUI's half grey.
+            Graphics.DrawTexture(new Rect(area.x, Screen.height - area.yMax, area.width, area.height), texture, new Rect(0f, 0f, 1f, 1f), 0, 0, 0, 0,
+                                 Color.white, material);
+            GL.PopMatrix();
+        }
+    }
+}

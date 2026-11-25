@@ -1,0 +1,134 @@
+# Test and diagnostics harness
+
+MrbCompat's `Diag*` files (`tools/compat/Diag*.cs`) and the rewriter's diag passes (`tools/rewriter/DiagPasses.cs`) let a run start a level, play it, measure it and photograph it with nobody at the pad.
+They are in every build the rewriter makes, the PS Vita build included, and do nothing until a flag asks for them.
+Prose here is one sentence per line.
+
+## Where the flags come from
+
+The PC player takes them on its command line.
+On the PS Vita the player reads `ux0:data/MRB/args.txt`: one line, words split at whitespace, the same syntax as a command line (`Platform.Args`).
+On the console `uv run tools/vita.py args <flags>` writes it, and `vita.py args` with no flags empties it (docs/vita.md); in Vita3K it is the instance's `ux0-data/MRB/args.txt`.
+Scene names have spaces, so write them with `_` (`Level_3-2`), short (`3-2`, `s4` for Survival 4, `tutorial`) or as their build index (0-48, list below).
+The file isn't consumed: every launch runs with it until it is emptied or deleted, which gives the game as shipped.
+With no harness flag, `DiagFlags.Install` looks at the arguments once and returns; no object is made and no frame is touched.
+The hooks the rewriter adds to the game's code each return at once, and the timing hooks are one static bool read per call.
+With flags, the first lines in the log are `MRB_DIAG flags: ...` (everything given) and `MRB_DIAG running: ...`.
+The log is `ux0:data/MRB/log.txt` on the PS Vita (`tools/compat/Log.cs`) and `Mother Russia Bleeds_Data/output_log.txt` in the PC copy.
+
+## Flags
+
+| Flag | What it does | Cost | File |
+| --- | --- | --- | --- |
+| `-mrb-heartbeat <s>` | Every s seconds `MRB_HB t= scene= fps= ms_avg= ms_max= frames_over_16.7= gc_count= mono_heap= used_heap= free_main= free_cdram= free_phys=`. Frame times are wall-clock between Updates; frames_over_16.7 counts frames over 17.7 ms (a missed vsync with 1 ms of jitter); gc_count is collections since the last line; sizes in MB: `Profiler.GetMonoHeapSize` (0 in a release player, PC or PS Vita), `GC.GetTotalMemory` (the managed heap in use), and the PS Vita's `UnityEngine.PSVita.Diagnostics.GetFreeMemoryLPDDR/CDRAM/PHYSCONT` (-1 elsewhere). Those three exist only in the PS Vita player's UnityEngine, and the player build strips them when only reflection reaches them (seen in Vita3K), so `AddVitaMemoryReaders` gives the game assembly a class `MrbDiagVita` that calls them directly. Also, with any harness flag: `MRB_LOAD scene= ms=` (GameManager.LoadLevel to the scene's GameManager.InitAwake), `MRB_START scene= s=` (to InitStart, play begins) and `MRB_HITCH t= scene= ms= loading=` for every frame over 100 ms. | A stopwatch read a frame; one log line per beat. | DiagHeartbeat.cs, DiagLevels.cs |
+| `-mrb-level <scene>` | Starts that scene from the menu with player 1, the way the menu's story and survival modes do: `GameManager.ResetVariables`, PlayerPrefs `Player1` (character) and `Syringe1`, `Toolbox.difficulty`, `Menu.current_mode` and `current_level_index`, `FadeInOut.first_start`, `Init`, then `GameManager.LoadLevel`, through the Loading scene. It waits until the menu has run for 1.5 s. | Reflection once. | DiagLevels.cs |
+| `-mrb-difficulty <1-3\|easy\|normal\|hard>` | The difficulty a jump or sweep plays at (the save's otherwise). | | DiagLevels.cs |
+| `-mrb-char <1-4>` | Player 1's character: 1 Sergei (default), 2 Ivan, 3 Natasha, 4 Boris. | | DiagLevels.cs |
+| `-mrb-sweep <s>` | Every playable scene in build order (1 Tutorial to 45 Survival 9), each for s seconds after it starts, back through the menu in between (`GameManager.LaunchReturnToMenu`, the pause menu's path). One `MRB_SWEEP` line per scene (below), then `MRB_SWEEP_DONE` and `Application.Quit` on the PC; the PS Vita player ignores `Application.Quit` (seen in Vita3K), so there it goes back to the menu and idles. | As the heartbeat, plus a memory read a second. | DiagLevels.cs |
+| `-mrb-sweep-from <scene>`, `-mrb-sweep-to <scene>`, `-mrb-sweep-list <a,b,...>` | The sweep's range, or its list. | | DiagLevels.cs |
+| `-mrb-sweep-stay` | Stay in the menu after the sweep instead of quitting. | | DiagLevels.cs |
+| `-mrb-load-timeout <s>` | A swept scene that hasn't started s seconds after its launch is logged `status=load_timeout` and skipped (default 180). | | DiagLevels.cs |
+| `-mrb-menu-settle <s>` | How long the menu runs before `-mrb-level` or a sweep launches its scene (default 1.5 s): a longer stay lets what the menu loads in the background finish first, as a player's would (docs/loading.md, `-mrb-load-resident boot`). | | DiagLevels.cs |
+| `-mrb-autoplay` | The game's own co-op bot plays player 1 (`Player.UpdateAI`, what the menu's "add bot" plays: it fights, grabs, picks up weapons, dodges the snipers and mortars, samples and injects when low). The launch sets PlayerPrefs `Bot1`, and if the spawn didn't make player 1 a bot, the harness does what the game's debug key Keypad0 does (`is_bot = true; InitAI()`). With no enemy in sight a bot follows the first human player; alone it would follow itself, so `Player.FollowPlayer` walks it right instead, drifting up and down. When it hasn't got further right for 4 s it steps 0.8 s up or down the lane (turning at the lane's edge) and punches ahead for 2 s, with a jump every third try: the way on is often a Destructible the bot doesn't attack (Level 1-1's door, Level 5-2's slanted DoorWindow, which its camera checkpoint waits for). After three tries at one place it roams the middle of the screen for 8 s instead (an arena such as Level 8-5's throne room, where the final boss starts only then). When it has a target but neither gets closer nor hurts it for 6 s, the harness takes over for 4 s: a target off screen is dropped from the bot's targets for 15 s, otherwise it walks the bot into the target's lane and up to it and punches toward it (which also breaks Level 3-3's DealerBarricade). `MRB_AUTOPLAY scene= x= y= life= leading= targets= target= controls= started= waiting= ended= grounded= camera_locked= cinematic=` every 10 s, and a line for each drop or takeover. | Only bots run FollowPlayer; the takeover checks run every 0.1 s with the flag. | DiagAutoplay.cs |
+| `-mrb-scene-timeout <s>` | With `-mrb-level` or `-mrb-autoplay`: a level scene still running s seconds after it first started (restarts after deaths count from the first start) is ended the way the game's debug key N ends it, `PlayerPrefs` `Init` and `GameManager.EndLevel(true)`, which loads its next level. For unattended play-throughs: the bot can't beat Level 3-4's boss (Boss3 has to be led into the crushing Machine, and the Machine kills even with `-mrb-god`). `MRB_LEVEL <scene> ran <s> s: ending it`. | | DiagLevels.cs |
+| `-mrb-god` | The game's own `Cheats.invincible` (its F1 debug key): player characters lose no life to hits. Falls, the level's poison timer and scripted deaths still kill; a death restarts the checkpoint, as in the game. | | DiagLevels.cs |
+| `-mrb-skip off` | With `-mrb-level`, `-mrb-sweep` or `-mrb-autoplay`, `GameManager.IsStartPressed` answers true for one frame every 0.35 s of real time outside the Menu scene, which skips cinematics, camera travellings, the Level 1-Intro, Delirium and the score and credits screens. This keeps them. The loading screen's PRESS START and dialogs' next line (`IsNextPressed`, every 0.3 s) go on by themselves either way. (They were every 20th and 45th frame, which at Vita3K's 15-20 fps left Level 8-6's ending waiting on its dialogs.) | | DiagLevels.cs |
+| `-mrb-shots <s>` | A screenshot every s seconds, `<dir>/t<seconds>-<scene>.png`. A word that isn't a number is MenuTest's `-mrb-shots <dir>`. | ReadPixels and a PNG encode per shot. | DiagShots.cs |
+| `-mrb-sweep-shots` | With `-mrb-sweep`, one screenshot as each scene's time ends, `<dir>/sweep-<index>-<scene>.png`. | | DiagShots.cs |
+| `-mrb-shots-dir <dir>` | Where (default `ux0:data/MRB/shots` on the PS Vita, `mrb-shots` beside the PC exe). | | DiagShots.cs |
+| `-mrb-shot-method capture\|read\|cameras` | `capture`: `Application.CaptureScreenshot` (the PC's default; it does write a file on the 5.3 PS Vita player). `read`: the frame read back at WaitForEndOfFrame and written as a PNG by MrbCompat (the PS Vita's default). `cameras`: every enabled camera rendered again into a render texture that is read back (no overlay canvases). In Vita3K all three write black PNGs (checked with a test build): use `vita3k shot`'s own screenshots there. On the console they are untested. | | DiagShots.cs |
+| `-mrb-phases` | Where a frame's time goes (below), one `MRB_PHASES` line per heartbeat. Needs `-mrb-heartbeat`. | Off: one static bool read at each entry and return of 356 Unity messages. On: two timestamps per call. | DiagPhases.cs, DiagPasses.cs |
+| `-mrb-scene-dump <s>` | Every s seconds and at each scene start, `MRB_DUMP` lines for what draws the frame, only what changed since the last dump (`+ key: state` new or changed, `- key` gone; everything after a scene change): each camera (depth, clear flags and background, culling mask, target texture, depthTextureMode, rect, orthographic size, HDR) and each MonoBehaviour on it, enabled or not, `fx` marking image effects (those with OnRenderImage); each active Light (type, enabled, intensity, range, render mode, colour, position to 1 unit); `RenderSettings` ambient mode, light and fog; each root canvas (render mode, sorting, camera), each UI Graphic covering a quarter of its canvas or more with alpha above 0 (colour, cover, the CanvasGroup alpha above it), each CanvasGroup with alpha above 0, and the game's FadeInOut (its fade group's alpha and fade image's colour). | FindObjectsOfType per dump, some ms. | DiagScene.cs |
+| `-mrb-disable-fx <A,B,...\|all>` | Keeps these MonoBehaviour types on cameras disabled: each frame and before each camera culls, `enabled = false` on any of them (type names as in the dump, such as `SunshaftEffect` or `CameraZoom`; `all` is every camera behaviour with OnRenderImage). `MRB_FX disabled <camera>/<type>` once for each. For bisecting a view that renders wrong. | `GetComponents` on each camera per frame. | DiagScene.cs |
+| `-mrb-census` | With the heartbeat, `MRB_CENSUS`: enabled and visible sprites, active and playing Animators, particle systems and emitting ones, 2D rigidbodies and awake ones, lights, cameras, root canvases, behaviours. | `FindObjectsOfType`, some ms per beat. | DiagHeartbeat.cs |
+| `-mrb-fps <n>` | The frame rate capped at n (`vSyncCount` 0, `targetFrameRate`), to play a PC run at the emulator's pace: Vita3K runs the levels at 3-30 fps, and the bot fights much worse there (`-mrb-fps 8` on the PC shows the same). | | DiagHeartbeat.cs |
+| `-mrb-quit-after <s>` | `Application.Quit` s seconds after the harness starts. The PC player quits; the PS Vita player ignores it. | | DiagHeartbeat.cs |
+| `-mrb-fmv keep` | Not a harness flag: on the PS Vita, MrbCompat `VitaMemory` always hands the 26 MB of contiguous video memory to the heap before the first scene (`PSVitaVideoPlayer.TransferMemToHeap()`, through the game assembly's `MrbVitaMemory`, rewriter `AddFmvTransfer` in `VitaMemoryPasses.cs`) and logs `MRB_MEM transferred FMV memory to heap (returned ...): free main a -> b MB, phys c -> d MB`. This flag skips the transfer, to compare. Vita3K returns True but its free-memory counters don't show the move (main 314.1 -> 314.1 MB, phys 26.0 -> 25.0 MB); the console's numbers are the ones to check. | One reflection lookup at startup. | VitaMemory.cs |
+| `-mrb-mute` | No sound (MenuTest.cs; off the PS Vita only). The harness calls it first, so it holds when the menus are skipped. | | MenuTest.cs |
+
+### Bosses with the autoplay (PC copy, full speed, -mrb-god)
+
+Beaten within 7 minutes: 1-3, 2-3, 4-4, 5-5, 6-3 (the tank, by punches once its soldiers are dead).
+7-3 (Boss7) and 8-5 (Nekro) are fought and lose life steadily but take longer than 7 minutes.
+3-4 isn't beaten: Boss3 has to be led into the crushing Machine, which the bot doesn't do, and the Machine kills the player even with `-mrb-god` (two checkpoint restarts in 7 minutes). Use `-mrb-scene-timeout` to go on past it.
+The bot fights much worse at low frame rates (Vita3K's 3-20 fps, or `-mrb-fps 8` on the PC): levels progress there, but slowly.
+
+### MRB_SWEEP
+
+`MRB_SWEEP i= scene= status=ok|load_timeout load_ms= start_s= frames= fps= ms_avg= ms_p95= ms_max= over_16.7= hitches= gc= mono_heap_max= used_heap_max= free_main_min= free_cdram_min= free_phys_min= reloads= reached=`
+
+- `load_ms`: LoadLevel to the scene's GameManager.InitAwake. `start_s`: the launch to InitStart (the loading screen, its auto-pressed Start).
+- The frame figures cover the s seconds of play only. `ms_p95` has 1 ms steps.
+- `reloads`: checkpoint restarts (deaths). `reached`: the scene at the end, which differs when the bot finished the scene and the next one loaded.
+
+### MRB_PHASES
+
+Unity 5.3 has no PlayerLoop API, and a release player has no profiler.
+`TimeUpdateRoots` wraps every FixedUpdate, Update, LateUpdate, OnPreCull, OnPreRender, OnPostRender, OnRenderImage and OnWillRenderObject of every MonoBehaviour in MRB.Game (300), MRB.Firstpass (49) and Rewired_Core (7) with `DiagPhases.Enter(id)` and `Exit(id)` behind `DiagPhaseGate.On`.
+Each method gets its own time without the wrapped calls inside it.
+The frame is cut at the first and last call of each kind, at `Camera.onPreCull` and `onPostRender`, and at WaitForEndOfFrame, into ms per frame:
+
+- `frame_start`: the last frame's end to the first FixedUpdate (present, vsync wait, input);
+- `fixed`: the FixedUpdates and all but the last physics step;
+- `physics`: the last physics step and the engine's early update;
+- `update`: the first Update to the last;
+- `anim`: the last Update to the first LateUpdate (coroutines, Animators);
+- `late`: the LateUpdates;
+- `prerender`: to the first camera (particles, renderer and canvas updates);
+- `render`: the cameras;
+- `postrender`: the overlay canvases and the last image effects.
+
+A kind with no call that frame folds into the part before it.
+Then `scripts_fixed/update/late/render`, the game's own script time of each kind, and `top`, the 14 methods that took the most, as `Type.Method=<ms>/<calls per frame>`.
+
+## A sweep in Vita3K
+
+Instance 34 on green, once the installed MRBV00001 has the harness (a pipeline build after these files):
+
+```
+ssh green 'mkdir -p /opt/vita3k/inst/34/ux0-data/MRB && echo "-mrb-sweep 60 -mrb-autoplay -mrb-god -mrb-heartbeat 10" > /opt/vita3k/inst/34/ux0-data/MRB/args.txt'
+ssh green 'VITA3K_IMG=vita3k-headless-rw vita3k -n 34 shot MRBV00001 4200 1'
+ssh green 'grep -a "MRB_SWEEP\|MRB_LOAD\|MRB_HITCH" /opt/vita3k/out/<run>/ux0-data/MRB/log.txt'
+```
+
+45 scenes at 60 s each, plus loads and the menu in between, take about an hour in the emulator.
+Vita3K plays many levels at 3-20 fps, so 60 s there is little play: give scenes that must progress (for example to reach their end) several minutes.
+Give `shot` a duration past the sweep (`MRB_SWEEP_DONE` in the log); the player then idles in the menu until `shot` stops it.
+`shot` copies the instance's ux0:data to `out/<run>/ux0-data/`, so the log and screenshots are there.
+Empty or delete `args.txt` afterwards.
+A partial sweep: `-mrb-sweep 30 -mrb-sweep-from 4 -mrb-sweep-to 6`.
+One level, played: `-mrb-level 3-2 -mrb-autoplay -mrb-god -mrb-heartbeat 5 -mrb-phases`.
+
+On the console (under the device lock, docs/vita.md):
+
+```
+uv run tools/vita.py args -mrb-level 3-2 -mrb-autoplay -mrb-god -mrb-heartbeat 5 -mrb-phases
+uv run tools/vita.py launch
+uv run tools/vita.py log 80        # or: vita.py pull, for the log and shots/
+uv run tools/vita.py quit
+uv run tools/vita.py args          # empty: the game as shipped
+```
+
+## On the PC copy
+
+`uv run tools/rewriter/pc_test.py <Steam Managed> <copy>/Mother Russia Bleeds_Data/Managed`, then only through `tools/run_player.py` (its own desktop, muted, with a timeout; docs/menus.md):
+
+```
+uv run tools/run_player.py "<copy>/Mother Russia Bleeds.exe" work/diagpc/runs/run.log --timeout 300 -- -mrb-level 4 -mrb-autoplay -mrb-god -mrb-heartbeat 10 -mrb-phases -mrb-shots 20 -mrb-quit-after 250
+```
+
+The PC player runs no `RuntimeInitializeOnLoadMethod` of MrbCompat, so `HookDiagInstall` starts the harness from `GameManager.Awake` and `Toolbox.Awake`.
+The PC player's frames aren't synchronized on run_player's desktop (900 fps), so its frame times say nothing about the PS Vita; its use is checking that the flags work.
+The PC copy shares the real game's PlayerPrefs (the registry), as the game's own runs do; the menu deletes `Player1`-`4` and `Bot1`-`4` when it starts.
+
+## Build indices
+
+0 Menu, 1 Tutorial, 2 Level 0-1, 3 Level 1-Intro, 4-6 Level 1-1 to 1-3, 7-9 Level 2-1 to 2-3, 10-13 Level 3-1 to 3-4, 14-17 Level 4-1 to 4-4, 18-22 Level 5-1 to 5-5, 23-25 Level 6-1 to 6-3, 26-29 Level 7-1 to 7-4, 30-35 Level 8-1 to 8-6, 36-45 Survival 0-9, 46 EndScore, 47 Credits, 48 Loading.
+
+## Hooks in the game's code (DiagPasses.cs)
+
+- `HookDiagInstall`: `GameManager.Awake` and `Toolbox.Awake` start with `DiagFlags.Install()`.
+- `HookLevelEvents`: `GameManager.LoadLevel` starts with `DiagLevels.LoadStarted(name)`; `InitAwake` and `InitStart` end with `SceneAwake` and `LevelStarted(current_scene)`; `IsStartPressed` and `IsNextPressed` start with `if (DiagLevels.SkipPressed/NextPressed(current_scene)) return true;`; GameLoader's wait for Start passes its answer through `DiagLevels.ContinueLoading`.
+- `PatchAutoplayLead`: `Player.FollowPlayer` starts with `if (DiagAutoplay.Leads(this)) { Move(LeadX(), LeadY(), 1f); return; }`.
+- `AddVitaMemoryReaders`: the class `MrbDiagVita` above (its methods are only ever called on the PS Vita).
+- `TimeUpdateRoots`: the phase timing above, and a class `MrbDiagPhaseNames` in each assembly that names the ids.

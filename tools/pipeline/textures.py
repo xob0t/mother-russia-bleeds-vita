@@ -1,0 +1,177 @@
+"""The PS Vita texture rule: the memory-budget agent's tools/budget (rules.py, sheet.py; docs/memory.md) applied to
+the export.
+
+Per texture: sheet.texture_info's facts (rules.TextureInfo) -> rules.vita_texture_settings -> if the plan transforms
+the image, sheet.transform_texture (pixel art reduced to one texel per art pixel and repacked, painted art halved,
+padded to power-of-two sides for DXT) -> sheet.apply_settings (the PSP2 override) on the .meta.
+
+The art-scale test behind TextureInfo takes ~20 minutes for all 4,080 images, so its facts are cached in
+work/budget-texinfo.json by the image's size and date and the .meta's hash. A miss is seeded from the budget
+agent's work/budget/artscale.json when its entry has the image's size, else sheet.texture_info runs. Transformed
+images are cached in work/budget-textures by the same key and the plan. At most 2 worker processes, at below-normal
+priority (the PC is shared).
+"""
+
+import ctypes
+import hashlib
+import json
+import os
+import re
+import sys
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import asdict
+from pathlib import Path
+
+from . import progress
+from .common import TOOLS, WORK, expect, log, walk
+
+sys.path.insert(0, str(TOOLS / 'budget'))
+import rules  # noqa: E402
+import sheet  # noqa: E402
+
+INFO_CACHE = WORK / 'budget-texinfo.json'
+ARTSCALE = WORK / 'budget' / 'artscale.json'
+TRANSFORMED = WORK / 'budget-textures'
+WORKERS = 2
+CACHE_VERSION = 1
+
+
+def below_normal():
+    if sys.platform == 'win32':
+        kernel32 = ctypes.windll.kernel32
+        kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), 0x4000)  # BELOW_NORMAL_PRIORITY_CLASS
+
+
+def key_of(image: Path, meta_text: str):
+    stat = image.stat()
+    return f'{stat.st_size} {stat.st_mtime_ns} {hashlib.sha256(meta_text.encode()).hexdigest()[:16]}'
+
+
+def info_from_artscale(path: str, image: Path, meta: str, entry):
+    """TextureInfo's fields as texture_info would give them, from artscan's [k, ox, oy, share, w, h, sprites]; the
+    alpha check (opaque) still reads the image."""
+    import numpy as np
+    from PIL import Image
+
+    Image.MAX_IMAGE_PIXELS = None
+    with Image.open(image) as im:
+        width, height = im.size
+        rgba = np.asarray(im.convert('RGBA'))
+    k, ox, oy, _share, w, h, sprites = entry
+    if (w, h) != (width, height):
+        return None
+    mode = int(re.search(r'^  spriteMode: (\d+)$', meta, re.M)[1])
+    rects = [tuple(float(m[i]) for i in (2, 4, 6, 8)) for m in sheet.RECT_BLOCK.finditer(meta)] if mode == 2 else []
+    if rects:
+        k = min([k, *(s[4] for s in sprites)]) if sprites else k
+    elif mode == 0:
+        k = 1
+    return dict(
+        width=width, height=height,
+        shipped_format=int(re.search(r'^  textureFormat: (-?\d+)$', meta, re.M)[1]),
+        sprites=len(rects) or (1 if mode == 1 else 0),
+        readable=bool(re.search(r'^  isReadable: 1$', meta, re.M)),
+        mipmaps=bool(re.search(r'^    enableMipMap: 1$', meta, re.M)),
+        opaque=bool((rgba[..., 3] == 255).all()),
+        art_k=k, art_offset=list(rules.bottom_up_offset(k, ox, oy, height)) if k > 1 else [0, 0],
+        sprite_sizes=[[w, h] for _, _, w, h in rects] or ([[width, height]] if mode == 1 else None),
+    )
+
+
+def info_job(job):
+    """One cache miss: (path, image, meta text, artscale entry or None) -> (path, fields)."""
+    path, image, meta, entry = job
+    fields = info_from_artscale(path, image, meta, entry) if entry else None
+    if fields is None:
+        from PIL import Image
+
+        Image.MAX_IMAGE_PIXELS = None
+        with Image.open(image) as im:
+            info = sheet.texture_info(path, im, meta, set())
+        fields = {k: v for k, v in asdict(info).items() if k not in ('path', 'direct_use')}
+    return path, fields
+
+
+def transform_job(job):
+    image, meta, plan, name, target = job
+    from PIL import Image
+
+    Image.MAX_IMAGE_PIXELS = None
+    with Image.open(image) as im:
+        out, new_meta = sheet.transform_texture(im, meta, plan, name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    out.save(target, compress_level=1)
+    target.with_name(target.name + '.meta').write_text(new_meta, encoding='utf-8')
+    return target
+
+
+def pool():
+    return ProcessPoolExecutor(WORKERS, initializer=below_normal)
+
+
+def texture_overlay(exported: Path):
+    assets = exported / 'Assets'
+    direct = rules.direct_texture_guids(assets)
+    try:
+        cache = json.loads(INFO_CACHE.read_text(encoding='utf-8'))
+        cache = cache['textures'] if cache.get('version') == CACHE_VERSION else {}
+    except (OSError, ValueError):
+        cache = {}
+    try:
+        artscale = json.loads(ARTSCALE.read_text(encoding='utf-8'))['textures']
+    except (OSError, ValueError, KeyError):
+        artscale = {}
+    textures, misses = [], []
+    for relative, stat in walk(assets).items():
+        if stat is None or relative.suffix != '.meta' or relative.with_suffix('').suffix.lower() != '.png':
+            continue
+        meta = (assets / relative).read_text(encoding='utf-8')
+        if 'TextureImporter:' not in meta:
+            continue
+        image = assets / relative.with_suffix('')
+        path = relative.with_suffix('').as_posix()
+        key = key_of(image, meta)
+        textures.append((path, image, meta, key))
+        if cache.get(path, {}).get('key') != key:
+            misses.append((path, image, meta, artscale.get(path)))
+    if misses:
+        with progress.step('Texture facts (art scale, alpha)', total=len(misses), eta=True) as step, pool() as workers:
+            keys = {path: key for path, _, _, key in textures}
+            for path, fields in workers.map(info_job, misses, chunksize=4):
+                cache[path] = {'key': keys[path], **fields}
+                step.advance()
+        INFO_CACHE.write_text(json.dumps({'version': CACHE_VERSION, 'textures': cache}), encoding='utf-8')
+    overlay, jobs, counts, vita_bytes = {}, [], {}, 0
+    for path, image, meta, key in textures:
+        fields = {k: v for k, v in cache[path].items() if k != 'key'}
+        fields['art_offset'] = tuple(fields['art_offset'])
+        if fields.get('sprite_sizes'):
+            fields['sprite_sizes'] = [tuple(s) for s in fields['sprite_sizes']]
+        guid = re.search(r'^guid: ([0-9a-f]{32})$', meta, re.M)[1]
+        plan = rules.vita_texture_settings(rules.TextureInfo(path=path, direct_use=guid in direct, **fields))
+        counts[plan.vita_format] = counts.get(plan.vita_format, 0) + 1
+        vita_bytes += plan.vita_bytes
+        relative = Path('Assets') / path
+        if plan.transforms_image:
+            counts['transformed'] = counts.get('transformed', 0) + 1
+            stamp = hashlib.sha256(f'{key} {plan.prescale} {plan.offset} {plan.canvas} {plan.reason}'.encode()).hexdigest()[:16]
+            target = TRANSFORMED / f'{path}.{stamp}.png'
+            if not (target.exists() and target.with_name(target.name + '.meta').exists()):
+                jobs.append((image, meta, plan, Path(path).stem, target))
+            overlay[relative] = target
+            overlay[relative.with_name(relative.name + '.meta')] = (target, plan)
+        else:
+            overlay[relative.with_name(relative.name + '.meta')] = sheet.apply_settings(meta, plan).encode('utf-8')
+    if jobs:
+        with progress.step('Transforming textures (budget rules)', total=len(jobs), eta=True) as step, pool() as workers:
+            for _ in workers.map(transform_job, jobs, chunksize=4):
+                step.advance()
+    for relative, value in list(overlay.items()):
+        if isinstance(value, tuple):  # the transformed .meta, with the PSP2 override
+            target, plan = value
+            meta = target.with_name(target.name + '.meta').read_text(encoding='utf-8')
+            overlay[relative] = sheet.apply_settings(meta, plan).encode('utf-8')
+    expect(len(textures), 3900, 'textures given PS Vita import settings')
+    log(f'Textures: {len(textures)} by the budget rules: {counts}; {vita_bytes / 2**20:.0f} MB on the Vita if all were '
+        f'loaded ({len(misses)} facts and {len(jobs)} images computed this run)')
+    return overlay

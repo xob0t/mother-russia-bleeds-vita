@@ -1,0 +1,432 @@
+# Performance on the PS Vita
+
+Frame rates and where the time goes on the real console, and what the port changes to reach 60 fps.
+Vita3K's frame rates say nothing here; every number below is from the console (192.168.1.139) unless marked.
+Prose here is one sentence per line.
+
+## How it is measured
+
+`tools/perf.py run <name> --seconds S -- <flags>` holds the shared device lock for one run: it writes `ux0:data/MRB/args.txt`, launches MRBV00001, waits, pulls `ux0:data/MRB` into `work/perf/runs/<name>/pull`, quits everything (`quit all`: vitacompanion's `perf` never names this title, so `vita.py quit` can't see it) and empties args.txt.
+`tools/perf.py report <run>` turns the log's `MRB_HB`, `MRB_PHASES` and `MRB_CENSUS` lines (docs/diag.md) into one row per scene, counting only heartbeats after the scene's `MRB_START`.
+
+Level runs use the diag harness: `-mrb-sweep 90 -mrb-sweep-list ... -mrb-autoplay -mrb-god -mrb-heartbeat 2 -mrb-phases -mrb-census 10` (the bot plays player 1, invincible, 90 s a scene).
+`-mrb-census` costs some ms in the frame of each heartbeat; `-mrb-probe <s>` (PerfProbe.cs) logs particle counts, visible sprites by shader, lights and camera effects the same way.
+
+The phase split (docs/diag.md, MRB_PHASES) is main-thread time.
+The player renders on a worker thread (`UnityGfxDeviceWorker`); when the GPU or that worker falls behind, the main thread waits at the next frame's rendering or present, which shows up in `render`, `prerender` or `frame_start`.
+To tell CPU from GPU, change one clock: `-mrb-cpu-mhz` moves a CPU-bound frame, `-mrb-gpu-mhz` a GPU-bound one.
+
+## Baseline (build 8, 2026-11-24)
+
+Build 8: IL2CPP with null and bounds checks, Rewired's keyboard disabled in its data, the garbage collector held (PerfGc, below), the game's lighting (Fantastic quality, 4 pixel lights), stock clocks: the power mode leaves the ARM at 333 MHz and the GPU at 222 MHz (`-mrb-cpu-mhz 0 -mrb-gpu-mhz 0`).
+`-mrb-sweep 90 -mrb-sweep-list tutorial,1-1,2-1,3-2,4-3,5-2,6-1,7-1,8-1,s4 -mrb-autoplay -mrb-god -mrb-heartbeat 2 -mrb-phases -mrb-census 10`, run `work/perf/runs/b8-sweep`.
+fps is the median of the 2-s beats in play (p10-p90 after it); the phases are medians of the beats, in ms per frame.
+The menu row is from the 18:49 build (`b0-menu`, Rewired's keyboard still polled).
+
+| Scene | fps median (p10-p90) | frame ms | prerender | render | fixed+physics | update | anim | late | scripts (all) | visible sprites (max) | free main MB (min) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| Menu | 27 (26-27) | 37.6 | 19.5 | 1.1 | 1.1 | 4.3 | 9.9 | 0.0 | 3.8 | 0 | 189 |
+| Tutorial | 24.5 (4-32) | 40.9 | 18.5 | 2.8 | 3.8 | 5.8 | 3.3 | 1.4 | 6.1 | 22 | 130 |
+| Level 1-1 | 19.7 (2-35) | 51.0 | 16.2 | 3.6 | 6.2 | 8.5 | 3.3 | 1.5 | 9.5 | 37 | 123 |
+| Level 2-1 | 25.2 (16-26) | 39.6 | 13.8 | 2.4 | 6.6 | 9.1 | 3.0 | 2.7 | 11.9 | 10 | 110 |
+| Level 3-2 | 10.6 (9-12) | 93.7 | 49.4 | 8.8 | 8.5 | 12.1 | 3.0 | 7.6 | 16.1 | 33 | 135 |
+| Level 4-3 | 10.4 (9-11) | 95.5 | 55.7 | 3.3 | 17.9 | 9.4 | 3.0 | 1.9 | 16.8 | 30 | 107 |
+| Level 5-2 | 20.8 (10-33) | 48.2 | 17.3 | 6.6 | 5.5 | 8.2 | 3.0 | 1.6 | 8.2 | 22 | 121 |
+| Level 6-1 | 21.3 (10-32) | 46.8 | 17.0 | 4.2 | 5.7 | 6.7 | 3.0 | 2.7 | 8.7 | 36 | 104 |
+| Level 7-1 | 18.5 (11-27) | 54.8 | 24.4 | 4.2 | 8.4 | 6.7 | 2.8 | 3.0 | 10.4 | 34 | 126 |
+
+Not reached in the sweep's 25 minutes: Level 8-1 and Survival 4 (the loads, below, took the time).
+No crash in build 8 (the 18:49 build crashed at the menu in RewiredTrim and at every level launch in GameLoader.GetRandomTip; both were null reads that Vita3K answers with 0).
+
+### Where the time goes
+
+- **prerender** (the last LateUpdate to the first camera's cull) is the largest part everywhere: 14-19 ms in most levels and 49-56 ms in Level 3-2 and 4-3, with only 20-40 sprites visible. The game's scripts do nothing there. The player renders on its own thread (`UnityGfxDeviceWorker`), and the main thread waits at the start of the next frame's rendering when that thread or the GPU is still busy, so this is mostly GPU time showing up on the main thread. 3-2 and 4-3 are lit by Important spots (and 4-3 by six directional lights): each pixel light is another draw of every lit sprite it reaches.
+- **The game's scripts** take 6-17 ms: Rewired's InputManager_Base.Update 1.4-1.6 ms (3.4 ms before its keyboard was disabled), Character.FixedUpdate and LateUpdate 1-2.5 ms each, Weapon.FixedUpdate up to 1.9, SpriteManager.Update up to 1.7, and two scene-specific ones: ParticleCheck.LateUpdate 5.0 ms in 3-2 and CameraFollowing.FixedUpdate 6.7 ms in 4-3.
+- **Animators** ("anim") about 3 ms in levels, 10 ms in the menu (58 UI Animators playing).
+- **Physics** 1-2 ms; the fixed step is 50 Hz (0.02 s), so about 0.8 steps a frame at 60 fps.
+- **Camera submission** ("render") 2-9 ms.
+- frame_start (present and the vsync wait) is about 1 ms: no frame waits for vsync, nothing is close to 16.7 ms.
+
+### Loads and memory
+
+- Level loads (`MRB_LOAD`) take 57-71 s on the console, the menu 22-24 s, plus one frame of about 9 s when each level starts. In Vita3K they were 5-15 s. The load-time agent owns this (`-mrb-load-priority`).
+- free main memory: 104-136 MB at its lowest in levels, CDRAM full (0 MB free), managed heap 22-28 MB.
+- `MRB_MEM`: `PSVitaVideoPlayer.TransferMemToHeap()` returns True on the console, but free main and free physically contiguous memory read the same before and after (222 -> 222 MB, 26 -> 26 MB), as in Vita3K. free_phys then falls to 11-15 MB in levels, so the player does allocate from that pool.
+
+## Clocks
+
+The power mode (psp2PowerMode 2, mode C) starts a fresh launch at ARM 333 MHz and GPU 166 MHz, bus 222, crossbar 166 (MRB_CLOCK start).
+The clocks persist across launches: an app (or an earlier run with MrbClock) can leave the GPU at 222, so `-mrb-gpu-mhz 0` ("leave it") is not a fixed baseline. Every A/B run below sets both clocks explicitly.
+An application may set the GPU to 111 or 166 lower than 222 in principle, but `-mrb-gpu-mhz 111` left it at 222 on the console (MrbClock's set returned 0 and the clock didn't change), so lowering the GPU clock can't be used to probe GPU-boundness.
+
+`PerfClock` (MrbClock plugin, `tools/native/clock`, Media/Plugins) sets ARM 444 and GPU 222 at start and keeps them (a thread checks every 2 s). Flags `-mrb-cpu-mhz <n>` and `-mrb-gpu-mhz <n>`, 0 to leave a clock alone; the same flags in `ux0:data/MRB/perf.txt` switch them live (build 11 on).
+
+| Level 4-3, build 10, lighting `game` | fps median (p10-p90) | frame ms | prerender | fixed | CameraFollowing.FixedUpdate | update |
+|---|--:|--:|--:|--:|--:|--:|
+| ARM 333 / GPU 222 (`c1-43-gpu111`, the 111 didn't take) | 10.4 (8.9-12.2) | 95.9 | 48.2 | 26.4 | 17.0 | 8.1 |
+| ARM 444 / GPU 222 (`c2-43-cpu444`) | 13.3 (12.1-14.1) | 75.4 | 38.5 | 20.8 | 13.6 | 6.2 |
+
+ARM 444 is a 28% frame rate gain in 4-3, and loads are 1.57 times faster (the load-time agent's runs: menu to 1-1 41.5 s against 65.9 s, level to level 23-25 s against 36 s).
+prerender shrank by the clock ratio (x0.80 for x0.75), so it is main-thread CPU work, not a wait for the GPU.
+Visual cost: none. Battery: higher clocks draw more power (not measured).
+
+## Lighting (the lighting agent's PerfLights, docs/lighting.md)
+
+Level 4-3, build 10, ARM 333 / GPU 222, switched live through `lights.txt` (`l1-43`, `l2-43`):
+
+| `-mrb-lit` | fps median | frame ms | prerender | render |
+|---|--:|--:|--:|--:|
+| game | 9.9 | 101.5 | 50.8 | 3.3 |
+| onepass | 9.8 | 102.3 | 48.2 | 4.2 |
+| vertex | 10.1 | 99.4 | 48.4 | 4.2 |
+| tint | 8.9 | 112.1 | 55.1 | 3.2 |
+
+**These lighting numbers don't measure lighting.** The lighting agent found later that, in builds up to these, per-pixel point and spot lights didn't draw at all on the PS Vita: 457 of the 465 lights are Mixed and listed as baked in each scene's lighting data (with no lightmaps), and with the quality level's shadow distance 0 the player skipped their per-pixel passes. That is why `-mrb-lit` made no difference in 4-3 and why Level 5-5's boss phase drew black. Its fix, `-mrb-light-baked off` (the PS Vita's default in PerfLights.cs, docs/lighting.md), makes the game's per-pixel passes really draw, so expect a higher GPU cost than every measurement in this file, most in the spot-heavy scenes (5-2, 5-5, 3-2), and `onepass` may now matter a lot. The baseline table above and the 4-3 numbers so far were all taken without per-pixel point and spot lights.
+To measure on build 20 (c9db9d4c: build 19, the first with `-mrb-light-baked off` as the default and the code agent's on-demand characters, about 41 MB less memory in a solo level, plus a reload-test fix and `-mrb-gpu-bcg game` as the new default) when the console resumes (`work/perf/session-lights.sh`, which syncs `work/perf/build-b20`; free_main is in every report row). All A/B runs pass `-mrb-gpu-bcg game` explicitly: in 4-3, 5-2 and 5-5, `-mrb-light-baked game` against `off`, then with `off`, `-mrb-lit game`, `onepass` and `tint`, switched live, with screenshots. The batching A/B passes `-mrb-light-baked off` explicitly so builds 17, 17b and 18 compare alike.
+
+## Optimizations
+
+Each is a flag read from `ux0:data/MRB/args.txt`, on by default on the PS Vita and off elsewhere, with a value that turns it off.
+
+### Colliders on the camera rig (`-mrb-rig-colliders kinematic|game`, PerfPhysics.cs)
+
+CameraFollowing moves the camera rig in every FixedUpdate. In Level 4-3 (the train roof) the rig carries a foreground of 108 transforms: 60 sprites, six lights and the girders `Striker1` and `Striker2`, whose trigger PolygonCollider2Ds have no Rigidbody2D. Box2D treats a collider without a body as static, and moving a static collider rebuilds its shape and broad-phase entry every step.
+`kinematic` gives each such collider a kinematic Rigidbody2D when the scene's camera appears (MRB_RIG line).
+Behaviour: StrikerDecor's only callback is OnTriggerEnter2D against a Character, and the characters' bodies are dynamic, so the trigger reports as before; Player's raycasts find the girders the same way. `-mrb-rig-log` logs each trigger entry (MRB_RIG_HIT) in either mode to compare; in two 2-minute runs the bot reached no girder in either mode, so that check is still open.
+
+| Level 4-3, build 11, ARM 444 / GPU 222 | fps median (p10-p90) | frame ms | fixed | CameraFollowing.FixedUpdate | prerender |
+|---|--:|--:|--:|--:|--:|
+| `game` (`r2-43-game`) | 15.4 (12.3-16.9) | 65.1 | 8.9 | 4.1 | 40.3 |
+| `kinematic` (`r1-43-kinematic`) | 16.8 (14.6-18.1) | 60.2 | 5.6 | 1.6 | 40.6 |
+
+Visual cost: none.
+The same scene on build 10 at ARM 444 ran CameraFollowing.FixedUpdate at 13.6 ms; build 11's other changes (the GPU agent's and the load agent's) account for the rest of that difference.
+4-3's remaining cost is `prerender`, 40 ms, with 20-40 sprites and 50-500 particles visible and no image effect on the camera (build 11).
+
+### What "prerender" is: uGUI rebuilding the HUD every frame
+
+`-mrb-canvas-time` (PerfCanvas.cs, build 13) times uGUI's `Canvas.willRenderCanvases` from inside: one handler registered before the first scene (so before uGUI's CanvasUpdateRegistry) and one after, and the gap from the last to the first camera's `onPreCull`.
+
+| build 13, ARM 444 / GPU 222 | prerender | uGUI rebuild | after (batching, renderer updates) | root canvases / graphics |
+|---|--:|--:|--:|--:|
+| Level 4-3 (`k1-43-canvas`) | 38.6 | 25.5 | 7.5 | 10 / 149 |
+| Level 5-5 (`s1-55-shots`) | 26.8 | 9.5-15.6 | 3.2-4.6 | 8 / 151 |
+
+uGUI marks a Graphic dirty in every frame an Animator applies to it (`Graphic.OnDidApplyAnimationProperties` calls `SetAllDirty`), and a dirty Graphic makes its canvas batch again.
+The HUD prefab (`PlayerUI`, 116 objects) has 17 Animators: each player slot's Background, Avatar, LifeGauge, Syringue (and its nine variants) and ScoreReal; every character also carries a `BubbleHint` canvas with two Animators.
+So most of every level's prerender is the HUD's animation, rebuilt and re-batched on the CPU each frame.
+
+### HUD Animators (`-mrb-ui-anim hidden,nest|rate<n>|off|game`, PerfUi.cs)
+
+Outside the menu, every 0.25 s, each Animator on a UI element is checked:
+- `hidden`: paused while a CanvasGroup above it is at alpha 0 (an Animator never animates its own ancestors, so it can't be what shows it again); it resumes where it was.
+- `nest`: the animated object gets a Canvas of its own, so its per-frame rebuild re-batches only itself instead of the whole HUD canvas.
+- `rate<n>`: the UI Animators are stepped every n frames (`Animator.Update` with n frames of time): their animation runs at 60/n Hz and their rebuilds happen in one frame of n.
+- `off`: all UI Animators off outside the menu (measurement only: the HUD's animations freeze).
+Only Animators PerfUi itself paused are started again. The flag in `perf.txt` switches the modes live.
+Default on the PS Vita: `hidden,nest`. Console measurement pending (the console was paused before the A/B ran).
+Visual cost expected: none for `hidden` and `nest`; `rate2` halves the HUD's animation rate.
+
+### Main menu Animators (`-mrb-menu-anim hidden|off|game`, PerfMenu.cs)
+
+The Menu scene keeps about 58 UI Animators playing (every sub-menu's arrows, the level images, the player slots) whether their panel shows or not.
+`hidden` (default) pauses, every 0.2 s, a leaf UI Animator while a CanvasGroup above it is at alpha 0 or its rect is wholly off screen.
+On the console it pauses 52-53 of 55 (MRB_MENU_ANIM), and the menu's Animator time went from 9.9 ms (b0-menu, ARM 333) to 2.7 ms (ARM 444, `c2-43-cpu444` menu beats). A clean menu-only A/B is still to run.
+
+### Blood particle check (`-mrb-particle-check skip|game`, PerfParticles.cs + rewriter HookParticleCheck)
+
+The game's ParticleCheck.LateUpdate copies every live blood particle out and back in each frame (GetParticles/SetParticles, up to 1000 a system, stains living 60-100 s) to place the ones in their first second.
+`skip` skips a system's frame when it hasn't emitted for 1.1 s, with a full pass every 0.25 s for the pruning of old stains.
+Measured: ParticleCheck.LateUpdate 5.0 ms in Level 3-2 (b8 sweep, ARM 333); 0.17-0.54 ms in 4-3 on build 11 with `skip` (fewer particles there; a same-scene A/B is pending). Visual cost: none expected (the integrator saw stains and bodies stay in Vita3K).
+
+### Decor activation (`-mrb-decor-check <n>|game`, PerfThrottle.cs + rewriter HookDecorCheck)
+
+SpriteManager.Update looks, every frame, at every scenery sprite not yet shown (bounds, Camera.main, a projection) to show it once within two screens ahead: 0.5-1.7 ms a frame at ARM 333. With `4` (default) it runs every 4th frame; a decor two screens ahead shows up to 3 frames later, still off screen. Same-scene A/B pending; no pop-in seen in Vita3K (integrator).
+
+### Garbage collector held (`-mrb-gc held|game`, PerfGc.cs + rewriter HookGcPoints)
+
+From huntdown-vita's Gc.cs: Boehm's collector is disabled (GC_disable) and collects only at a scene start (GameManager.InitStart, behind the loading screen or a checkpoint fade) with 1 MB or more of garbage, when the pause menu opens with 4 MB or more, or at 24 MB of garbage anywhere.
+In every build-8 and later run each level showed exactly one collection, at its start (MRB_GC scene: 127-152 ms behind the load, 6.8-10.4 MB collected); none during play. A collection costs 127-152 ms on the console, so without the hold each one during play is a visible hitch; how often that happens without it (`-mrb-gc game`) is still to be measured on the console.
+
+### Rewired without its frame (`-mrb-rewired-direct on|off|check`, PerfInput.cs + rewriter SkipRewiredFrame, AnswerRewiredDirect)
+
+Rewired's InputManager_Base.Update costs 1.2-1.6 ms of every frame on the console even with its keyboard off.
+With `on`, once Rewired's Player1 has the PS Vita pad and no other player has a joystick, Rewired's Update returns at once and the game's 229 reads through Rewired.Player (GetButton, GetButtonDown, GetButtonUp, GetNegativeButtonDown, GetAxis, GetAxisRaw by action name) are answered from Unity's pad state, mapped as Rewired's SonyPlaystationVita hardware map and the game's PS Vita joystick map map them.
+Default off until a console `check` run (Rewired answers, each answer compared, MRB_DIRECT lines) shows them agreeing.
+
+## Results from the other agents
+
+### GPU (the GPU agent; details in docs/gpu.md)
+
+- Level 4-3 and 3-2 are not GPU-bound: in 4-3, GPU 111 vs 222 MHz gives 19.8 vs 19.7 fps; rendering at 480x270, 18.9; the background hidden, 19.6; every light's culling mask 0, 19.6. In 3-2, 29.9 fps at GPU 111 against 30.1.
+- Every renderer drawn with one shared unlit material: 4-3 49.5 fps with prerender 37 -> 8 ms; 3-2 30.1 -> 34.8 fps. (To be reconciled with the uGUI split above: a combined A/B is planned.)
+- `-mrb-gpu-bcg auto` (skip BrightnessContrastGamma when it is an identity pass at GAMMA 100) saves about 2 ms in 4-3. Build 15 has a bug where it never re-enables below 100 after passing 100; fixed in build 16.
+- Overdraw is 1.3-3.6 screen layers everywhere except Level 6-1 (12.6: rain and smoke particles).
+- The CRT filter (Options > DISPLAY) costs about 10 ms of GPU a frame when on.
+- The Vita build had dynamic and static batching off (`enableDynamicBatching 0`: the export left m_BuildTargetBatching empty, so PSP2 took the default); the PC game has it on. Builds up to 17 still have it off (checked in build 17's globalgamemanagers); the pipeline rule that turns it on for PSP2 is coming in build 18.
+
+### Loads (the load-time agent)
+
+- Loads are CPU-bound: at ARM 444 menu to 1-1 41.5 s, level to level 23.0-24.6 s; at 333, 65.9 and 35.9-36.1 s (1.57 times slower).
+- A load is a few main-thread stalls of 3-19 s, an activation frame of 9-11 s and a stretch of normal frames; a level load reads 65-116 MB, about 95% textures.
+- Its flags from build 11 on: `-mrb-load-priority high`, `-mrb-load-keep table` (textures shared with the next level stay resident across the load), `-mrb-load-resident` (3 MB of player UI, blood and body prefabs kept), and from build 12 an upload time slice and buffer (16 ms / 16 MB during loads).
+
+### Dynamic batching A/B (prepared)
+
+Build 18 differs from build 17 in more than batching (a file-by-file diff of the two builds: 18 of 218 files, 101 MB): globalgamemanagers (two bytes: BuildSettings.enableDynamicBatching 0 -> 1, and GraphicsSettings useScreenSpaceShadows 1 -> 0, which nothing uses), the code (global-metadata.dat and il2CppAssemblies.suprx: the code agent's on-demand character loading, Characters.cs and the rewriter's LoadCharactersOnDemand, and the lighting agent's DiagLights probes), resources.assets, unity_builtin_extra and seven sharedassets files (0, 1, 2, 4, 8, 23, 34), and the LiveArea art.
+So the clean A/B is build 17 against `work/perf/build-b17b`: build 17 with the single byte of enableDynamicBatching set to 1 (a one-file sync). `work/perf/session-batching.sh` runs Level 4-3 on 17, 17b and 18 with the same flags and clocks (ARM 444 / GPU 222, `-mrb-canvas-time`), switching `-mrb-ui-anim` live between game and hidden,nest.
+
+### Dynamic batching A/B (measured, console .151)
+
+Level 4-3, ARM 444 / GPU 222, `-mrb-light-baked off -mrb-gpu-bcg game -mrb-canvas-time`, `-mrb-ui-anim` switched live (`bat-43-b17`, `bat-43-b17b`). Build 17 against build 17b, which differs from it by the one byte of `enableDynamicBatching`:
+
+| `-mrb-ui-anim` | build 17 (batching off) fps / frame ms / uGUI rebuild | build 17b (batching on) |
+|---|--:|--:|
+| game | 15.1 / 67.3 / 24.0 | 15.9 / 63.6 / 21.7 |
+| hidden,nest | 14.7 / 68.2 / 24.3 | 15.9 / 63.0 / 21.9 |
+| off | 16.7 / 60.0 / 18.2 | 16.4 / 61.2 / 21.5 |
+
+Dynamic batching is worth at most about 1 fps in 4-3 (the camera submission, "render", stays 2.8-3.6 ms either way); it is on from build 18.
+The HUD Animators are **not** what keeps uGUI busy: with every UI Animator off, uGUI still rebuilds for 18-22 ms a frame. Something else dirties the 115 graphics of the `_Global` canvas (and the 17 of Player1UI) every frame; a stall sample inside the rebuild is next. `-mrb-ui-anim hidden,nest` gains nothing measurable here.
+The build 18 run of this A/B was skipped: 17b already isolates batching, and 18 also differs in code and assets.
+
+### Lighting with per-pixel lights drawing (build 21, console .151)
+
+ARM 444 / GPU 222, `-mrb-gpu-bcg game -mrb-canvas-time`, lights.txt switched live every 30 s (`lb21-4-3`, `lb21-5-2`, `lb21-5-5`); fps median (p10-p90), frame / prerender / render in ms:
+
+| Scene | baked game (lights skipped, as before) | baked off, lit game (the game's look) | baked off, onepass | baked off, tint |
+|---|--:|--:|--:|--:|
+| 4-3 | 15.7 (15.4-16.3), 63 / 39 / 2.7 | 15.4 (14.6-16.4), 65 / 39 / 2.8 | 16.3 (14.3-17.3), 62 / 39 / 2.9 | 15.1 (13.3-15.7), 66 / 39 / 3.2 |
+| 5-2 | 27.5 (15.7-33.7), 37 / 13 / 9.1 | 16.4 (7.9-24.8), 62 / 30 / 8.4 | **29.2 (18.9-37.5), 34 / 13 / 4.3** | 9.7 (8.2-10.2), 103 / 66 / 8.0 |
+| 5-5 | 5.3 (3.3-27.8) | 6.0 (3.3-50.3) | 7.1 (3.8-10.7) | 6.0 (5.6-7.3) |
+
+- **5-2 (31 Important spots, 68 points):** drawing the game's per-pixel lights costs 11 fps (27.5 -> 16.4) and the waits land in prerender (13 -> 30 ms): the main thread waits for the GPU there. `onepass` gives 29.2 fps, faster than with the lights skipped, and keeps them lit. `tint` (the game's passes with a cheaper colour replacement) is far slower (9.7).
+- **4-3:** lighting makes no difference; the frame is CPU-bound (uGUI layout, above).
+- **5-5:** CPU-bound by its fixed steps (Character.FixedUpdate 22-73 ms a frame: the boss arena's crowd of about 30 characters stepping several fixed steps a frame at 5-7 fps), whatever the lighting. Its boss phase now draws lit on the console with `-mrb-light-baked off` (screenshots `lb21-5-5/pull/shots/t0174`, `t0204`), where it drew black before.
+- Recommendation: `-mrb-lit onepass` as the PS Vita default (the lighting agent's call: a one-word change in PerfLights). Visual cost (docs/lighting.md): spots keep their cones; a sprite with more than four lights loses the weakest ones; 5-2's look stays close to the game's.
+
+### Layout groups and the shaking camera (build 22, console .151)
+
+`-mrb-ui-anim hidden,nest` plus `layout-off` / `layout4` / `layout8`, switched live (`ly22-4-3`, `ly22-2-1`), ARM 444 / GPU 222, fps median and uGUI rebuild ms:
+
+| Scene | hidden,nest | + layout-off | + layout4 | + layout8 |
+|---|--:|--:|--:|--:|
+| 4-3 | 16.4 / 21.0 | 16.8 / 17.3 | 13.3 / 30.6 | 14.1 / 24.0 |
+| 2-1 | 36.8 / 7.0 | 38.3 / 2.3 | 25.8 / 16.9 | 34.8 / 9.0 |
+
+- In 2-1 the layout groups are most of uGUI's rebuild (7.0 -> 2.3 ms with them off); 2-1 now runs 36-38 fps.
+- Throttling them (`layout<n>`) is worse than leaving them alone: switching a layout group off and on marks its whole tree for rebuild.
+- In 4-3 they are only 4 ms of the 21: the rest comes from CameraShake moving Level 4-3's camera every frame (the train) while the HUD canvases are Screen Space - Camera (PlayerGUI, the global UI, the score and the hints set `worldCamera = Camera.main`), so the whole HUD is re-aligned and rebuilt every frame. Build 23 adds `overlay` (camera-space root canvases drawn as Screen Space - Overlay) to measure that; its visual cost is that the HUD stops going through the camera's image effects (gamma, the CRT filter) and always draws above the world.
+
+### The HUD as overlay canvases (`-mrb-ui-anim ...,overlay`, build 23, console .151)
+
+Live A/B (`ov23-4-3`, `ov23-2-1`), ARM 444 / GPU 222, `-mrb-lit onepass` (build 23's default), fps median (p10-p90) and uGUI rebuild / after ms:
+
+| Scene | hidden,nest | + overlay | + overlay, layout-off |
+|---|--:|--:|--:|
+| 4-3 | 15.9 (11.5-17.2), 21.1 / 7.1 | **47.9 (33.8-54.4), 3.1 / 1.6** | 47.8 (33.4-58.4), 1.2 / 3.5 |
+| 2-1 | 37.9 (22.3-39.3), 7.1 / 1.9 | 40.5 (28.8-41.2), 7.1 / 1.3 | **56.8 (31.5-57.7), 1.1 / 1.4** |
+
+- `overlay` turns the HUD's 10 camera-space root canvases into Screen Space - Overlay (MRB_UI overlay). In 4-3, where CameraShake moves the camera every frame, that takes uGUI from 28 to under 5 ms a frame and the level from 16 to 48 fps.
+- Visual: the HUD draws in the same place (screenshots `ov23-4-3/pull/shots/t0116` before and `t0145`, `t0176` after: timer, avatar, life gauge and hit counter look the same). Its cost: the HUD no longer goes through the camera's image effects, so the gamma option, the CRT filter and the flashbang wash-out no longer apply to the HUD, and the HUD always draws above the world.
+- `layout-off` adds 16 fps in 2-1 (its remaining 6 ms of layout rebuilds), but freezes every layout group and size fitter, including the dialog bubbles' and the pause menu's; it stays an option until the costly group is found and only that one is frozen.
+- Default from the next build: `hidden,nest,overlay`.
+
+### Level 4-3 on build 24's defaults (console .151)
+
+Build 24 (4984366f): `-mrb-ui-anim hidden,nest,overlay`, `-mrb-lit onepass`, `-mrb-light-baked off`, the physics agent's `-mrb-max-steps 3 -mrb-fixed-idle 4 -mrb-fixed-cache on` (MRB_PHYS settings), batching on, GC held, rig colliders kinematic, particle/decor/lookup on; only the clocks pinned (444/222). Run `d24-43-defaults`:
+
+| | fps median (p10-p90) | frame ms | prerender | uGUI rebuild / after | fixed | update | render | free main MB |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| Level 4-3, build 24 | **54.8 (42.4-58.6)** | 18.3 | 4.6 | 2.9 / 1.5 | 1.1 | 4.3 | 2.2 | 161 |
+| Level 4-3, build 8 (baseline, ARM 333) | 10.4 (9-11) | 95.5 | 55.7 | - | 17.9 | 9.4 | 3.3 | 107 |
+
+The main thread now spends about 4.3 ms in Updates (Rewired 1.0, Character.LateUpdate 0.9), 2.2 submitting the camera, 4.6 before it (uGUI 4.4 of that), 1.1 + 1.1 in fixed steps and physics: 18.3 ms, just over the 16.7 of 60 fps.
+
+Load times on build 24 (the load agent's S/T runs, `-mrb-menu-settle 20`): menu to Level 1-1 12.6 s with `-mrb-load-resident boot` against 24.7 s with `on`; level to level 13-16 s. `boot` is the PS Vita default from build 25 (docs/loading.md).
+
+### Lighting modes on build 25 (the lighting agent's list/list8; console .151)
+
+ARM 444 / GPU 222, one launch per mode, `-mrb-scene-lit -` plus the given `-mrb-lit` (runs `l52-*`, `l43-*`; docs/lighting.md). fps median (p10-p90), frame / late / prerender / render ms:
+
+| Run | fps | frame | late | prerender | render | valid? |
+|---|--:|--:|--:|--:|--:|---|
+| l52-game (the game's look) | 25.8 (15.0-36.6) | 38.8 | 2.5 | 17.4 | 4.9 | yes |
+| l52-onepass | 46.6 (25.9-51.9) | 21.5 | 2.1 | 5.1 | 2.8 | yes |
+| l52-list-t0 (`list`, tiles 0) | 42.7 (24.7-47.9) | 23.6 | 4.1 | 5.7 | 2.5 | yes |
+| l52-list8-t0 (`list8`, tiles 0) | 39.9 (19.3-43.8) | 25.3 | 4.4 | 5.2 | 3.7 | yes |
+| l52-list (tiles 6) | 46.7 | 21.6 | 3.1 | 4.9 | 2.4 | no: tiling threw "Sprite is not packed" (most sprites unlit) |
+| l52-list8 (tiles 6) | 43.9 | 24.0 | 3.4 | 5.2 | 2.6 | no: 50 "not packed" errors |
+| l52-default | 47.3 (26.5-56.0) | 21.3 | 1.9 | 6.0 | 2.7 | runs onepass: the scene override never applied (fixed for build 27) |
+| l43-onepass | 54.4 (35.7-59.0) | 18.4 | 1.8 | 5.0 | 2.1 | yes |
+| l43-list8 (tiles 6) | 50.8 (36.9-56.7) | 20.4 | 2.6 | 4.6 | 2.2 | partly: 57 "not packed" errors |
+
+- In 5-2, `list8` without tiles costs about 7 fps against `onepass` (39.9 against 46.6), the ranking in `late` about 2.3 ms, and is still 14 fps faster than the game's own passes (25.8).
+- Look, 5-2 at 0:23 (`l52-game/pull/shots/t0108`, `l52-list8-t0/pull/shots/t0108`, `l52-onepass/pull/shots/t0107`): `list8` keeps the floor's spot pools and the room's pink-purple light as in the game, a little darker around the chandelier; `onepass` leaves much of the room dark.
+- In 4-3 (lighting doesn't matter there), the ranking costs `list8` about 0.8 ms of `late` and 3.6 fps against `onepass`.
+
+## The second console (192.168.1.151, from 2026-11-25)
+
+From 2026-11-25 02:50 the port has its own PS Vita at 192.168.1.151 (lock `~/.t3/vita-device-151.lock`); the earlier results are from the shared one at .139. The new unit runs PSVshell, which starts the shell at ARM 500 / GPU 111; in the game MrbClock's targets apply: MRB_CLOCK start 333/166/222/166 (ARM/GPU/bus/crossbar), set 444/222, and vitacompanion's `perf` during play reads cpu=444, gpu_core=222, gpu_xbar=166 (`work/perf/runs/n1-43-b20-defaults/perf.txt`). vitacompanion's `perf` also sees the game on this unit (app fps 14-18 in 4-3), which it never did on .139.
+
+Build 20 with its defaults (light-baked off, ui-anim hidden,nest, bcg game, batching off, GC held, rig colliders kinematic, particle/decor/lookup on), ARM 444 / GPU 222, Level 4-3 (`n1-43-b20-defaults`):
+
+| | fps median (p10-p90) | frame ms | prerender | uGUI rebuild | after | fixed | update | free main MB (min) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| build 20, .151 | 16.5 (15.6-17.9) | 60.9 | 37.7 | 21.0 | 7.0 | 5.7 | 7.3 | 149 |
+| build 21, .151 (`d1-43-b21-defaults`: build 20 with `-mrb-gpu-bcg auto` back as the default) | 16.1 (15.2-17.2) | 62.0 | 38.3 | 21.2 | 7.1 | 5.2 | 6.9 | 164 |
+| build 11, .139 (`r1-43-kinematic`, for comparison) | 16.8 (14.6-18.1) | 60.2 | 40.6 | - | - | 5.6 | 5.4 | 106 |
+
+free main memory at its lowest in 4-3 rose from 106 MB (build 11) to 149 MB (build 20: the on-demand characters and the load agent's changes).
+MRB_CANVAS by root canvas in 4-3: `_Global` 115 graphics (1 Animator), `Player1UI` 17 graphics (5 Animators, each now with its own canvas), `_Game` 15, the rest empty; uGUI still rebuilds for 21 ms with `hidden,nest`, so nesting the animated objects is not enough. The next runs switch `-mrb-ui-anim` between game, hidden,nest and off to see whether the Animators are the cause at all.
+
+### What keeps uGUI busy: a layout rebuild every frame (stall sample, build 21)
+
+`-mrb-stall-sample 12` in Level 4-3 (`st1-43-prerender`, dump `psp2core-1795569772-0x0000123ae1`, read with `tools/perf_stack.py --build work/perf/build-b21`) caught the main thread 12 ms into prerender in:
+`Canvas.SendWillRenderCanvases` -> `CanvasUpdateRegistry.PerformUpdate` -> `LayoutRebuilder.Rebuild` -> `PerformLayoutControl` -> `HorizontalLayoutGroup.SetLayoutHorizontal` -> `SetChildrenAlongAxis` -> `LayoutUtility.GetLayoutProperty` -> `Component.GetComponents` (native `GetComponentsImplementation`).
+The render thread was idle, waiting for commands (`GfxDeviceWorker::RunCommand` -> `HandleReadOverflow`), so this is pure main-thread uGUI layout work, re-done every frame.
+The HUD's horizontal layout groups are PlayerUI's `Background/Score` (the score and gray-score texts) and `Background/Buttons`; BubbleTaunt and the cinematic texts have nested layout groups and fitters; GlobalObject's pause-menu controls panel has three vertical ones. Something marks one of them for rebuild every frame even with every UI Animator off.
+Build 22 adds `-mrb-ui-anim layout-off` (every LayoutGroup and ContentSizeFitter off outside the menu, keeping their last layout: measurement) and `layout<n>` (on for one frame in n) to measure and then cap it.
+
+### Which build has what (console .151 runs)
+
+| Build | VPK | What it adds for these measurements |
+|---|---|---|
+| 17 | eee84c9c | PerfInput (Rewired direct, off), PerfCache, PerfUi fixes, PerfStall fixed mode; dynamic batching off |
+| 17b | (local) | build 17 with only `enableDynamicBatching` set |
+| 18 | d67f6545 | dynamic batching on, on-demand characters (code only), DiagLights |
+| 19 | b0b25509 | `-mrb-light-baked off` default, on-demand characters (assets) |
+| 20 | c9db9d4c | reload-test fix, `-mrb-gpu-bcg game` default |
+| 21 | 9b75c38a | `-mrb-gpu-bcg auto` default again |
+| 22 | 7ed080e1 | PerfUi `layout-off` / `layout<n>`, the load agent's async resident boot |
+| 23 | d48b516a | PerfUi `overlay`. Rewrite ran at 04:58, so it has none of the physics agent's PerfPhysicsPasses.cs / PerfPhysicsStep.cs (05:01), nor its serialized `Character.mrb_idle` field (checked: absent from the metadata) |
+
+### `-mrb-gpu-depth` back to `game` (from build 28; passed explicitly on build 27)
+
+The GPU agent's `-mrb-gpu-depth auto` (the PS Vita default from build 11 to 27) cleared a camera's `depthTextureMode` while its SunshaftEffect was off. The load agent's audit found it likely frees the depth texture that the sun-shaft composite samples when the game turns the effect on again for a pulse (fatalities, endings): the integrator's `sceGxmTextureGetData` crash on the graphics thread. The default is `game` from build 28, and every build-27 run here passes `-mrb-gpu-depth game`.
+What it costs: after the first sun-shaft pulse in a scene, every later frame renders a depth texture again (one more render target and pass a frame; sprites write no depth, so it is empty). None of the measurements in this file isolate it: the runs above played no fatality or ending before their beats, so their numbers don't include that cost either way.
+
+### Build 27 check session (console .151, `-mrb-gpu-depth game`)
+
+- **4-3 on the defaults: 29.1 fps** (p10 25.5, p90 32.4; `c26-43-defaults`), against 54.8 on build 24: uGUI rebuild 10.8 ms against 2.9. The red-line fix had left the level's `_Game` canvas in camera space, and in 4-3 the shaking camera rebuilds it every frame. The tree (for build 28) converts `_Game` again and stretches its full-screen children (the chapter Title card and the Fade, 2000x1200 rects on a camera-sized canvas) to the canvas, which removes the edge that was the red line.
+- **Rewired direct, `check` mode** (`dir2-11-check`, Level 1-1 played through vitacompanion presses): it engaged (`Player1's pad: Sony Playstation Vita in slot 1, read directly`), and Player1's answers matched Rewired's in all 176,974 compared. All 487 differences were Rewired's System player (id 0), which reads every controller: its GetButton(Right/Left/Up/Down/Grab/Punch) and GetButtonDown(Jump/Select) follow the pad. The tree answers System as Player1; the default stays `off` until a clean check on the next build.
+- **Death reload** (`c26-21-reload`, `-mrb-load-reload 30`, the game's own `GameManager.MissionFailed` restart): three reloads of 2-1 in 3.5-3.7 s each, the level replays, free main memory 172 MB after the third, no exception and no crash dump.
+
+### Lighting modes on build 27 (console .151, `-mrb-gpu-depth game`)
+
+Same runs as build 25, suffix `-b27`. All numbers here are about 3-5 fps (and 2.5 ms of prerender) lower than they'd be on build 28: build 27 left the `_Game` canvas in camera space (above).
+
+| Run | fps (p10-p90) | frame | late | prerender | render |
+|---|--:|--:|--:|--:|--:|
+| l52-game | 22.8 (12.5-30.5) | 44.3 | 2.6 | 17.9 | 5.1 |
+| l52-onepass | 41.6 (22.2-55.5) | 24.0 | 2.2 | 7.7 | 2.6 |
+| l52-list | 35.1 (17.5-48.9) | 29.1 | 4.7 | 7.6 | 2.9 |
+| l52-list8 | 36.0 (17.5-44.3) | 27.9 | 4.4 | 7.3 | 3.6 |
+| l52-list8-t6 (tiles 6) | 31.3 (15.9-38.4) | 32.4 | 5.1 | 8.4 | 3.6 |
+| l52-default (list8 by the scene list) | 32.5 (15.0-43.2) | 30.8 | 4.7 | 8.0 | 3.6 |
+| l43-onepass | 28.4 (18.4-30.3) | 35.2 | 2.7 | 15.8 | 2.2 |
+| l43-list8 | 26.8 (18.0-29.4) | 37.3 | 3.9 | 15.8 | 2.8 |
+
+- The scene list now applies: l52-default logs `scene_mode=list8` and `list engaged: 8 lights per sprite, 45 sprites (0 of them tiles), 92 point and spot lights` at Level 5-2's start. No "not packed" error in the tiles run.
+- Tiles (`-mrb-light-tiles 6`) cost about 5 fps in 5-2 over list8 without them.
+- list8 in 5-2: about 13 fps above the game's own passes, 5-9 below onepass; the integrator's Vita3K check finds it looks like the game in 5-2, 8-1, 7-3 and 2-2.
+
+### Build 28 check (console .151)
+
+- Level 4-3 on the defaults (`c28-43-defaults`): **50.5 fps** (p10 38.2, p90 57.4), frame 19.9 ms, uGUI 3.1 + 1.6 ms. `MRB_UI overlay: ... Player1UI, _Game (2 fitted)` and `_Global (3 fitted)`: the HUD and the level's `_Game` canvas are overlays again, their full-screen children fitted to the screen.
+- Rewired direct, `check` (`dir3-11-check`): Player1 matched Rewired in every answer again; the System player still differed in 493 of 176,961, because Rewired reports its reads as id 0 while the asset gives it 9999999. The tree (build 29) counts id 0 as the System player and logs the id it finds. Default stays `off` until a clean check.
+
+## Current state: build 28 sweep (console .151, 2026-11-25)
+
+Build 28 (64602341) with every default as shipped (overlay HUD with `_Game` fitted, onepass and list8 in 5-2/7-3/2-2/8-1, light-baked off, physics max-steps 3 / idle 4 / cache, batching, GC held, resident boot, depth game), clocks 444/222 pinned. `-mrb-sweep 90` with `-mrb-autoplay -mrb-god`, runs `sw28-a`, `sw28-b`; fps median (p10-p90), main-thread ms per frame.
+
+| Scene | build 8 baseline (ARM 333) | **build 28** | frame | fixed | update | late | prerender | render | free main MB (min) | load s |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| Tutorial | 24.5 | **59.4** (33.9-59.9) | 16.9 | 0.6 | 3.9 | 1.5 | 5.8 | 1.8 | 174 | 21.7 |
+| Level 0-1 | - | **59.4** (35.7-60.1) | 17.0 | 0.5 | 4.0 | 1.6 | 5.8 | 1.9 | 175 | - |
+| Level 1-1 | 19.7 | **46.3** (25.4-57.8) | 21.4 | 0.8 | 5.3 | 1.9 | 5.4 | 2.2 | 165 | 12.1 |
+| Level 2-1 | 25.2 | **40.4** (26.7-47.0) | 24.8 | 1.8 | 6.1 | 2.7 | 8.4 | 1.5 | 152 | 16.4 |
+| Level 3-2 | 10.6 | **42.8** (21.7-44.2) | 23.3 | 0.9 | 5.6 | 3.2 | 4.3 | 5.6 | 163 | 12.1 |
+| Level 4-3 | 10.4 | **48.5** (34.0-55.6) | 20.6 | 1.3 | 4.8 | 2.2 | 5.1 | 2.1 | 148 | 18.5 |
+| Level 5-2 (list8) | 20.8 | **38.5** (25.5-45.4) | 26.1 | 1.0 | 6.2 | 4.5 | 5.7 | 3.5 | 160 | 15.9 |
+| Level 5-5 | 5.3 (build 21) | **18.0** (13.8-58.8) | 55.6 | 18.7 | 9.4 | 9.1 | 4.7 | 4.1 | 176 | 25.0 |
+| Level 6-1 | 21.3 | **40.6** (23.5-52.6) | 24.7 | 1.2 | 5.2 | 2.8 | 6.3 | 3.1 | 150 | 18.5 |
+| Level 7-1 | 18.5 | **47.7** (27.4-58.9) | 21.3 | 1.3 | 4.4 | 2.7 | 4.6 | 2.7 | 162 | 12.2 |
+| Level 8-1 (list8) | - | **40.6** (23.7-44.3) | 24.6 | 1.3 | 5.5 | 4.2 | 6.1 | 2.7 | 143 | 19.7 |
+| Level 8-5 | - | **33.8** (21.9-40.7) | 29.8 | 1.6 | 7.7 | 2.8 | 6.4 | 5.2 | 155 | 24.2 |
+| Survival 4 | - | **47.4** (29.4-54.4) | 21.0 | 1.6 | 4.7 | 2.0 | 5.0 | 3.0 | 143 | 18.3 |
+
+No crash, no hang, no exception-storm in either sweep. Loads (MRB_LOAD) are 12-25 s, against 57-71 s in the baseline.
+60 fps holds in the Tutorial and Level 0-1. The levels run 34-48 fps median with dips to 22-34; 5-5's boss arena (33 characters) is still CPU-bound in its fixed steps at 18 fps (the physics agent's work). Nothing reaches a steady 60 in a fight: the remaining main-thread time is spread over the game's Updates (4-8 ms, Rewired about 1 of it), LateUpdates (2-4.5; list8's light lists in 5-2 and 8-1), uGUI and renderer updates (4-8), camera submission (1.5-5.6) and physics (1-2).
+
+### Long memory and screenshot run (build 28, console .151)
+
+One continuous `-mrb-sweep 60` over 15 scenes (1-1, 1-2, 1-3, 2-1, 2-2, 2-3, 3-1, 3-2, 3-3, 4-1, 4-2, 8-1, 8-2, 8-4 as the 14th, Survival 2), autoplay and god mode, a screenshot every 10 s (415 shots; each stalls about 1 s, so the fps below are 10-15% low), run `long28`:
+
+| Scene | load s | fps (whole 60 s) | free main MB (min) | free CDRAM MB (min) |
+|---|--:|--:|--:|--:|
+| 1-1 | 17.9 | 39.3 | 166 | 0.0 |
+| 1-2 | 13.2 | 24.2 | 174 | 0.1 |
+| 1-3 | 15.0 | 34.5 | 178 | 0.6 |
+| 2-1 | 16.9 | 33.3 | 162 | 0.0 |
+| 2-2 (list8) | 14.9 | 12.5 | 139 | 0.0 |
+| 2-3 | 12.4 | 36.8 | 163 | 4.1 |
+| 3-1 | 13.1 | 24.5 | 145 | 0.0 |
+| 3-2 | 11.1 | 32.7 | 163 | 9.7 |
+| 3-3 | 11.9 | 28.5 | 161 | 1.9 |
+| 4-1 | 9.6 | 36.7 | 161 | 22.5 |
+| 4-2 | 12.6 | 35.5 | 156 | 0.1 |
+| 8-1 (list8) | 19.9 | 31.8 | 139 | 0.0 |
+| 8-2 | 13.6 | 28.8 | 153 | 0.0 |
+| 8-4 | 13.6 | 33.2 | 148 | 0.1 |
+| Survival 2 | 12.9 | 39.3 | 160 | 2.2 |
+
+- Memory: free main memory stays between 139 and 178 MB over 40 minutes and 15 loads with no downward trend; `-mrb-load-keep` doesn't push it down.
+- No vanishing texture: 8-4's top-left room tile and Survival 2's background draw in every shot (`long28/pull/shots/t1401`-`t1471-Level_8-4`, `t1502`-`t1532-Survival_2`).
+- One NullReferenceException in 15 scenes (8-4, at 1461 s); no crash.
+- Level 2-2 at 12.5 fps (list8 in the scene list) and 1-2/3-1 at 24 fps are the slowest scenes here; neither was in the measured sweeps, and they are the next to look at.
+
+### The physics agent's 5-5 A/B (build 28, console .151; docs/physics.md)
+
+Live-switched through perf.txt, `-mrb-difficulty 3`, ARM 444 / GPU 222, depth game (runs `ph1-55-steps`, `ph2-55-idle`, `ph3-55-hz`, `ph4-43`). fps median, fixed-step ms, steps a frame and game speed (MRB_PHYS medians):
+
+| Run / setting | fps | fixed ms | steps/frame | speed |
+|---|--:|--:|--:|--:|
+| ph1 5-5, all game (no cap, no idle, no cache) | 11.5 | 46.2 | 4.29 | 1.00 |
+| ph1, idle 4 + cache | 19.8 | 17.2 | 2.55 | 1.00 |
+| ph1, + max-steps 3 (the default) | 21.1 | 14.2 | 2.33 | 0.99 |
+| ph1, max-steps 2 | 24.9 | 9.7 | 1.84 | 0.93 |
+| ph2, cache only | 18.4 | 22.5 | 2.62 | 0.96 |
+| ph2, idle 4 + cache | 16.9 | 22.8 | 2.82 | 0.94 |
+| ph2, idle 8 | 16.3 | 22.6 | 2.84 | 0.91 |
+| ph2, idle 4 + sleep | 15.5 | 22.6 | 2.85 | 0.88 (min 0.24) |
+| ph3, 50 Hz (default) | 17.5 | 20.2 | 2.72 | 0.95 |
+| ph3, 30 Hz | 27.6 | 3.5 | 1.09 | 1.00 |
+| ph3, 25 Hz | 31.3 | 2.2 | 0.80 | 1.00 |
+| ph3, iterations 4,2 | 20.3 | 6.8 | 1.92 | 0.90 |
+| ph4 4-3, all game | 47.4 | 1.6 | 1.05 | 1.00 |
+| ph4 4-3, defaults | 58.3 (6 beats) | 1.0 | 0.86 | 1.00 |
+
+- The fight's phase changes between segments (the crowd, the Butcher's attacks), so segments of one run differ by a few fps on their own; ph1's idle + cache step (11.5 -> 19.8) is the clear one.
+- 30 Hz or 25 Hz fixed steps nearly double 5-5's frame rate (17.5 -> 27.6 / 31.3) and keep game speed at 1.0. In ph3's screenshots at 30 and 25 Hz (`ph3-55-hz/pull/shots/t0212`, `t0272`) nobody stands outside the arena's walls; a longer play check is still needed before changing the game's physics rate.
+- `-mrb-max-steps 2` buys 3-4 fps for 7% game slowdown in the heaviest seconds.
+- 4-3 isn't affected by the physics settings (about 1 fixed step a frame there).
+
+## Status (2026-11-24 22:40, console paused by the user)
+
+Where the frame goes now, Level 4-3 at ARM 444 / GPU 222 on build 13: about 62 ms (16 fps). uGUI's per-frame HUD rebuild and batching are 33 ms of it, the rest is the game's scripts (about 8 ms), the fixed steps (about 6 ms at this frame rate), camera submission (3 ms), Animators (2 ms) and the engine's renderer updates.
+
+| Scene | baseline (build 8, ARM 333) | best measured so far | what changed |
+|---|--:|--:|---|
+| Level 4-3 | 10.4 fps | 16.8 fps (build 11, ARM 444, rig colliders kinematic) | ARM 444 (+28%), rig colliders kinematic (+9%) |
+| other scenes | 10.6-25 fps | not re-measured since build 8 | |
+
+Not reached: 60 fps anywhere in play. All numbers so far were taken with per-pixel point and spot lights not drawing (see Lighting); with them drawing, the GPU cost rises. The main menu was 27 fps (ARM 333) before PerfMenu.
+
+Ready in build 18 (d67f6545: build 17 plus dynamic batching on for PSP2; copy in work/perf/build-b18) and waiting for the console:
+1. The HUD A/B in 4-3 (`-mrb-ui-anim` game / hidden,nest / rate2 / off, live through perf.txt) with `-mrb-canvas-time`, and the GPU agent's counting material with UI on, to split the 33 ms between Animator-driven rebuilds and per-graphic material work; on build 18, also with dynamic batching on.
+2. Level 5-5's fixed steps (Character.FixedUpdate 25.6 ms, LateUpdate 8.2 ms at about 5.6 fixed steps a frame): `-mrb-stall-sample 10 -mrb-stall-from fixed`, then `tools/perf_stack.py` on the dump.
+3. The Rewired direct check run (`-mrb-rewired-direct check` with buttons pressed through vitacompanion), then `on` and its gain.
+4. The lookup cache (`-mrb-lookup-cache`), particle skip and decor check A/Bs in 3-2 and 2-1.
+5. A full sweep on the final defaults (every chapter, Survival 4, the 8-5 boss), the memory sweep with `-mrb-shots` the integrator asked for (texture vanishing, 8-4's tile, free_main at each load's low point), and a checkpoint reload.
+If 60 can't be held in the heavy scenes after these, the fallback is a fixed 30 fps (`-mrb-vsync 2`), reported per scene rather than applied silently.

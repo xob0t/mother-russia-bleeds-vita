@@ -1,0 +1,325 @@
+using System.Collections.Generic;
+using System.Linq;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+// The HUD's Animators (docs/perf.md). uGUI rebuilds a Graphic in each frame an Animator applies to it
+// (Graphic.OnDidApplyAnimationProperties -> SetAllDirty), and a dirty Graphic makes its whole canvas batch again.
+// The HUD (PlayerUI: 116 objects, 17 Animators: each player slot's background, avatar, life gauge, syringe and
+// score) and the characters' hint bubbles animate all the time, so in a level uGUI rebuilt for 25 ms and batched for
+// 7.5 ms of every frame on the console (Level 4-3, ARM 444: MRB_CANVAS). Outside the Menu scene (PerfMenu.cs has
+// the menu), every 0.25 s each Animator on a UI element is looked at:
+//   -mrb-ui-anim <modes>|game   comma-separated, the PS Vita's default hidden,nest,overlay
+//        hidden  pause it while a CanvasGroup above it is at alpha 0 (an Animator never animates its ancestors, so
+//                it can't be what shows it again); it goes on where it was when it shows again
+//        nest    give the animated object a Canvas of its own (sorting as its parent's), so its rebuild re-batches
+//                only itself and not the whole HUD
+//        rate<n> step the UI Animators every n frames (Animator.Update with n frames' time): their animation
+//                steps at 60/n Hz, and their rebuilds happen in one frame of n
+//        off     every UI Animator off outside the menu (to measure; freezes the HUD's animations)
+//        layout-off   every LayoutGroup and ContentSizeFitter off outside the menu (to measure: layouts freeze);
+//                     layout-off=<a+b> only those with an object named with one of these words in their path
+//        layout<n>    them on for one frame in n (layout changes show up to n frames late)
+//        overlay      the HUD's camera-space root canvases drawn as Screen Space - Overlay (see Overlays);
+//                     overlay=<a+b> other canvases by name
+// The flag in ux0:data/MRB/perf.txt (read every 2 s) switches the modes live; there "game" turns them all off.
+// MRB_UI lines say what was done.
+namespace MrbCompat
+{
+    public class PerfUi : MonoBehaviour
+    {
+        static bool hidden, nest, off, layoutOff, overlay;
+        static int rate = 1, layoutRate = 1;
+        static string[] layoutNames;  // layout-off=<a+b>: only layout components whose path contains one of these
+        readonly List<Behaviour> layouts = new List<Behaviour>();
+        readonly HashSet<int> layoutsStopped = new HashSet<int>();
+        float nextLayoutScan;
+        readonly List<Animator> animators = new List<Animator>();
+        readonly HashSet<int> nested = new HashSet<int>(), hiddenNow = new HashSet<int>(), stoppedByUs = new HashSet<int>();
+        float next;
+        string lastLine;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void Install()
+        {
+            string value = Platform.Value("-mrb-ui-anim") ?? (Platform.Vita ? "hidden,nest,overlay" : "game");
+            if (value == "game" && !Platform.Vita) return;
+            Parse(value);
+            var host = new GameObject("MrbPerfUi");
+            host.hideFlags = HideFlags.HideAndDontSave;
+            DontDestroyOnLoad(host);
+            host.AddComponent<PerfUi>();
+            Debug.Log("MRB_UI anim modes: " + value);
+        }
+
+        static string liveText = "";
+        float nextLive;
+
+        static void Parse(string value)
+        {
+            string[] modes = value.Split(',');
+            rate = 1;
+            layoutRate = 1;
+            layoutOff = modes.Contains("layout-off");
+            layoutNames = null;
+            foreach (string mode in modes)
+                if (mode.StartsWith("layout-off="))
+                {
+                    layoutOff = true;
+                    layoutNames = mode.Substring("layout-off=".Length).Split('+');
+                }
+            overlay = false;
+            overlayNames = DefaultOverlayNames;
+            foreach (string mode in modes)
+                if (mode == "overlay") overlay = true;
+                else if (mode.StartsWith("overlay="))
+                {
+                    overlay = true;
+                    overlayNames = mode.Substring("overlay=".Length).Split('+');
+                }
+            hidden = modes.Contains("hidden");
+            nest = modes.Contains("nest");
+            off = modes.Contains("off");
+            foreach (string mode in modes)
+            {
+                int n;
+                if (mode.StartsWith("rate") && int.TryParse(mode.Substring(4), out n) && n > 1) rate = n;
+                if (mode.StartsWith("layout") && mode != "layout-off" && int.TryParse(mode.Substring(6), out n) && n > 1) layoutRate = n;
+            }
+        }
+
+        void Live()
+        {
+            if (!Platform.Vita || Time.unscaledTime < nextLive) return;
+            nextLive = Time.unscaledTime + 2f;
+            string path = Platform.DataFolder + "/perf.txt";
+            string text = System.IO.File.Exists(path) ? System.IO.File.ReadAllText(path) : "";
+            if (text == liveText) return;
+            liveText = text;
+            string[] words = text.Split(new[] { ' ', '\t', '\r', '\n' }, System.StringSplitOptions.RemoveEmptyEntries);
+            int i = System.Array.IndexOf(words, "-mrb-ui-anim");
+            if (i < 0 || i + 1 >= words.Length) return;
+            Parse(words[i + 1]);
+            next = 0f;
+            Debug.Log("MRB_UI live (perf.txt): anim modes " + words[i + 1]);
+        }
+
+        void Update()
+        {
+            Live();
+            if (SceneManager.GetActiveScene().name == "Menu") return;
+            Layouts();
+            Overlays();
+            if (rate > 1 && Time.frameCount % rate == 0)
+            {
+                float dt = Time.deltaTime * rate;
+                foreach (Animator a in animators)
+                    if (a != null && !a.enabled && a.gameObject.activeInHierarchy && stoppedByUs.Contains(a.GetInstanceID()) && !hiddenNow.Contains(a.GetInstanceID()))
+                        a.Update(dt);
+            }
+            if (Time.unscaledTime < next) return;
+            next = Time.unscaledTime + 0.25f;
+            animators.Clear();
+            foreach (Animator a in FindObjectsOfType<Animator>())
+                if (a.transform is RectTransform && a.GetComponentInParent<Canvas>() != null) animators.Add(a);
+            int count = 0, nestedNow = 0;
+            hiddenNow.Clear();
+            foreach (Animator a in animators)
+            {
+                if (!a.gameObject.activeInHierarchy) continue;
+                count++;
+                bool hide = off || (hidden && Hidden(a.transform));
+                if (hide) hiddenNow.Add(a.GetInstanceID());
+                // Only Animators this paused are started again: the game turns some off itself.
+                int id = a.GetInstanceID();
+                bool stop = hide || rate > 1;
+                if (stop && a.enabled)
+                {
+                    a.enabled = false;
+                    stoppedByUs.Add(id);
+                }
+                else if (!stop && !a.enabled && stoppedByUs.Remove(id)) a.enabled = true;
+                if (nest && !hide && nested.Add(a.GetInstanceID()) && a.GetComponent<Canvas>() == null)
+                {
+                    a.gameObject.AddComponent<Canvas>();
+                    nestedNow++;
+                }
+            }
+            string line = SceneManager.GetActiveScene().name + ": " + count + " UI animators active, " + hiddenNow.Count + " paused as hidden" +
+                          (rate > 1 ? ", the rest stepped every " + rate + " frames" : "");
+            if (line != lastLine || nestedNow > 0)
+            {
+                lastLine = line;
+                Debug.Log("MRB_UI " + line + (nestedNow > 0 ? ", " + nestedNow + " more given a canvas" : ""));
+            }
+        }
+
+        // The UI's layout groups and content size fitters outside the menu (a stall sample in Level 4-3 caught uGUI in
+        // LayoutRebuilder -> HorizontalLayoutGroup.SetLayoutHorizontal every frame). layout-off: off for good once
+        // found (they keep their last layout); layout<n>: on for one frame in n, so a layout change shows up to n
+        // frames late. Only components this turned off are turned on again.
+        void Layouts()
+        {
+            bool manage = layoutOff || layoutRate > 1;
+            if (!manage && layoutsStopped.Count == 0) return;
+            if (Time.unscaledTime >= nextLayoutScan)
+            {
+                nextLayoutScan = Time.unscaledTime + 1f;
+                layouts.Clear();
+                foreach (UnityEngine.UI.LayoutGroup g in FindObjectsOfType<UnityEngine.UI.LayoutGroup>()) if (Named(g)) layouts.Add(g);
+                foreach (UnityEngine.UI.ContentSizeFitter f in FindObjectsOfType<UnityEngine.UI.ContentSizeFitter>()) if (Named(f)) layouts.Add(f);
+                if (!manage)
+                {
+                    foreach (Behaviour b in layouts)
+                        if (b != null && !b.enabled && layoutsStopped.Remove(b.GetInstanceID())) b.enabled = true;
+                    return;
+                }
+            }
+            if (!manage) return;
+            bool open = !layoutOff && Time.frameCount % layoutRate == 0;
+            foreach (Behaviour b in layouts)
+            {
+                if (b == null) continue;
+                int id = b.GetInstanceID();
+                if (open)
+                {
+                    if (!b.enabled && layoutsStopped.Remove(id)) b.enabled = true;
+                }
+                else if (b.enabled)
+                {
+                    b.enabled = false;
+                    layoutsStopped.Add(id);
+                }
+            }
+        }
+
+        // Camera-space canvases (the HUD: PlayerGUI, the global UI, the score, the hints all set worldCamera to
+        // Camera.main) follow their camera, and CameraShake moves Level 4-3's camera every frame (the train), so the
+        // whole HUD is re-aligned, re-laid-out and re-batched each frame. overlay: such root canvases are drawn as
+        // Screen Space - Overlay instead (same place on screen, same sorting order); they no longer go through the
+        // camera's image effects (gamma, the CRT filter) and always draw above the world. Put back when the mode goes.
+        // Only the HUD's own root canvases: _Global (the timer, the pause and options menus: 115 graphics) and each
+        // player's PlayerUI. Others are sized for the camera: the level's _Game canvas (the chapter title card and the
+        // fade, 2000x1200 on a 1920x1252 canvas) left a 2-pixel red line at the top and bottom of the screen as an
+        // overlay in the chapters' first levels (2-1, 8-1); the cinematic and skip canvases are set back to camera
+        // space by the game each time they open. overlay=<a+b> names other canvases (an exact name, or a prefix ending
+        // in *).
+        // _Game is converted too (in 4-3, leaving it camera-space cost 8 ms of uGUI a frame: 29 fps against 55), with
+        // its full-screen children fitted to the screen (Fit): its Title card and Fade are 2000x1200 rects centred on
+        // a camera-sized canvas, and as an overlay their edge showed as the red line.
+        static readonly string[] DefaultOverlayNames = { "_Global", "Player1UI", "Player2UI", "Player3UI", "Player4UI", "_Game" };
+        static string[] overlayNames = DefaultOverlayNames;
+        readonly Dictionary<int, Canvas> overlaid = new Dictionary<int, Canvas>();
+
+        // A converted canvas's direct children that cover the whole canvas (full-screen fades, title cards, sized past
+        // the camera's view) are stretched to the canvas exactly, so as an overlay their edges don't land on screen.
+        static int Fit(Canvas canvas)
+        {
+            var root = canvas.transform as RectTransform;
+            if (root == null) return 0;
+            Vector2 size = root.rect.size;
+            int fitted = 0;
+            foreach (Transform child in root)
+            {
+                var rect = child as RectTransform;
+                if (rect == null) continue;
+                Vector2 r = rect.rect.size;
+                if (r.x < size.x * 0.98f || r.y < size.y * 0.9f) continue;
+                rect.anchorMin = Vector2.zero;
+                rect.anchorMax = Vector2.one;
+                rect.offsetMin = Vector2.zero;
+                rect.offsetMax = Vector2.zero;
+                fitted++;
+            }
+            return fitted;
+        }
+
+        static bool OverlayNamed(string name)
+        {
+            foreach (string n in overlayNames)
+                if (n.EndsWith("*") ? name.StartsWith(n.Substring(0, n.Length - 1)) : name == n) return true;
+            return false;
+        }
+        float nextOverlay;
+
+        // CameraZoom letterboxes the game's camera to 16:9: on the 960x544 screen it draws rows 2-541, and nothing
+        // clears rows 0-1 and 542-543. In camera space the HUD stayed inside the camera's rect too; as an overlay the
+        // chapter title card paints the whole screen, and its red stayed in those rows for the rest of the level
+        // (Vita3K, 2-1 and 8-1). A camera that draws nothing and clears the whole screen to black first, at the
+        // lowest depth, keeps the bars black (a clear costs next to nothing on the tile-based GPU).
+        Camera letterbox;
+
+        void Letterbox()
+        {
+            Camera main = Camera.main;
+            bool needed = overlay && overlaid.Count > 0 && main != null && (main.rect.height < 0.999f || main.rect.width < 0.999f);
+            if (needed && letterbox == null)
+            {
+                var host = new GameObject("MrbLetterbox");
+                host.hideFlags = HideFlags.HideAndDontSave;
+                DontDestroyOnLoad(host);
+                letterbox = host.AddComponent<Camera>();
+                letterbox.clearFlags = CameraClearFlags.SolidColor;
+                letterbox.backgroundColor = Color.black;
+                letterbox.cullingMask = 0;
+                letterbox.depth = -100f;
+                letterbox.rect = new Rect(0f, 0f, 1f, 1f);
+                letterbox.orthographic = true;
+                letterbox.useOcclusionCulling = false;
+                Debug.Log("MRB_UI letterbox: the main camera draws " + main.pixelRect + " of " + Screen.width + "x" + Screen.height + "; the bars are cleared");
+            }
+            if (letterbox != null && letterbox.enabled != needed) letterbox.enabled = needed;
+        }
+
+        void Overlays()
+        {
+            if (!overlay && overlaid.Count == 0 && letterbox == null) return;
+            if (Time.unscaledTime >= nextOverlay) Letterbox();
+            if (!overlay && overlaid.Count == 0) return;
+            if (Time.unscaledTime < nextOverlay) return;
+            nextOverlay = Time.unscaledTime + 0.25f;
+            if (!overlay)
+            {
+                foreach (Canvas c in overlaid.Values)
+                    if (c != null && c.renderMode == RenderMode.ScreenSpaceOverlay)
+                    {
+                        c.renderMode = RenderMode.ScreenSpaceCamera;
+                        c.worldCamera = Camera.main;
+                    }
+                overlaid.Clear();
+                return;
+            }
+            int changed = 0;
+            var names = new List<string>();
+            foreach (Canvas c in FindObjectsOfType<Canvas>())
+            {
+                if (!c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera || !OverlayNamed(c.name)) continue;
+                c.renderMode = RenderMode.ScreenSpaceOverlay;
+                int fitted = Fit(c);
+                names.Add(c.name + (fitted > 0 ? " (" + fitted + " fitted)" : ""));
+                overlaid[c.GetInstanceID()] = c;
+                changed++;
+            }
+            if (changed > 0) Debug.Log("MRB_UI overlay: " + changed + " camera-space canvases drawn as overlay: " + string.Join(", ", names.ToArray()));
+        }
+
+        static bool Named(Component c)
+        {
+            if (layoutNames == null) return true;
+            for (Transform t = c.transform; t != null; t = t.parent)
+                foreach (string name in layoutNames)
+                    if (name.Length > 0 && t.name.Contains(name)) return true;
+            return false;
+        }
+
+        static bool Hidden(Transform t)
+        {
+            for (t = t.parent; t != null; t = t.parent)
+            {
+                CanvasGroup group = t.GetComponent<CanvasGroup>();
+                if (group != null && group.alpha <= 0f) return true;
+            }
+            return false;
+        }
+    }
+}

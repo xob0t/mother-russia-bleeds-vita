@@ -1,0 +1,203 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using UnityEngine;
+using Stopwatch = System.Diagnostics.Stopwatch;
+
+// -mrb-phases: where a frame's time goes, in Unity 5.3, which has no PlayerLoop API and, in a release player, no
+// profiler. The rewriter (rewriter/DiagPasses.cs, TimeUpdateRoots) wraps every Unity message the game's
+// MonoBehaviours have (FixedUpdate, Update, LateUpdate, and the cameras' OnPreCull, OnPreRender, OnPostRender,
+// OnRenderImage, OnWillRenderObject) in MRB.Game, MRB.Firstpass and Rewired_Core:
+//   if (DiagPhaseGate.On) DiagPhases.Enter(id);  ...body...  if (DiagPhaseGate.On) DiagPhases.Exit(id);  (at each ret)
+// which, with the flag off, is a static bool read at entry and at each return. With it on, each call's time is
+// added to its method, without the time of the wrapped calls inside it (Player.Update's base.Update() is
+// Character.Update's). The frame is cut at the first and last wrapped call of each kind, at the cameras'
+// Camera.onPreCull and onPostRender, and at WaitForEndOfFrame, into (ms per frame, averaged over the heartbeat):
+//   frame_start      the last frame's end to the first FixedUpdate: presenting, the wait for vsync, input
+//   fixed            the first FixedUpdate to the last: the game's fixed steps and all but the last physics step
+//   physics          the last FixedUpdate to the first Update: the last 2D physics step, the engine's early update
+//   update           the first Update to the last (the game's Updates and the engine's work between them)
+//   anim             the last Update to the first LateUpdate: coroutines (yield null), Animators, the engine's
+//                    other update work
+//   late             the first LateUpdate to the last
+//   prerender        the last LateUpdate to the first camera: particle systems, renderer and canvas updates
+//   render           the first camera's cull to the last one's OnPostRender or image effect
+//   postrender       to the frame's end: the overlay canvases, the last image effects
+// (a kind with no call that frame folds into the part before it), then the game's script time of each kind and
+// the methods that took the most:
+//   MRB_PHASES frames=<n> frame=<ms> frame_start= fixed= physics= update= anim= late= prerender= render= postrender=
+//              scripts_fixed= scripts_update= scripts_late= scripts_render= top <Type.Method>=<ms>/<calls a frame> ...
+// once per heartbeat (with -mrb-heartbeat). The timing itself costs about 1 microsecond a call on the PS Vita.
+namespace MrbCompat
+{
+    // A class of its own without a static constructor, so the rewritten bodies' read of On needs no class init.
+    public static class DiagPhaseGate
+    {
+        public static bool On;
+    }
+
+    public static class DiagPhases
+    {
+        const int Kinds = 4, Depth = 32, Top = 14;
+        static readonly string[] KindNames = { "fixed", "update", "late", "render" };
+        static readonly string[] Segments = { "frame_start", "fixed", "physics", "update", "anim", "late", "prerender", "render", "postrender" };
+        static readonly double MsPerTick = 1000.0 / Stopwatch.Frequency;
+
+        static string[] names = new string[0];
+        static int[] kinds = new int[0];
+        static long[] sums = new long[0];
+        static int[] calls = new int[0];
+
+        static readonly int[] stackIds = new int[Depth];
+        static readonly long[] stackStarts = new long[Depth], stackChild = new long[Depth];
+        static int depth;
+
+        static readonly long[] first = new long[Kinds], last = new long[Kinds];
+        static long cameraFirst, cameraLast, previousEnd;
+        static readonly long[] segmentSums = new long[Segments.Length];
+        static long frameSum;
+        static int frames;
+
+        internal static void Install()
+        {
+            if (!DiagFlags.Has("-mrb-phases")) return;
+            LoadNames();
+            Camera.onPreCull += c => { long now = Stopwatch.GetTimestamp(); if (cameraFirst == 0) cameraFirst = now; };
+            Camera.onPostRender += c => { cameraLast = Stopwatch.GetTimestamp(); };
+            DiagPhaseGate.On = true;
+            Debug.Log("MRB_PHASES timing " + names.Count(n => n != null) + " Unity messages of the game's behaviours" +
+                      (DiagFlags.Number("-mrb-heartbeat", 0f) > 0f ? "" : " (no -mrb-heartbeat: nothing will be reported)"));
+        }
+
+        // The rewriter's id -> "kind Type.Method" lists: a static Names() of the class MrbDiagPhaseNames it adds to
+        // each assembly it wraps (lines "id kind name").
+        static void LoadNames()
+        {
+            var found = new Dictionary<int, KeyValuePair<int, string>>();
+            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type type;
+                try { type = assembly.GetType("MrbDiagPhaseNames", false); }
+                catch (Exception) { continue; }
+                if (type == null) continue;
+                MethodInfo method = type.GetMethod("Names", BindingFlags.Public | BindingFlags.Static);
+                if (method == null) continue;
+                foreach (string line in ((string)method.Invoke(null, null)).Split('\n'))
+                {
+                    string[] parts = line.Split(new[] { ' ' }, 3);
+                    int id, kind;
+                    if (parts.Length == 3 && int.TryParse(parts[0], out id) && int.TryParse(parts[1], out kind))
+                        found[id] = new KeyValuePair<int, string>(kind, parts[2]);
+                }
+            }
+            int count = found.Count == 0 ? 0 : found.Keys.Max() + 1;
+            names = new string[count];
+            kinds = new int[count];
+            foreach (KeyValuePair<int, KeyValuePair<int, string>> entry in found)
+            {
+                kinds[entry.Key] = Math.Max(0, Math.Min(Kinds - 1, entry.Value.Key));
+                names[entry.Key] = entry.Value.Value;
+            }
+            sums = new long[count];
+            calls = new int[count];
+        }
+
+        public static void Enter(int id)
+        {
+            long now = Stopwatch.GetTimestamp();
+            if ((uint)id >= (uint)kinds.Length) return;
+            if (depth == 0)
+            {
+                int kind = kinds[id];
+                if (first[kind] == 0) first[kind] = now;
+            }
+            if (depth < Depth)
+            {
+                stackIds[depth] = id;
+                stackStarts[depth] = now;
+                stackChild[depth] = 0;
+            }
+            depth++;
+        }
+
+        public static void Exit(int id)
+        {
+            long now = Stopwatch.GetTimestamp();
+            if ((uint)id >= (uint)kinds.Length || depth == 0) return;
+            depth--;
+            if (depth >= Depth) return;
+            // A call that left by an exception has no Exit: drop down to this call's own entry.
+            int at = depth;
+            while (at >= 0 && stackIds[at] != id) at--;
+            if (at < 0)
+            {
+                depth++;  // not ours (an Exit whose Enter came before the gate opened): leave the stack
+                return;
+            }
+            depth = at;
+            long elapsed = now - stackStarts[at];
+            sums[id] += elapsed - stackChild[at];
+            calls[id]++;
+            if (at > 0) stackChild[at - 1] += elapsed;
+            else last[kinds[id]] = now;
+        }
+
+        // WaitForEndOfFrame (DiagHeartbeat): the frame is cut into its parts.
+        internal static void EndOfFrame()
+        {
+            if (!DiagPhaseGate.On) return;
+            long end = Stopwatch.GetTimestamp();
+            if (previousEnd != 0)
+            {
+                // The cuts in frame order (0 where a kind had no call); each part runs to the next cut there is.
+                long[] cuts =
+                {
+                    previousEnd, first[0], last[0], first[1], last[1], first[2], last[2],
+                    Min(cameraFirst, first[3]), Math.Max(cameraLast, last[3]), end,
+                };
+                int from = 0;
+                for (int i = 1; i < cuts.Length; i++)
+                {
+                    if (cuts[i] == 0 || cuts[i] < cuts[from]) continue;
+                    segmentSums[Math.Min(from, Segments.Length - 1)] += cuts[i] - cuts[from];
+                    from = i;
+                }
+                frameSum += end - previousEnd;
+                frames++;
+            }
+            previousEnd = end;
+            for (int k = 0; k < Kinds; k++) first[k] = last[k] = 0;
+            cameraFirst = cameraLast = 0;
+            depth = 0;
+        }
+
+        static long Min(long a, long b)
+        {
+            return a == 0 ? b : b == 0 ? a : Math.Min(a, b);
+        }
+
+        // The MRB_PHASES line for the frames since the last one; null when off.
+        internal static string Report()
+        {
+            if (!DiagPhaseGate.On || frames == 0) return null;
+            double per = MsPerTick / frames;
+            var line = new StringBuilder("MRB_PHASES frames=").Append(frames).Append(" frame=").Append(DiagFlags.F(frameSum * per, 2));
+            for (int i = 0; i < Segments.Length; i++) line.Append(' ').Append(Segments[i]).Append('=').Append(DiagFlags.F(segmentSums[i] * per, 2));
+            var byKind = new long[Kinds];
+            for (int id = 0; id < sums.Length; id++) byKind[kinds[id]] += sums[id];
+            for (int k = 0; k < Kinds; k++) line.Append(" scripts_").Append(KindNames[k]).Append('=').Append(DiagFlags.F(byKind[k] * per, 2));
+            line.Append(" top");
+            foreach (int id in Enumerable.Range(0, sums.Length).Where(i => sums[i] > 0).OrderByDescending(i => sums[i]).Take(Top))
+                line.Append(' ').Append(names[id] ?? ("#" + id)).Append('=').Append(DiagFlags.F(sums[id] * per, 2))
+                    .Append('/').Append(DiagFlags.F(calls[id] / (double)frames, 0));
+            Array.Clear(sums, 0, sums.Length);
+            Array.Clear(calls, 0, calls.Length);
+            Array.Clear(segmentSums, 0, segmentSums.Length);
+            frameSum = 0;
+            frames = 0;
+            return line.ToString();
+        }
+    }
+}

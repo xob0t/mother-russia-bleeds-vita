@@ -1,0 +1,479 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using UnityEngine;
+
+// Cheaper lighting on the PS Vita, switchable at run time (docs/lighting.md). The game lights its sprites with
+// Sprites/Diffuse and Sprites/Pixel-Tint - Diffuse: one ForwardAdd draw per sprite for every pixel light, and
+// nearly all of the game's point and spot lights are Important (always per pixel). Flags, from Platform.Args
+// (the command line; on the PS Vita ux0:data/MRB/args.txt), and again from ux0:data/MRB/lights.txt, which is
+// read every 2 s while the game runs, so a change shows without a restart (its flags win over args.txt):
+//   -mrb-lit game|tint|onepass|vertex
+//        which SubShader the lit sprite shaders draw with (tools/shaders/vita_lit.py; Shader.maximumLOD):
+//        game      the game's passes (the translation): base pass + one add pass per pixel light
+//        tint      Pixel-Tint as the same passes with a cheaper colour replacement; Sprites/Diffuse as the game
+//        onepass   (default on the PS Vita) one pass, no add passes: up to 8 of the object's lights (Unity's own per-object choice, culling
+//                  masks and Important lights included); of Unity's first 4 (the most important), the point and
+//                  spot lights per pixel with their spot cones, the rest per vertex (directional lights are exact
+//                  per vertex on a sprite)
+//        vertex    the same with every light per vertex (the corners of each sprite)
+//        list      one pass, the point and spot lights chosen here per sprite (PerfLightList.cs): the 4 that reach
+//                  its bounds most, per pixel; for rooms of many lights over large sprites (Level 5-2)
+//        list8     the same with 8
+//   -mrb-light-tiles <units>     with list / list8: lit sprites larger than this are drawn as tiles of at most that
+//                                size, each with its own lights (PerfSpriteTiles.cs); default 0 (off)
+//   -mrb-scene-lit <scene=mode,...>  a different -mrb-lit in scenes whose name contains scene (5-2=list8); the
+//                  PS Vita default is DefaultSceneLit (the levels with the most point and spot lights)
+//   -mrb-pixel-lights <n>        QualitySettings.pixelLightCount (the game's Fantastic level has 4)
+//   -mrb-light-mode game|auto|vertex|pixel
+//        point and spot lights' renderMode: auto turns Important into Auto (pixel lights up to the count, the
+//        rest vertex lights), vertex forces vertex lighting (cone-less in Unity 5.3's forward base pass)
+//   -mrb-light-scenes <a,b>      only in scenes whose name contains one of these (5-2, 5-5, Survival)
+//   -mrb-light-names <a,b>       only lights whose name contains one of these (Spotlight, SpotHaut)
+//   -mrb-light-types spot|point|spot,point     only these types (default both)
+//   -mrb-light-cull <layer,...>  take these layers (names or numbers, as Background) out of every point and spot
+//                                light's culling mask; the same scene, light-name and type filters apply
+//   -mrb-light-min <i>           a light whose intensity is below i lights nothing (culling mask 0) until it
+//                                rises again; default 0.001 on the PS Vita (only lights faded to 0), 0 turns it off
+//   -mrb-light-baked off|game|on Light.alreadyLightmapped on every light (all types; not filtered). Default off on the
+//                                PS Vita: every light in the game is Mixed and each scene's lighting data lists them
+//                                all as baked, and with the quality level's shadow distance 0 (Fantastic) the PS Vita
+//                                player then drops their per-pixel light, so every point and spot light drew nothing per
+//                                pixel (Level 5-5's boss phase black). The scenes have no lightmaps, so nothing is
+//                                lit twice. docs/lighting.md.
+//   -mrb-shadow-distance <d>     QualitySettings.shadowDistance (the game's Fantastic level has 0); for tests
+// Probes and experiments for lights that don't light: DiagLights.cs (-mrb-light-probe, -clone, -cookie, ...).
+// One MRB_LIGHTS line at each scene start and each change: the settings, the lights by type and mode, and what
+// was changed. Off the PS Vita nothing runs.
+namespace MrbCompat
+{
+    public class PerfLights : MonoBehaviour
+    {
+        public const string LiveFile = "lights.txt";
+        static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+        static PerfLights instance;
+
+        // The lit sprite shaders' SubShader LODs (tools/shaders/vita_lit.py).
+        const int GameLod = 300, TintLod = 250, OnePassLod = 200;
+        static readonly string[] LitShaders = { "Sprites/Diffuse", "Sprites/Pixel-Tint - Diffuse" };
+        // Levels with the most point and spot lights (light_survey.py: 5-2 99, 7-3 32, 8-1 24), where onepass
+        // loses the lights at the sides of large sprites (docs/lighting.md).
+        // (2-2 was in it: its sprites get at most 9 point and spot lights, which onepass nearly covers, and its fires
+        // flicker every frame; the console ran it at 12.5 fps with list8. docs/lighting.md.)
+        public const string DefaultSceneLit = "5-2=list8,7-3=list8,8-1=list8";
+        readonly HashSet<Shader> litShaders = new HashSet<Shader>();
+        string lit = "game";  // settings.lit, or the scene's override
+        const string TintShader = "Sprites/Pixel-Tint - Diffuse";
+
+        // What the settings changed, to put back when they change again.
+        class Original
+        {
+            public Light light;
+            public LightRenderMode mode;
+            public int mask;
+            public bool applied;  // the mode and culling-mask settings are on it
+            public bool zeroed;  // culling mask 0 for -mrb-light-min
+            public bool baked;  // alreadyLightmapped as the game had it
+            public bool bakedSet;  // -mrb-light-baked changed it
+        }
+
+        readonly Dictionary<int, Original> originals = new Dictionary<int, Original>();
+        readonly List<Light> lights = new List<Light>();
+        Settings settings;
+        string liveText = "";
+        float nextScan, nextLive, nextFade, nextScene;
+        string scene = "";
+
+        public class Settings
+        {
+            // onepass by default: on the console (Level 5-2) the game's passes with their lights (baked off) ran
+            // 16.4 fps, onepass 29.2 (docs/lighting.md). -mrb-lit game is the game's look.
+            public string lit = "onepass";
+            public int pixelLights = -1;
+            public string mode = "game";
+            public string[] scenes, names;
+            public string[] types = { "spot", "point" };
+            public int cullMask;  // the layers to take out
+            public string cullText = "";
+            public float min = 0.001f;
+            public string baked = "off";
+            public string sceneLit = DefaultSceneLit;
+            // -mrb-light-tiles: with list / list8, sprites larger than this are tiled (0 off). Off by default: list8
+            // without tiles is what was checked in the real Level 5-2 (build 25); tiles are an option to measure.
+            public float tiles = 0f;
+            public float shadowDistance = -1f;
+            public string[] words = new string[0];  // all of them, for DiagLights
+
+            public string Describe()
+            {
+                return "lit=" + lit + " pixel_lights=" + (pixelLights < 0 ? "quality" : pixelLights.ToString()) + " light_mode=" + mode +
+                       (scenes != null ? " scenes=" + string.Join(",", scenes) : "") + (names != null ? " names=" + string.Join(",", names) : "") +
+                       " types=" + string.Join(",", types) + (cullMask != 0 ? " cull=" + cullText : "") + " min=" + min.ToString(Inv) + " baked=" + baked + " scene_lit=" + (sceneLit.Length > 0 ? sceneLit : "-") + " tiles=" + tiles.ToString(Inv) +
+                       (shadowDistance >= 0f ? " shadow_distance=" + shadowDistance.ToString(Inv) : "");
+            }
+        }
+
+        static string[] List(string value)
+        {
+            return value == null ? null : value.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        static string Value(string[] words, string flag)
+        {
+            // The last occurrence wins, so lights.txt (read after args.txt) overrides.
+            string found = null;
+            for (int i = 0; i + 1 < words.Length; i++)
+                if (words[i] == flag) found = words[i + 1];
+            return found;
+        }
+
+        public static Settings Parse(string[] words)
+        {
+            Settings s = new Settings();
+            s.words = words;
+            string v;
+            if ((v = Value(words, "-mrb-lit")) != null) s.lit = v.ToLowerInvariant();
+            int n;
+            if ((v = Value(words, "-mrb-pixel-lights")) != null && int.TryParse(v, NumberStyles.Integer, Inv, out n)) s.pixelLights = n;
+            if ((v = Value(words, "-mrb-light-mode")) != null) s.mode = v.ToLowerInvariant();
+            s.scenes = List(Value(words, "-mrb-light-scenes"));
+            s.names = List(Value(words, "-mrb-light-names"));
+            if ((v = Value(words, "-mrb-light-types")) != null) s.types = List(v.ToLowerInvariant());
+            if ((v = Value(words, "-mrb-light-cull")) != null)
+            {
+                s.cullText = v;
+                foreach (string layer in List(v))
+                {
+                    if (layer == "-" || layer == "none") continue;
+                    int index = LayerMask.NameToLayer(layer);
+                    if (index < 0 && !int.TryParse(layer, NumberStyles.Integer, Inv, out index)) index = -1;
+                    if (index >= 0 && index < 32) s.cullMask |= 1 << index;
+                    else Debug.LogWarning("MRB_LIGHTS unknown layer " + layer);
+                }
+            }
+            float f;
+            if ((v = Value(words, "-mrb-light-min")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.min = f;
+            if ((v = Value(words, "-mrb-light-baked")) != null) s.baked = v.ToLowerInvariant();
+            if ((v = Value(words, "-mrb-light-tiles")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.tiles = f;
+            if ((v = Value(words, "-mrb-scene-lit")) != null) s.sceneLit = v == "-" || v == "none" ? "" : v.ToLowerInvariant();
+            if ((v = Value(words, "-mrb-shadow-distance")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.shadowDistance = f;
+            return s;
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        public static void Install()
+        {
+            if (!Platform.Vita || instance != null) return;
+            try
+            {
+                GameObject holder = new GameObject("MrbPerfLights");
+                holder.hideFlags = HideFlags.HideAndDontSave;
+                DontDestroyOnLoad(holder);
+                instance = holder.AddComponent<PerfLights>();
+            }
+            catch (Exception exception)
+            {
+                Debug.LogError("MRB_LIGHTS install failed: " + exception);
+            }
+        }
+
+        // The settings in force, as the MRB_LIGHTS lines print them (for a test scene's label).
+        public static string Current
+        {
+            get { return instance != null && instance.settings != null ? instance.settings.Describe() : "-"; }
+        }
+
+        // For a test scene: apply these flags now (the PS Vita test player has no args.txt to edit).
+        public static void Set(string flags)
+        {
+            if (instance == null) Install();
+            if (instance == null) return;
+            instance.Apply(Parse(Merge(Platform.Args, flags)), "set");
+        }
+
+        static string[] Merge(string[] args, string extra)
+        {
+            List<string> words = new List<string>(args);
+            words.AddRange(extra.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries));
+            return words.ToArray();
+        }
+
+        void Start()
+        {
+            ReadLive(true);
+            if (settings == null) Apply(Parse(Platform.Args), "start");
+        }
+
+        void OnLevelWasLoaded(int level)
+        {
+            SceneChanged();
+        }
+
+        void SceneChanged()
+        {
+            originals.Clear();
+            DiagLights.SceneChanged();
+            PerfLightList.SceneChanged();
+            Apply(settings, "scene");
+        }
+
+        // The loaded scenes' names. The game loads a level additively under its Loading scene and merges the two
+        // (GameLoader.LoadNewScene), which sends no OnLevelWasLoaded: the names, polled, are what tell.
+        static string LoadedScenes()
+        {
+            int count = UnityEngine.SceneManagement.SceneManager.sceneCount;
+            if (count == 1) return UnityEngine.SceneManagement.SceneManager.GetSceneAt(0).name ?? "";
+            string[] names = new string[count];
+            for (int i = 0; i < count; i++) names[i] = UnityEngine.SceneManagement.SceneManager.GetSceneAt(i).name ?? "";
+            return string.Join("+", names);
+        }
+
+        void Update()
+        {
+            float now = Time.realtimeSinceStartup;
+            if (now >= nextScene)
+            {
+                nextScene = now + 0.5f;
+                if (LoadedScenes() != scene) SceneChanged();
+            }
+            if (now >= nextLive)
+            {
+                nextLive = now + 2f;
+                ReadLive(false);
+            }
+            if (now >= nextScan)
+            {
+                // New lights (spawned, activated) get the settings within a second.
+                nextScan = now + 1f;
+                ScanLights();
+                // A lit sprite shader loaded since (a prefab's material) gets the SubShader choice too.
+                if (lit != "game") ApplyShaders();
+            }
+            if (settings.min > 0f && now >= nextFade)
+            {
+                nextFade = now + 0.1f;
+                FadeLights();
+            }
+            DiagLights.Tick(lights, Selected);
+        }
+
+        // After the game's Updates (sprites and lights where they'll be drawn): the per-sprite light lists.
+        void LateUpdate()
+        {
+            if (lit == "list" || lit == "list8")
+                PerfLightList.Tick(lights, litShaders, lit == "list8" ? 8 : 4, settings.tiles);
+        }
+
+        void ReadLive(bool first)
+        {
+            try
+            {
+                string path = Platform.DataFolder + "/" + LiveFile;
+                if (!File.Exists(path))
+                {
+                    if (liveText.Length > 0)
+                    {
+                        liveText = "";
+                        Apply(Parse(Platform.Args), "live file removed");
+                    }
+                    return;
+                }
+                // The text, not the file's time, says whether it changed (a few bytes every 2 s).
+                string text = File.ReadAllText(path).Trim();
+                if (!first && text == liveText) return;
+                liveText = text;
+                Apply(Parse(Merge(Platform.Args, text)), "live file");
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning("MRB_LIGHTS reading " + LiveFile + ": " + exception.Message);
+            }
+        }
+
+        void Apply(Settings next, string why)
+        {
+            settings = next ?? new Settings();
+            scene = LoadedScenes();
+            if (settings.pixelLights >= 0) QualitySettings.pixelLightCount = settings.pixelLights;
+            if (settings.shadowDistance >= 0f) QualitySettings.shadowDistance = settings.shadowDistance;
+            int shaders = ApplyShaders();
+            Restore();
+            ScanLights();
+            FadeLights();
+            DiagLights.Apply(settings.words);
+            int[] counts = new int[4];
+            int important = 0, vertex = 0, baked = 0;
+            foreach (Light light in lights)
+            {
+                if (light == null) continue;
+                counts[Math.Min((int)light.type, 3)]++;
+                if (light.renderMode == LightRenderMode.ForcePixel) important++;
+                if (light.renderMode == LightRenderMode.ForceVertex) vertex++;
+                if (light.alreadyLightmapped) baked++;
+            }
+            Debug.Log("MRB_LIGHTS " + why + " scene=" + scene + " " + settings.Describe() + " scene_mode=" + lit + " pixelLightCount=" + QualitySettings.pixelLightCount + " shadowDistance=" + QualitySettings.shadowDistance.ToString(Inv) +
+                      " lit_shaders=" + shaders + " lights=" + lights.Count + " (spot " + counts[0] + ", directional " + counts[1] + ", point " + counts[2] +
+                      "; important " + important + ", vertex " + vertex + ", lightmapped " + baked + ") changed=" + originals.Count);
+        }
+
+        // Shader.maximumLOD on every loaded lit sprite shader (three objects are named Sprites/Diffuse), and the
+        // global keyword for the one-pass variants.
+        // -mrb-lit, or the -mrb-scene-lit entry whose scene part the scene's name contains.
+        string SceneLit()
+        {
+            foreach (string entry in List(settings.sceneLit) ?? new string[0])
+            {
+                int eq = entry.IndexOf('=');
+                if (eq > 0 && scene.IndexOf(entry.Substring(0, eq), StringComparison.OrdinalIgnoreCase) >= 0) return entry.Substring(eq + 1);
+            }
+            return settings.lit;
+        }
+
+        static readonly string[] Keywords = { "MRB_LIT_PIXEL0", "MRB_LIT_LIST", "MRB_LIT_LIST8" };
+
+        int ApplyShaders()
+        {
+            string before = lit;
+            lit = SceneLit();
+            if (before != lit && (before == "list" || before == "list8")) PerfLightList.Clear();
+            int lod = -1;
+            string keyword = null;
+            switch (lit)
+            {
+                case "tint": lod = TintLod; break;
+                case "onepass": lod = OnePassLod; break;
+                case "vertex": lod = OnePassLod; keyword = "MRB_LIT_PIXEL0"; break;
+                case "list": lod = OnePassLod; keyword = "MRB_LIT_LIST"; break;
+                case "list8": lod = OnePassLod; keyword = "MRB_LIT_LIST8"; break;
+                case "game": break;
+                default: Debug.LogWarning("MRB_LIGHTS unknown -mrb-lit " + lit + ": game"); break;
+            }
+            foreach (string k in Keywords)
+            {
+                if (k == keyword) Shader.EnableKeyword(k);
+                else Shader.DisableKeyword(k);
+            }
+            litShaders.Clear();
+            int count = 0;
+            foreach (Shader shader in Resources.FindObjectsOfTypeAll<Shader>())
+            {
+                if (Array.IndexOf(LitShaders, shader.name) < 0) continue;
+                // tint only changes Pixel-Tint; Sprites/Diffuse would otherwise fall through to the one-pass LOD.
+                int wanted = lod == TintLod && shader.name != TintShader ? -1 : lod;
+                shader.maximumLOD = wanted;
+                litShaders.Add(shader);
+                count++;
+            }
+            return count;
+        }
+
+        bool Selected(Light light)
+        {
+            string type = light.type == LightType.Spot ? "spot" : light.type == LightType.Point ? "point" : null;
+            if (type == null || Array.IndexOf(settings.types, type) < 0) return false;
+            if (settings.scenes != null && !ContainsAny(scene, settings.scenes)) return false;
+            if (settings.names != null && !ContainsAny(light.name, settings.names)) return false;
+            return true;
+        }
+
+        static bool ContainsAny(string text, string[] parts)
+        {
+            foreach (string part in parts)
+                if (text.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return false;
+        }
+
+        Original Remember(Light light)
+        {
+            Original original;
+            int id = light.GetInstanceID();
+            if (!originals.TryGetValue(id, out original))
+            {
+                original = new Original { light = light, mode = light.renderMode, mask = light.cullingMask };
+                originals[id] = original;
+            }
+            return original;
+        }
+
+        void Restore()
+        {
+            foreach (Original original in originals.Values)
+            {
+                if (original.light == null) continue;
+                original.light.renderMode = original.mode;
+                original.light.cullingMask = original.mask;
+                if (original.bakedSet) original.light.alreadyLightmapped = original.baked;
+            }
+            originals.Clear();
+        }
+
+        void ScanLights()
+        {
+            lights.Clear();
+            lights.AddRange(FindObjectsOfType<Light>());
+            if (settings == null) return;
+            foreach (Light light in lights)
+            {
+                if (light == null) continue;
+                Original original;
+                originals.TryGetValue(light.GetInstanceID(), out original);
+                if (settings.baked == "on" || settings.baked == "off")
+                {
+                    bool wanted = settings.baked == "on";
+                    if (light.alreadyLightmapped != wanted)
+                    {
+                        original = Remember(light);
+                        if (!original.bakedSet)
+                        {
+                            original.baked = light.alreadyLightmapped;
+                            original.bakedSet = true;
+                        }
+                        light.alreadyLightmapped = wanted;
+                    }
+                }
+                if ((original != null && original.applied) || !Selected(light)) continue;
+                LightRenderMode baseMode = original != null ? original.mode : light.renderMode;
+                int baseMask = original != null ? original.mask : light.cullingMask;
+                LightRenderMode mode = baseMode;
+                switch (settings.mode)
+                {
+                    case "auto": if (mode == LightRenderMode.ForcePixel) mode = LightRenderMode.Auto; break;
+                    case "vertex": mode = LightRenderMode.ForceVertex; break;
+                    case "pixel": mode = LightRenderMode.ForcePixel; break;
+                }
+                int mask = baseMask & ~settings.cullMask;
+                if (mode == baseMode && mask == baseMask) continue;
+                original = Remember(light);
+                original.applied = true;
+                light.renderMode = mode;
+                if (!original.zeroed) light.cullingMask = mask;
+            }
+        }
+
+        // -mrb-light-min: a light faded to (nearly) nothing still takes a pixel light's slot, and an add pass on every
+        // sprite it reaches, or the main directional light's place. Its culling mask goes to 0 while it is that dim.
+        void FadeLights()
+        {
+            if (settings.min <= 0f) return;
+            foreach (Light light in lights)
+            {
+                if (light == null) continue;
+                bool dim = light.intensity < settings.min || Mathf.Max(light.color.r, Mathf.Max(light.color.g, light.color.b)) * light.intensity < settings.min;
+                Original original;
+                originals.TryGetValue(light.GetInstanceID(), out original);
+                if (dim && (original == null || !original.zeroed))
+                {
+                    original = Remember(light);
+                    original.zeroed = true;
+                    light.cullingMask = 0;
+                }
+                else if (!dim && original != null && original.zeroed)
+                {
+                    original.zeroed = false;
+                    light.cullingMask = original.applied ? original.mask & ~settings.cullMask : original.mask;
+                }
+            }
+        }
+    }
+}

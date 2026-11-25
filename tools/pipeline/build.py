@@ -1,0 +1,139 @@
+"""Stages build and package: the 5.3.6p5 editor builds the PS Vita IL2CPP player (tools/unity/MrbBuild.cs) into
+builds/mrb-vita, and tools/package_vpk.py turns it into builds/mrb-vita.vpk."""
+
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from . import progress
+from .common import ARTIFACTS, BUILD, PROJECT, TITLE_ID, TOOLS, UNITY, VPK, editor_running_on, log
+from .project import EDITOR_SCRIPTS
+
+BUILD_LOG = ARTIFACTS / 'build-vita.log'
+IL2CPP_ARGS = '--enable-array-bounds-check'
+BELOW_NORMAL = 0x4000  # BELOW_NORMAL_PRIORITY_CLASS
+# Lines of the editor log worth showing after a build.
+ERROR_LINE = re.compile(
+    r'(error CS\d+|^MRB_BUILD|Error building Player|BuildFailedException|il2cpp.*error|Exception:|Failed to|'
+    r'error:|undefined reference|Compilation failed)',
+    re.IGNORECASE,
+)
+
+
+def build(project: Path = PROJECT, output: Path = BUILD, development=False, scenes=None):
+    if not UNITY.exists():
+        sys.exit(f'No Unity editor at {UNITY}')
+    if not (project / 'Assets').exists():
+        sys.exit(f'No project at {project}; run the project stage first')
+    if editor_running_on(project):
+        sys.exit(f'A Unity editor has {project} open; close it first')
+    # The build script as this run has it, even if only build reruns (the .meta files stay as project wrote them).
+    for source in (TOOLS / 'unity').glob('*.cs'):
+        target = project / EDITOR_SCRIPTS / source.name
+        if not target.exists() or target.read_bytes() != source.read_bytes():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(source.read_bytes())
+    shutil.rmtree(project / 'Temp', ignore_errors=True)
+    if output.exists():
+        shutil.rmtree(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    log_path = BUILD_LOG
+    log_path.unlink(missing_ok=True)
+    command = [
+        str(UNITY),
+        '-batchmode',
+        '-quit',
+        '-nographics',
+        # The import target from the start: without it the first import is for Standalone and the switch to
+        # PSP2 imports every texture and clip again.
+        '-buildTarget',
+        'psp2',
+        '-projectPath',
+        str(project),
+        '-logFile',
+        str(log_path),
+        '-executeMethod',
+        'MrbBuild.Vita',
+        '-buildOutput',
+        str(output),
+        '-titleId',
+        TITLE_ID,
+        *(['-development'] if development else []),
+        *(['-sceneCount', str(scenes)] if scenes else []),
+    ]
+    # Array bounds checks in the IL2CPP code. The 5.3 PSP2 build passes --enable-array-bounds-check only to script
+    # debugging builds, and IL2CPP adds IL2CPP_ADDITIONAL_ARGS to its command line. Without them an index past the
+    # end reads or writes whatever follows the array, where Mono (the PC game) throws IndexOutOfRangeException.
+    # Null checks: MrbBuild.cs sets EditorUserBuildSettings.explicitNullChecks.
+    env = {**os.environ, 'IL2CPP_ADDITIONAL_ARGS': IL2CPP_ARGS}
+    log('Unity: ' + subprocess.list2cmdline(command) + f' (IL2CPP_ADDITIONAL_ARGS={IL2CPP_ARGS})')
+    started = time.time()
+    with progress.following('Unity: importing and building the PS Vita player', log_path):
+        # Below-normal priority: the PC is shared. The editor's tools (IL2CPP, the compilers) inherit the class.
+        code = subprocess.run(command, check=False, creationflags=BELOW_NORMAL, env=env).returncode
+    elapsed = time.time() - started
+    log(f'Unity exited {code} after {elapsed / 60:.1f} min; log {log_path}')
+    text = log_path.read_text(encoding='utf-8', errors='replace') if log_path.exists() else ''
+    shown = [line for line in text.splitlines() if ERROR_LINE.search(line)]
+    for line in dict.fromkeys(shown[:60]):  # unique, in order
+        log('  ' + line[:200])
+    player = next(output.glob('*.self'), None) if output.exists() else None
+    if code != 0 or player is None or 'MRB_BUILD Succeeded' not in text:
+        sys.exit(f'The PS Vita build failed (exit {code}); see {log_path}')
+    il2cpp = [line for line in text.splitlines() if 'Invoking il2cpp' in line]
+    flags = ('--emit-null-checks', '--enable-array-bounds-check')
+    checks = {flag: any(flag in line for line in il2cpp) for flag in flags}
+    log('IL2CPP safety checks: ' + ', '.join(f'{flag} {"on" if on else "MISSING"}' for flag, on in checks.items()))
+    log(f'Player: {player} ({sum(p.stat().st_size for p in output.rglob("*") if p.is_file()) / 2**20:.0f} MB)')
+    native_plugins(output)
+
+
+# The perf work's native plugins (docs/perf.md): MrbClock (tools/native/clock), which the player loads from
+# Media/Plugins for MrbCompat's [DllImport("MrbClock")], with its bootstrap module. Copied in after the editor's
+# build, as huntdown-vita does, so the editor never has to know the plugin.
+NATIVE_PLUGINS = {'clock': ['MrbClock.suprx', 'MrbClock.suprx.b.suprx']}
+
+
+def native_plugins(output: Path):
+    folder = output / 'Media' / 'Plugins'
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, files in NATIVE_PLUGINS.items():
+        subprocess.run([sys.executable, str(TOOLS / 'native' / name / 'build.py')], check=True)
+        for file in files:
+            shutil.copy2(TOOLS.parent / 'work' / 'native' / name / file, folder / file)
+    log(f'Native plugins in {folder}: {", ".join(f for files in NATIVE_PLUGINS.values() for f in files)}')
+
+
+# Each package also gets a versioned name, builds/mrb-vita-<date>-<time>-<sha8>.vpk, a hard link to the same file,
+# and the newest VERSIONS_KEPT stay. Uploads and installs copy the versioned file, never builds/mrb-vita.vpk: the
+# next build replaces that one, and once replaced an upload still reading it came out mixed (two builds in one
+# file). The VPK is written to a temporary name and renamed over builds/mrb-vita.vpk, so the versioned links keep
+# their own file (a new inode each build).
+VERSIONS_KEPT = 6
+
+
+def package(build_dir: Path = BUILD, vpk: Path = VPK):
+    if not any(build_dir.glob('*.self')):
+        sys.exit(f'No PS Vita build in {build_dir}; run the build stage first')
+    fresh = vpk.with_name(vpk.stem + '.new.vpk')
+    fresh.unlink(missing_ok=True)
+    result = subprocess.run([sys.executable, str(TOOLS / 'package_vpk.py'), str(build_dir), str(fresh)], check=False)
+    if result.returncode:
+        sys.exit(result.returncode)
+    os.replace(fresh, vpk)
+    digest = hashlib.sha256()
+    with vpk.open('rb') as file:
+        for block in iter(lambda: file.read(1 << 20), b''):
+            digest.update(block)
+    versioned = vpk.with_name(f'{vpk.stem}-{time.strftime("%Y%m%d-%H%M")}-{digest.hexdigest()[:8]}.vpk')
+    versioned.unlink(missing_ok=True)
+    os.link(vpk, versioned)
+    for old in sorted(vpk.parent.glob(f'{vpk.stem}-*-*-*.vpk'))[:-VERSIONS_KEPT]:
+        old.unlink()
+    log(f'VPK: {vpk} (sha256 {digest.hexdigest()}), versioned copy {versioned.name}')

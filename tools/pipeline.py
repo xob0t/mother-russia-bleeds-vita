@@ -1,0 +1,69 @@
+"""Build Mother Russia Bleeds for the PS Vita with its own Unity, 5.3.6p5 (PLAN.md, route B).
+
+    uv run tools/pipeline.py all [--development]
+    uv run tools/pipeline.py rip|project|build|package [options]
+
+Stages (docs/pipeline.md):
+  rip      AssetRipper exports the game as a 5.3.6p5 project into work/rip-5.3.6p5 (cached).
+  project  Assemble work/mrb-5.3.6p5-vita from the export: game DLLs as plugins, Vita settings,
+           texture and audio import rules, translated shaders, the editor build script.
+  build    The 5.3.6p5 editor in batch mode builds the PS Vita IL2CPP player into builds/mrb-vita.
+  package  builds/mrb-vita.vpk (tools/package_vpk.py).
+  all      All four in order.
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from pipeline import common
+from pipeline.common import GAME, log
+
+
+def stage_rip(args):
+    from pipeline import rip
+
+    rip.rip(Path(args.game), force=args.force_rip)
+
+
+def stage_project(args):
+    from pipeline import project
+
+    project.assemble(Path(args.game), reuse_code=args.reuse_code)
+
+
+def stage_build(args):
+    from pipeline import build
+
+    build.build(development=args.development, scenes=args.scenes)
+
+
+def stage_package(args):
+    from pipeline import build
+
+    build.package()
+
+
+STAGES = {'rip': stage_rip, 'project': stage_project, 'build': stage_build, 'package': stage_package}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('stage', choices=[*STAGES, 'all'])
+    parser.add_argument('--game', default=str(GAME), help='the game folder (read only)')
+    parser.add_argument('--development', action='store_true', help='a development player (Debug.Log reaches the log)')
+    parser.add_argument('--force-rip', action='store_true', help='export again even if the cached export is current')
+    parser.add_argument('--reuse-code', action='store_true', help="project: use work/managed as it is, without tools/rewrite.py")
+    parser.add_argument('--scenes', type=int, default=None, help='build only the first N scenes (a test build)')
+    args = parser.parse_args()
+    stages = list(STAGES) if args.stage == 'all' else [args.stage]
+    for name in stages:
+        log(f'== {name}')
+        STAGES[name](args)
+    common.progress.done('Done: ' + ', '.join(stages))
+
+
+if __name__ == '__main__':
+    main()

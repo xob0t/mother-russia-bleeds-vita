@@ -1,0 +1,126 @@
+"""The overdraw counting SubShader and the merged Berserk pass (docs/gpu.md), added to the game's translated
+Sprites/Default and Hidden/Colorful/LensDistortionBlur.
+
+The game's own SubShader gets `LOD 300` and stays first, so by default nothing changes. After it, at LOD 100, one
+pass that draws every fragment additively with 8/255 in each channel, with no depth test and no culling, tagged
+"MrbOverdraw"="1". MrbCompat's PerfGpuOverdraw (-mrb-gpu-overdraw) lowers this shader's maximumLOD to 100 and gives
+every renderer a material of it, so a pixel's grey level / 8 counts the draws that covered it. Only the game's copy
+(resources.assets path 525, asset Sprites-Default) gets it: a shader the build always holds (the game's materials use
+it), so the view needs no new asset and no pipeline change.
+"""
+
+import re
+
+NAME, ASSET = 'Sprites/Default', 'Sprites-Default'
+GAME_LOD, COUNT_LOD = 300, 100  # COUNT_LOD is PerfGpuOverdraw.CountLod
+
+COUNTING = f'''SubShader {{
+ LOD {COUNT_LOD}
+ Tags {{ "Queue"="Transparent" "IgnoreProjector"="true" "RenderType"="Transparent" "MrbOverdraw"="1" }}
+ Pass {{
+  Name "MRB_OVERDRAW"
+  ZWrite Off
+  ZTest Always
+  Cull Off
+  Blend One One
+  CGPROGRAM
+  #pragma vertex mrb_vert
+  #pragma fragment mrb_frag
+  #pragma target 2.0
+  #include "UnityCG.cginc"
+  float4 mrb_vert(float4 vertex : POSITION) : SV_POSITION
+  {{
+      return mul(UNITY_MATRIX_MVP, vertex);
+  }}
+  float4 mrb_frag() : SV_Target
+  {{
+      return float4(8.0 / 255.0, 8.0 / 255.0, 8.0 / 255.0, 8.0 / 255.0);
+  }}
+  ENDCG
+ }}
+}}
+'''
+
+
+# Berserk's three camera effects as one pass (MrbCompat PerfGpuBerserk, -mrb-gpu-berserk), a SubShader of the game's
+# Hidden/Colorful/LensDistortionBlur at LOD 100, chosen with Shader.maximumLOD for the renders it takes over:
+# - LensDistortionBlur: the game averages N taps (N = 8, Medium) at uv_k = lerp(0.5, uv, w_k), w_k = (1 + r^2 * k * (D/N
+#   + C/N * r)) * Scale, k = 0..N-1; here 3 taps at k = 0, (N-1)/2 and N-1 (MRB_BERSERK_LITE: the middle tap only);
+# - GlitchEffect: its displacement map is unset in every scene ("bump": no displacement), so what is left is red and
+#   blue from a tap shifted in x, times 1.2, while its filterRadius is positive (_MrbGlitch: x offset, gain, on);
+# - ColorCorrectionRamp: each channel through the ramp texture (FxColorRamp), last, as one texture read per channel.
+# The game applies glitch, then ramp, then the blur; here the blur's average comes first, then the shift and the ramp.
+BERSERK_NAME, BERSERK_ASSET = 'Hidden/Colorful/LensDistortionBlur', 'LensDistortionBlur'
+BERSERK_LOD = 100  # PerfGpuBerserk.MergedLod
+BERSERK_PROPERTIES = ' _MrbRamp ("", 2D) = "grayscaleRamp" { }' + chr(10) + ' _MrbGlitch ("", Vector) = (0,1,0,0)' + chr(10)
+
+BERSERK = f'''SubShader {{
+ LOD {BERSERK_LOD}
+ Tags {{ "MrbBerserk"="1" }}
+ Pass {{
+  Name "MRB_BERSERK"
+  ZTest Always
+  ZWrite Off
+  Cull Off
+  CGPROGRAM
+  #pragma vertex vert_img
+  #pragma fragment mrb_frag
+  #pragma target 3.0
+  #pragma multi_compile __ MRB_BERSERK_LITE
+  #include "UnityCG.cginc"
+  sampler2D _MainTex;
+  sampler2D _MrbRamp;
+  float4 _Params;  // samples, distortion / samples, cubic / samples, scale (LensDistortionBlur's)
+  float4 _MrbGlitch;  // x offset, red and blue gain, on (0 or 1)
+  half4 mrb_frag(v2f_img i) : SV_Target
+  {{
+      float2 d = i.uv - 0.5;
+      float r2 = dot(d, d);
+      float per = _Params.y + _Params.z * sqrt(r2);
+      float last = _Params.x - 1.0;
+  #if defined(MRB_BERSERK_LITE)
+      float wm = (1.0 + r2 * per * (0.5 * last)) * _Params.w;
+      float2 um = 0.5 + d * wm;
+      half4 c = tex2D(_MainTex, um);
+  #else
+      float3 w = (1.0 + r2 * per * float3(0.0, 0.5 * last, last)) * _Params.w;
+      float2 um = 0.5 + d * w.y;
+      half4 c = (tex2D(_MainTex, 0.5 + d * w.x) + tex2D(_MainTex, um) + tex2D(_MainTex, 0.5 + d * w.z)) * (1.0 / 3.0);
+  #endif
+      half4 s = tex2D(_MainTex, um + float2(_MrbGlitch.x, 0.0));
+      c.rb = lerp(c.rb, s.rb * _MrbGlitch.y, _MrbGlitch.z);
+      c.r = tex2D(_MrbRamp, c.rr).r;
+      c.g = tex2D(_MrbRamp, c.gg).g;
+      c.b = tex2D(_MrbRamp, c.bb).b;
+      return c;
+  }}
+  ENDCG
+ }}
+}}
+'''
+
+
+def add_subshaders(name, asset, source):
+    """source with the counting SubShader (the game's Sprites/Default) or the Berserk SubShader (LensDistortionBlur);
+    otherwise source unchanged."""
+    if name == BERSERK_NAME and asset == BERSERK_ASSET:
+        return add_after_game(name, source, BERSERK, properties=BERSERK_PROPERTIES)
+    if name != NAME or asset != ASSET:
+        return source
+    return add_after_game(name, source, COUNTING)
+
+
+def add_after_game(name, source, extra, properties=''):
+    """The game's single SubShader pinned at LOD 300, extra after it, and extra properties (if any) added."""
+    if properties:
+        at = source.index('Properties {\n') + len('Properties {\n')
+        source = source[:at] + properties + source[at:]
+    first = re.search(r'^SubShader \{ *\n', source, re.M)
+    if not first or source.count('\nSubShader {') != 1:
+        raise ValueError(f'{name}: expected one SubShader')
+    source = source[: first.end()] + f' LOD {GAME_LOD}\n' + source[first.end() :]
+    fallback = source.rfind('\nFallback ')
+    end = fallback if fallback >= 0 else source.rstrip().rindex('}')
+    if fallback >= 0:
+        return source[: end + 1] + extra + source[end + 1 :]
+    return source[:end] + extra + source[end:]

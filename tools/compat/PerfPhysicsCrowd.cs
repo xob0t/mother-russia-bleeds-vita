@@ -1,0 +1,345 @@
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using UnityEngine;
+
+// The game's per-character work in each fixed step (docs/physics.md; flags in PerfPhysicsStep.cs). The rewriter's
+// PerfPhysicsPasses.cs adds to the game's Character:
+//   - a field int mrb_idle and a method bool MrbQuiet(): a non-player, non-boss character standing still on the
+//     ground with nothing in progress (not hit, thrown, grabbed, sliding, dashing, frozen, dying; no pending
+//     ground move; its ground box not walking, or walking but not moved by the last step (blocked); no boss
+//     suction or force field). For such a character
+//     Character.FixedUpdate only rewrites the transforms with the values they already have and runs its two
+//     "security" linecasts (which snap a character that ended up inside a wall back out);
+//   - at Character.FixedUpdate's start:
+//       if (PerfPhysicsGate.Idle && PerfPhysicsCrowd.SkipStep(MrbQuiet(), ref mrb_idle, ref mrb_rest, ground_box_rigidbody2D)) return;
+//     so an idle character runs its FixedUpdate one step in n (each on a step of its own, staggered), and every
+//     step again from the step it stops being idle;
+//   - a field int mrb_rest: with -mrb-idle-sleep on, an idle character's ground box (the game makes every one
+//     NeverSleep) may sleep, so Box2D stops stepping it and its Body once both rest; the first step it isn't
+//     idle it is NeverSleep again (which wakes it). The hook passes ref mrb_rest and ground_box_rigidbody2D too;
+//   - Character.FixedUpdate's transform.FindChild(name) calls (the hit effect "Impact1"/"Impact2", looked up by
+//     name twice a step for every character) go to PerfPhysicsCrowd.FindChild;
+//   - with -mrb-fixed-profile, Begin(id)/End(id) around the calls of Character.FixedUpdate's body.
+// The same idle set, per frame:
+//   - Character.MrbLateQuiet(): MrbQuiet and nothing LateUpdate shows would change (PerfPhysicsPasses.cs). At
+//     Character.LateUpdate's start: if (PerfPhysicsGate.Late && PerfPhysicsCrowd.SkipLate(MrbLateQuiet(),
+//     ref mrb_late, ref mrb_anim, ref mrb_anim_dt, anim)) { shadow_maker.MrbSprite(sprite_renderer.sprite); return; }
+//     -mrb-late-idle n: LateUpdate runs one frame in n (staggered); in the others the shadow (and Level 8-1/8-2's
+//     reflection) gets the Body's current sprite (ShadowMaker.MrbSprite, added by the rewriter), which is all that
+//     changes while the character stands.
+//     -mrb-anim-idle n: its Animator is paused and stepped one frame in n with the frames' time
+//     (Animator.Update), and enabled again, caught up to the frame, the first frame the character isn't idle.
+//   - Enemy.MrbCampIdle(): MrbLateQuiet and a CAMP spectator. At Enemy.Update's start: if (PerfPhysicsGate.Update
+//     && PerfPhysicsCrowd.SkipUpdate(MrbCampIdle(), ref mrb_upd, ref mrb_upd_dt, ref GameManager.delta)) return;
+//     and UpdateDone(ref GameManager.delta) at each return. -mrb-update-idle n: Update runs one frame in n, with
+//     the skipped frames' time added to GameManager.delta for that call, so timers and AI cooldowns keep time.
+namespace MrbCompat
+{
+    public static class PerfPhysicsCrowd
+    {
+        static int idleEvery, stagger;
+        static bool cacheOn, sleepOn, sleepEver;
+
+        public static int IdleEvery { get { return idleEvery; } }
+        public static bool CacheOn { get { return cacheOn; } }
+        public static bool SleepOn { get { return sleepOn; } }
+
+        public static void Configure(int idle, bool cache, bool sleep)
+        {
+            idleEvery = idle > 1 ? idle : 0;
+            cacheOn = cache;
+            sleepOn = sleep;
+            sleepEver |= sleep;
+            // Once sleep has been on, the hook keeps running so each ground box it let sleep gets NeverSleep back.
+            PerfPhysicsGate.Idle = idleEvery > 1 || PerfPhysicsGate.Profile || sleepEver;
+            if (!cache) children.Clear();
+        }
+
+        // mrb_idle counts down: 0 is "not idle", 1..n the steps left to the next full one.
+        // mrb_rest: 0 the game's sleep mode, 1 the ground box let sleep by -mrb-idle-sleep (it was NeverSleep),
+        // 2 left alone (it wasn't NeverSleep).
+        public static bool SkipStep(bool quiet, ref int counter, ref int rest, Rigidbody2D ground)
+        {
+            charSteps++;
+            if (rest == 1)
+            {
+                restingSteps++;
+                if (PerfPhysicsGate.Profile && ground != null && ground.IsSleeping()) asleepSteps++;
+                if (!quiet || !sleepOn)
+                {
+                    if (ground != null) ground.sleepMode = RigidbodySleepMode2D.NeverSleep;
+                    rest = 0;
+                }
+            }
+            else if (rest == 2 && !quiet)
+                rest = 0;
+            else if (rest == 0 && quiet && sleepOn && ground != null)
+            {
+                if (ground.sleepMode == RigidbodySleepMode2D.NeverSleep)
+                {
+                    ground.sleepMode = RigidbodySleepMode2D.StartAwake;
+                    rest = 1;
+                }
+                else
+                    rest = 2;
+            }
+            if (!quiet)
+            {
+                counter = 0;
+                return false;
+            }
+            quietSteps++;
+            int n = idleEvery;
+            if (n <= 1)
+            {
+                counter = 0;
+                return false;
+            }
+            if (counter <= 0 || counter > n) counter = 1 + stagger++ % n;
+            if (--counter == 0)
+            {
+                counter = n;
+                return false;
+            }
+            skippedSteps++;
+            return true;
+        }
+
+        // The per-frame gates.
+        static int lateEvery, animEvery, updateEvery, frameStagger;
+        static bool animEver, updateEver;
+
+        public static int LateEvery { get { return lateEvery; } }
+        public static int AnimEvery { get { return animEvery; } }
+        public static int UpdateEvery { get { return updateEvery; } }
+
+        public static void ConfigureFrame(int late, int anim, int update)
+        {
+            lateEvery = late > 1 ? late : 0;
+            animEvery = anim > 1 ? anim : 0;
+            updateEvery = update > 1 ? update : 0;
+            animEver |= animEvery > 1;
+            updateEver |= updateEvery > 1;
+            // Once on, the hooks keep running so paused Animators and owed time are given back.
+            PerfPhysicsGate.Late = lateEvery > 1 || animEver;
+            PerfPhysicsGate.Update = updateEver;
+        }
+
+        // mrb_late counts down to the next full LateUpdate (0: not idle); mrb_anim to the next Animator step (0: the
+        // game's, enabled; > 0 paused by us), mrb_anim_dt the time it owes.
+        public static bool SkipLate(bool quiet, ref int late, ref int animState, ref float animTime, Animator anim)
+        {
+            lateCalls++;
+            if (quiet && animEvery > 1 && anim != null)
+            {
+                if (animState <= 0)
+                {
+                    // This frame's Animator step has run: pause it from the next frame (unless the game paused it).
+                    if (anim.enabled)
+                    {
+                        anim.enabled = false;
+                        animState = 1 + frameStagger++ % animEvery;
+                        animTime = 0f;
+                    }
+                }
+                else
+                {
+                    animTime += Time.deltaTime;
+                    if (--animState <= 0)
+                    {
+                        anim.Update(animTime);
+                        animTime = 0f;
+                        animState = animEvery;
+                    }
+                    else
+                        animSkipped++;
+                }
+            }
+            else if (animState > 0)
+            {
+                // Idle no more (or the flag went off): enabled again, caught up to this frame, before LateUpdate
+                // sets its parameters as the game does.
+                if (anim != null)
+                {
+                    anim.enabled = true;
+                    anim.Update(animTime + Time.deltaTime);
+                }
+                animState = 0;
+                animTime = 0f;
+            }
+            if (!quiet || lateEvery <= 1)
+            {
+                late = 0;
+                return false;
+            }
+            lateQuiet++;
+            if (late <= 0 || late > lateEvery) late = 1 + frameStagger++ % lateEvery;
+            if (--late == 0)
+            {
+                late = lateEvery;
+                return false;
+            }
+            lateSkipped++;
+            return true;
+        }
+
+        // Enemy.Update's gate. GameManager.delta is raised by the owed time for one call and put back by
+        // UpdateDone; if a call ended in an exception before UpdateDone, the next SkipUpdate puts it back.
+        static bool deltaRaised;
+        static float deltaKept;
+
+        public static bool SkipUpdate(bool quiet, ref int count, ref float owed, ref float delta)
+        {
+            if (deltaRaised)
+            {
+                delta = deltaKept;
+                deltaRaised = false;
+            }
+            updateCalls++;
+            if (quiet && updateEvery > 1)
+            {
+                updateQuiet++;
+                if (count <= 0 || count > updateEvery) count = 1 + frameStagger++ % updateEvery;
+                if (--count != 0)
+                {
+                    owed += delta;
+                    updateSkipped++;
+                    return true;
+                }
+                count = updateEvery;
+            }
+            else
+                count = 0;
+            if (owed > 0f)
+            {
+                deltaKept = delta;
+                delta += owed;
+                owed = 0f;
+                deltaRaised = true;
+            }
+            return false;
+        }
+
+        public static void UpdateDone(ref float delta)
+        {
+            if (!deltaRaised) return;
+            delta = deltaKept;
+            deltaRaised = false;
+        }
+
+        // transform.FindChild(name), remembered per parent and name. A child found is used while it exists; a
+        // name not found is looked up again after a second.
+        struct Child
+        {
+            public Transform Found;
+            public float Until;
+        }
+
+        static readonly Dictionary<string, Dictionary<int, Child>> children = new Dictionary<string, Dictionary<int, Child>>();
+
+        public static Transform FindChild(Transform parent, string name)
+        {
+            if (!cacheOn || parent == null || name == null) return parent.FindChild(name);
+            Dictionary<int, Child> byParent;
+            if (!children.TryGetValue(name, out byParent)) children[name] = byParent = new Dictionary<int, Child>();
+            int id = parent.GetInstanceID();
+            Child child;
+            if (byParent.TryGetValue(id, out child))
+            {
+                if (child.Found != null) return child.Found;
+                if ((object)child.Found == null && Time.time < child.Until) return null;
+            }
+            child.Found = parent.FindChild(name);
+            child.Until = Time.time + 1f;
+            if (byParent.Count > 8192) byParent.Clear();
+            byParent[id] = child;
+            return child.Found;
+        }
+
+        // MrbQuiet's failing test, counted with -mrb-fixed-profile (the MRB_PHYS line's "busy" list).
+        static readonly Dictionary<string, int> busy = new Dictionary<string, int>();
+
+        public static void NotQuiet(string test)
+        {
+            if (!PerfPhysicsGate.Profile) return;
+            int count;
+            busy.TryGetValue(test, out count);
+            busy[test] = count + 1;
+        }
+
+        // MrbQuiet found a ground box with a velocity that the last step didn't move (counted with -mrb-fixed-profile).
+        public static void Blocked()
+        {
+            blockedTests++;
+        }
+
+        public static void SceneChanged()
+        {
+            children.Clear();
+        }
+
+        // -mrb-fixed-profile: Character.FixedUpdate's time by section (PerfPhysicsPasses.ProfileSections).
+        public const int Sections = 12;
+        static readonly string[] SectionNames = { "fu", "quiet", "boxes", "freeze", "bottom", "walls", "linecast", "findchild", "viewport", "late_test", "late_gate", "upd_test" };
+        static readonly long[] started = new long[Sections], spent = new long[Sections];
+        static readonly int[] calls = new int[Sections];
+        static int blockedTests, charSteps, quietSteps, skippedSteps, restingSteps, asleepSteps, lateCalls, lateQuiet, lateSkipped, animSkipped, updateCalls, updateQuiet, updateSkipped;
+        static readonly double MsPerTick = 1000.0 / Stopwatch.Frequency;
+
+        public static void Begin(int id)
+        {
+            started[id] = Stopwatch.GetTimestamp();
+        }
+
+        public static void End(int id)
+        {
+            spent[id] += Stopwatch.GetTimestamp() - started[id];
+            calls[id]++;
+        }
+
+        // Per frame: character steps, idle ones, skipped ones, then ms and calls of each section.
+        public static string Report(int frames)
+        {
+            var inv = CultureInfo.InvariantCulture;
+            var line = new StringBuilder();
+            line.Append("char_steps=").Append(((double)charSteps / frames).ToString("F1", inv));
+            line.Append(" quiet=").Append(((double)quietSteps / frames).ToString("F1", inv));
+            line.Append(" skipped=").Append(((double)skippedSteps / frames).ToString("F1", inv));
+            line.Append(" resting=").Append(((double)restingSteps / frames).ToString("F1", inv));
+            line.Append(" asleep=").Append(((double)asleepSteps / frames).ToString("F1", inv));
+            line.Append(" blocked=").Append(((double)blockedTests / frames).ToString("F1", inv));
+            line.Append(" late=").Append(((double)lateCalls / frames).ToString("F1", inv));
+            line.Append(" late_quiet=").Append(((double)lateQuiet / frames).ToString("F1", inv));
+            line.Append(" late_skipped=").Append(((double)lateSkipped / frames).ToString("F1", inv));
+            line.Append(" anim_skipped=").Append(((double)animSkipped / frames).ToString("F1", inv));
+            line.Append(" upd=").Append(((double)updateCalls / frames).ToString("F1", inv));
+            line.Append(" upd_quiet=").Append(((double)updateQuiet / frames).ToString("F1", inv));
+            line.Append(" upd_skipped=").Append(((double)updateSkipped / frames).ToString("F1", inv));
+            for (int i = 0; i < Sections; i++)
+                line.Append(' ').Append(SectionNames[i]).Append('=').Append((spent[i] * MsPerTick / frames).ToString("F2", inv))
+                    .Append('/').Append(((double)calls[i] / frames).ToString("F1", inv));
+            if (busy.Count > 0)
+            {
+                var top = new List<KeyValuePair<string, int>>(busy);
+                top.Sort((a, b) => b.Value.CompareTo(a.Value));
+                line.Append(" busy=");
+                for (int i = 0; i < top.Count && i < 6; i++)
+                    line.Append(i > 0 ? "," : "").Append(top[i].Key).Append(':').Append(((double)top[i].Value / frames).ToString("F1", inv));
+            }
+            return line.ToString();
+        }
+
+        public static void ResetReport()
+        {
+            blockedTests = charSteps = quietSteps = skippedSteps = restingSteps = asleepSteps = lateCalls = lateQuiet = lateSkipped = animSkipped = updateCalls = updateQuiet = updateSkipped = 0;
+            busy.Clear();
+            for (int i = 0; i < Sections; i++)
+            {
+                spent[i] = 0;
+                calls[i] = 0;
+            }
+        }
+    }
+}
