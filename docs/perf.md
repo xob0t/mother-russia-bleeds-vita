@@ -153,6 +153,7 @@ In every build-8 and later run each level showed exactly one collection, at its 
 Rewired's InputManager_Base.Update costs 1.2-1.6 ms of every frame on the console even with its keyboard off.
 With `on`, once Rewired's Player1 has the PS Vita pad and no other player has a joystick, Rewired's Update returns at once and the game's 229 reads through Rewired.Player (GetButton, GetButtonDown, GetButtonUp, GetNegativeButtonDown, GetAxis, GetAxisRaw by action name) are answered from Unity's pad state, mapped as Rewired's SonyPlaystationVita hardware map and the game's PS Vita joystick map map them.
 Default off until a console `check` run (Rewired answers, each answer compared, MRB_DIRECT lines) shows them agreeing.
+The check on build 20261126-1406 (`dir4-11-check`, Level 1-1 with vitacompanion presses) found 0 differences in 95,920 answers, so `on` is the PS Vita's default from then on (`-mrb-rewired-direct off` gives Rewired back).
 
 ## Results from the other agents
 
@@ -442,3 +443,70 @@ Ready in build 18 (d67f6545: build 17 plus dynamic batching on for PSP2; copy in
 4. The lookup cache (`-mrb-lookup-cache`), particle skip and decor check A/Bs in 3-2 and 2-1.
 5. A full sweep on the final defaults (every chapter, Survival 4, the 8-5 boss), the memory sweep with `-mrb-shots` the integrator asked for (texture vanishing, 8-4's tile, free_main at each load's low point), and a checkpoint reload.
 If 60 can't be held in the heavy scenes after these, the fallback is a fixed 30 fps (`-mrb-vsync 2`), reported per scene rather than applied silently.
+
+## Fixed: black loading screen from the menus (found 2026-11-25 22:40 in builds 28-30 and ff242b04; fixed in 20261126-1006-8a705c55)
+
+After a level loads from the real menus, GameLoader waits on its loading screen for START. The screen was black: the loader's canvas (`_Loader/Canvas`) is camera-space on Camera.main, and PerfUi's `overlay` mode draws `_Game` (with its full-screen Fade, fitted) as an overlay on top of it.
+The sweeps never saw it because `-mrb-level` / `-mrb-sweep` skip the wait.
+Fix: `PerfUi.LoaderOverlay` converts the root canvas under `_Loader` to an overlay, sorted above every other overlaid canvas, once its camera is Camera.main or gone (until then LoadingCamera draws it with the CRT filter). Log: `MRB_UI overlay: 1 camera-space canvases drawn as overlay: _Loader/Canvas (order 4000, 3 fitted)`.
+The earlier workaround flags (`overlay=...+Canvas`) are no longer needed; args.txt on .151 is empty again.
+
+The ~11 s freeze after START (`Characters.Load` reading the fighter synchronously: SergueiPrefab in 10661-11552 ms) is gone too: `Characters.Preload`, called from `PerfLoad.LoaderAwake`, starts `Resources.LoadAsync` of each chosen character's prefab and spawn prefab when the Loading scene starts, and `Load` takes the result (`-mrb-chars-preload off` turns it off).
+Verified on .151 (2026-11-26, menus -> Tutorial with Sergei): the loading screen showed PRESS START, `MRB_CHARACTERS loaded SergueiPrefab in 29 ms (preloaded)`, and the level started at once after START. The Tutorial's load (`MRB_LOAD`) took 30.1 s with the preload in it, with `-mrb-shots 5` stalling about 1.2 s every 5 s.
+
+## Thread profiler (`-mrb-threads <s>`, PerfThreads.cs + tools/native/clock/prof.c; 2026-11-26)
+
+MRB_PHASES only sees the main thread, and vitacompanion's per-CPU load doesn't say which thread keeps a CPU busy.
+`-mrb-threads 5` logs every 5 s:
+- `MRB_THREADS t= scene= fps= window= cpuN busy=..% (game ..% sys ..% idle ..% n=..)`: each CPU's busy time from its idle clock (`sceKernelGetSystemInfo`), and the share of samples in which it ran this process, another process or nothing (`sceKernelGetThreadRunStatus`, one sample a frame from the main thread; the main thread's own CPU shows as "sampler").
+- `MRB_THREADS_TOP <name>#<uid> (main|audio) <%> cpuN mask prio pre/s intr/s yield/s`, for each of the game's threads that ran 0.5% or more of a CPU: its exact run time over the window (`sceKernelGetThreadInfo` runClocks), its CPU and affinity, priority, preemptions by threads and interrupts, and how often it gave up the CPU itself (a thread that does real work in blocks yields once per block; a busy loop yields rarely).
+Threads are found by the samples, so one that never runs when a frame starts goes unseen until it does.
+`-mrb-threads-us <n>` samples from a thread of its own every n µs instead; creating that thread made the player's texture upload run out of heap at the menu in 2 of 3 runs, so it is off by default.
+The player's threads (Level 0-1, 30 fps lock): `Unity_main_thread` on CPU 0, `UnityGfxDeviceWorker` on CPU 1, `FMOD mixer thread`, `FMOD NGS update/output thread`, `UnityPreload` and `SceFiosIO` on CPU 2, `AsyncReadManager` and two `Worker Thread`s float over 0-2; CPU 3 is the system's.
+
+## Sound crackle: the FMOD mixer thread (2026-11-26)
+
+The user heard heavy crackle in the Tutorial and Level 0-1.
+The thread profiler showed `FMOD mixer thread` at 89-90% of CPU 2 in Level 0-1 with 4-9 sounds playing (73% in the menu's loading), yielding only 33 times a second: it mixes several 512-sample blocks per wake-up and barely keeps up, so any extra sound underruns the output.
+Not the cause: the DSP buffer (`AudioSettings.Reset` with 1024 or 2048 returns True but the PS Vita player keeps 512 x 4), the clips (1-9 playing).
+The game's AudioMixers hold software effects; the Master mixer, which never suspends (music and ambience go through it), has a Compressor, two ParamEQs, an SFX Reverb on SFX and, on the "Aux Crisis Player" group, another SFX Reverb, a Pitch Shifter (FFT 256), a Chorus and filters, which run whatever is sent to them.
+Builds with effects bypassed in the mixer assets (`MRB_MIXER_BYPASS`, `tools/pipeline/project.py` mixer_overlay), Level 0-1, mixer thread % of a CPU:
+
+| Bypassed | FMOD mixer thread | yields/s |
+|---|--:|--:|
+| none | 89-90% | 33 |
+| every effect (Chorus, Compressor, Distortion, Echo, Flange, filters, ParamEQ, Pitch Shifter, SFX Reverb) | 41-44% | 176-185 |
+| Pitch Shifter | 89-90% | 33 |
+| SFX Reverb (6) | 69-70% | 94-99 |
+| Chorus, Echo, Flange, Distortion (20) | 86% | 43 |
+| ParamEQ, Compressor, filters (12) | 88-89% | 37 |
+| SFX Reverb, Chorus, Echo, Flange, Distortion (26) | 48-51% | 156-166 |
+
+At 89-90% the thread is saturated (it needs more than the CPU gives it), so a variant that removes only part of the cost still reads about 89% until the rest fits: the rows don't add up. Only the reverbs alone (69%) and the reverbs with the modulation effects (48-51%) bring it under.
+The default from 2026-11-26 (`project.MIXER_BYPASS`): SFX Reverb, Chorus, Echo, Flange and Distortion bypassed in every mixer. The sound loses its reverb and the modulation colour (character and berserk snapshots), keeps its EQ, compressor, filters, pitch shifter and ducking. `MRB_MIXER_BYPASS=none` (or other names) at build time overrides it.
+A crackle detector on the mixed output (OnAudioFilterRead on the AudioListener) crashed the player at the menu in 3 of 3 runs (the render thread's texture upload out of heap) and was removed.
+The PS Vita's crash dialog ("C2-12828-1") doesn't take vitacompanion's confirm button; `vita.py do "quit all"` closes it.
+
+## Unlocked sweep with the thread profiler (2026-11-26, console .151)
+
+`-mrb-sweep 60 -mrb-sweep-list 1-1,3-2,4-3 -mrb-autoplay -mrb-god -mrb-heartbeat 2 -mrb-phases -mrb-threads 5 -mrb-fps-lock off`; `perf.py report` now prints a `threads` row per scene.
+
+| Run | Level 1-1 fps (p10) | Level 3-2 fps (p10) | Level 4-3 fps (p10) | Rewired (InputManager_Base.Update) |
+|---|--:|--:|--:|--:|
+| `thr-sweep1` (mixer fix, Rewired direct off) | 59.2 (42.7) | 52.0 (43.5) | 59.5 (55.6) | 1.0 ms |
+| `thr-sweep2` (Rewired direct on) | 59.5 (45.7) | 54.2 (45.5) | 59.4 (34.9) | 0.17 ms |
+
+Threads in play: the main thread 73-80% of CPU 0 (CPU 0 busy 78-89%), `UnityGfxDeviceWorker` 19-33% of CPU 1, `FMOD mixer thread` 48-52% of CPU 2. The main thread is what limits the frame rate.
+What's left on it (medians, ms): Level 3-2 render (camera submission) 6.8, update 4.0, late 2.75 (ParticleCheck.LateUpdate 1.05); 1-1 and 4-3 prerender 4.6-4.9, update 3.4-4.0, render 2.6.
+Next: 3-2's 6.8 ms of submission (its lit sprites and spots: docs/lighting.md), ParticleCheck in 3-2, and the dips (p10 35-46).
+
+## Starting a game from the menus (2026-11-27, console .151)
+
+The user found starting a game awful: loads froze the screen, and a game started with two fighters on the one pad.
+Runs `work/sp/flow*.log` (`work/sp/flow.sh`: title START, STORY, Tutorial, join, fighter, syringe, START, as a player does; `-mrb-heartbeat 1 -mrb-load-trace`, no screenshots, which cost 1-2 s each) and `work/sp/t0.log`, `t5.log` (`work/sp/title.sh`).
+
+- **Two fighters on one pad.** Rewired numbers its players from 0 at runtime (`ids Player1=0 Player2=1 ... System=9999999`). The direct pad reads (`PerfInput`, on since 2026-11-26) answered ids 0 and 1, so Player2 read the pad too, and Cross on the player selection screen added it. They now answer the ids read from Player1 and System. The menus are one player too (docs/menus.md "Players": bots only in VERSUS).
+- **9 s before the loading screen.** The fighter preload (`Characters.Preload`) was queued in GameLoader.Awake, while the Loading scene's own synchronous load was still running, and a synchronous load waits for every queued async one: `gap ms=8977 after=<GameLoader.Awake before=>GameLoader.Start`, the loading screen up 10.2 s after START. Queued right after the level's `LoadSceneAsync` (`PerfLoad.Track`) instead: up 1.2 s after START (`flow2`), and the fighter still ready at PRESS START (`loaded SergueiPrefab in 28 ms (preloaded)`).
+- **8.5 s frozen title screen.** `-mrb-load-resident boot` started its six loads on the menu's second frame; something there loads synchronously and waited for PlayerUI (8.5-8.9 s of the 12 s). `-mrb-load-resident-delay 5` (now the default) starts them 5 s later: no menu frame over 100 ms while they load, START and STORY pressed meanwhile (`t5` against `t0`).
+- **Menu to Tutorial** (`flow2`, before the delay default): request to awake 14.5 s (20.9 s in the first run, with the 9 s wait and screenshots). The loading screen still draws only a few frames: 0.9 s for the Single load, then frames of 6.8, 3.1, 1.3, 0.8 and 0.7 s while Unity integrates the level (no script in them), then 1.2 s after the awake. Those are the engine's; less to load (textures) is what shortens them.
+- PlayerUI alone takes 8.5-8.9 s to load in the background: a lead for the HUD's textures.
