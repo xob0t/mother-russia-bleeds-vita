@@ -203,7 +203,7 @@ namespace MrbCompat
         // fade, 2000x1200 on a 1920x1252 canvas) left a 2-pixel red line at the top and bottom of the screen as an
         // overlay in the chapters' first levels (2-1, 8-1); the cinematic and skip canvases are set back to camera
         // space by the game each time they open. overlay=<a+b> names other canvases (an exact name, or a prefix ending
-        // in *).
+        // in *). The loading screen's canvas is converted as well while it waits for START (LoaderOverlay).
         // _Game is converted too (in 4-3, leaving it camera-space cost 8 ms of uGUI a frame: 29 fps against 55), with
         // its full-screen children fitted to the screen (Fit): its Title card and Fade are 2000x1200 rects centred on
         // a camera-sized canvas, and as an overlay their edge showed as the red line.
@@ -300,7 +300,36 @@ namespace MrbCompat
                 overlaid[c.GetInstanceID()] = c;
                 changed++;
             }
+            changed += LoaderOverlay(names);
             if (changed > 0) Debug.Log("MRB_UI overlay: " + changed + " camera-space canvases drawn as overlay: " + string.Join(", ", names.ToArray()));
+        }
+
+        // The loading screen (GameLoader's main_canvas, the root canvas under _Loader). Once the level is in,
+        // GameLoader destroys LoadingCamera, moves its canvas to Camera.main and waits there for START; as a camera
+        // canvas it drew under the overlaid _Game, whose full-screen Fade is black at that point, so a level started from
+        // the menus showed a black screen while it waited (docs/perf.md). It becomes an overlay sorted above every other
+        // overlaid canvas once its camera is Camera.main (or gone), not before: until then LoadingCamera draws it with
+        // the CRT filter. GameLoader destroys _Loader with it when START is pressed.
+        int LoaderOverlay(List<string> names)
+        {
+            GameObject loader = GameObject.Find("_Loader");
+            if (loader == null) return 0;
+            int changed = 0;
+            foreach (Canvas c in loader.GetComponentsInChildren<Canvas>())
+            {
+                if (!c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera) continue;
+                if (c.worldCamera != null && c.worldCamera != Camera.main) continue;
+                int above = int.MinValue;
+                foreach (Canvas o in overlaid.Values)
+                    if (o != null && o != c && o.renderMode == RenderMode.ScreenSpaceOverlay) above = Mathf.Max(above, o.sortingOrder);
+                if (above != int.MinValue && c.sortingOrder <= above) c.sortingOrder = above + 1;
+                c.renderMode = RenderMode.ScreenSpaceOverlay;
+                int fitted = Fit(c);
+                names.Add("_Loader/" + c.name + " (order " + c.sortingOrder + (fitted > 0 ? ", " + fitted + " fitted" : "") + ")");
+                overlaid[c.GetInstanceID()] = c;
+                changed++;
+            }
+            return changed;
         }
 
         static bool Named(Component c)

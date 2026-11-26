@@ -19,9 +19,9 @@ using UnityEngine;
 //   Triangle, Sample L, Dash R, Select Select, Start Start, Up/Right/Down/Left the d-pad, Horizontal/Vertical the stick.
 // An axis action counts as a pressed button past 0.5 (Rewired's button dead zone), its negative button below -0.5;
 // a d-pad direction is pressed past 0.5. Rewired's System player reads every controller, so it answers as Player1;
-// Player2-4 have no joystick: nothing pressed.
+// Player2-4 have no joystick: nothing pressed (matched by their runtime ids: Reads).
 // Until Player1 has the pad, and whenever that stops, Rewired runs and answers as before.
-//   -mrb-rewired-direct on|off|check   on: answered here; off (the default until checked on the console): Rewired answers; check: Rewired answers and
+//   -mrb-rewired-direct on|off|check   on: answered here; on is the PS Vita's default (check dir4-11-check, 2026-11-26: 95,920 answers, 0 differed); off: Rewired answers; check: Rewired answers and
 //                                      each answer is compared with this one (MRB_DIRECT lines for each that differs,
 //                                      a count every 600 frames)
 namespace MrbCompat
@@ -59,7 +59,7 @@ namespace MrbCompat
                 if (mode < 0)
                 {
                     // Off by default until a console check run (-mrb-rewired-direct check) shows Rewired and this agreeing.
-                    string value = Platform.Value("-mrb-rewired-direct") ?? "off";
+                    string value = Platform.Value("-mrb-rewired-direct") ?? (Platform.Vita ? "on" : "off");
                     mode = value == "check" ? Check : value == "on" && Platform.Vita ? On : Off;
                     if (mode != Off) Debug.Log("MRB_DIRECT mode " + value);
                 }
@@ -125,15 +125,17 @@ namespace MrbCompat
             return i >= 0 ? values[i] : 0f;
         }
 
-        // Player1 has the pad; Rewired's System player reads every controller too (the console's check run: System's
-        // GetButton(Right/Left/Up/Down/Grab/Punch) and GetButtonDown(Jump/Select) were the pad's, Player1's matched in
-        // all 176974 answers), so it answers as Player1.
-        static int systemId = int.MinValue;
+        // Player1 has the pad; Rewired's System player reads every controller too, so it answers as Player1. The ids
+        // are the players' runtime ids, read from the players (FindPlayers): Rewired numbers its players from 0 at
+        // runtime whatever the asset's ids (Player1 1, ..., System 9999999), so Player1 is 0 and Player2 is 1. Until
+        // 2026-11-27 this answered ids 0 and 1 as the pad, so Player2 read the pad too, and pressing Cross on the
+        // player selection screen added a second fighter on the same pad.
+        static int systemId = int.MinValue, firstId = int.MinValue;
+        static bool zeroIsSystem;
 
         static bool Reads(int player)
         {
-            // The console reports the System player's reads as id 0 (its asset id is 9999999), so both count.
-            return player == 1 || player == 0 || player == systemId;
+            return player == firstId || player == systemId || (player == 0 && zeroIsSystem);
         }
 
         static int IndexOf(string action)
@@ -290,15 +292,21 @@ namespace MrbCompat
             MethodInfo getPlayer = players.GetType().GetMethod("GetPlayer", new[] { typeof(string) });
             string[] names = { "Player1", "Player2", "Player3", "Player4", "System" };
             var found = new object[names.Length];
+            var ids = new int[names.Length];
             for (int i = 0; i < names.Length; i++)
             {
                 object player = getPlayer.Invoke(players, new object[] { names[i] });
                 if (player == null) throw new InvalidOperationException("no Rewired player " + names[i]);
                 if (i == 0) firstPlayer = player;
-                if (names[i] == "System") systemId = (int)Property(player, "id");
+                ids[i] = (int)Property(player, "id");
                 found[i] = Property(player, "controllers");
             }
-            Debug.Log("MRB_DIRECT Rewired players found; System's id " + systemId);
+            firstId = ids[0];
+            systemId = ids[names.Length - 1];
+            // If no player has id 0, reads with id 0 are the System player's.
+            zeroIsSystem = Array.IndexOf(ids, 0) < 0;
+            Debug.Log("MRB_DIRECT Rewired players found; ids " + string.Join(" ", names.Select((n, i) => n + "=" + ids[i]).ToArray()) +
+                      (zeroIsSystem ? "; id 0 counts as System" : ""));
             countProperty = found[0].GetType().GetProperty("joystickCount");
             joysticksProperty = found[0].GetType().GetProperty("Joysticks");
             helpers = found;

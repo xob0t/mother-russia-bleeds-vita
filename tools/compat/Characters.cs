@@ -19,6 +19,7 @@ using UnityEngine;
 // - going back to the menu (GameManager.ResetPlayers, which drops the static copy) drops the loaded prefabs, and the
 //   Loading scene's single load unloads the ones nothing uses.
 // With the game's own data (the PC game: the scenes' entries are there) every rule answers what the game read.
+// The chosen characters are preloaded during the loading screen (Preload).
 // MRB_CHARACTERS lines log each load, and with -mrb-char-census the loaded characters' textures at each level.
 namespace MrbCompat
 {
@@ -70,11 +71,57 @@ namespace MrbCompat
             string name = (spawn ? Spawns : Prefabs)[index];
             float started = Time.realtimeSinceStartup;
             GameObject[] scene = store[spawn ? 1 : 0];
-            cache[index] = Simulate ? (scene == null ? null : scene[index])
-                                    : Resources.Load(Folder + name, typeof(GameObject)) as GameObject;
-            Debug.Log("MRB_CHARACTERS loaded " + name + " in " + ((Time.realtimeSinceStartup - started) * 1000f).ToString("F0") + " ms" +
+            ResourceRequest request = (spawn ? preloadSpawns : preloads)[index];
+            string how = "";
+            if (Simulate) cache[index] = scene == null ? null : scene[index];
+            else if (request != null)
+            {
+                // Preloaded: asset waits for the rest of the read if it isn't done yet.
+                how = request.isDone ? " (preloaded)" : " (preload still running: waited)";
+                cache[index] = request.asset as GameObject;
+            }
+            else cache[index] = Resources.Load(Folder + name, typeof(GameObject)) as GameObject;
+            (spawn ? preloadSpawns : preloads)[index] = null;
+            Debug.Log("MRB_CHARACTERS loaded " + name + " in " + ((Time.realtimeSinceStartup - started) * 1000f).ToString("F0") + " ms" + how +
                       (cache[index] == null ? " (MISSING from Resources/" + Folder + ")" : ""));
             return cache[index];
+        }
+
+        // The first read of a fighter's prefab loaded it synchronously after the loading screen's START: an 11 s freeze
+        // on the console (SergueiPrefab, 10.7-11.6 s). The Loading scene (GameLoader.Awake, through PerfLoad.LoaderAwake)
+        // starts an asynchronous load of each chosen character's two prefabs (PlayerPrefs Player1-4: 1-4, or -1 for an
+        // empty slot, bots included), so they read while the loading screen shows, and Load takes the result. The load
+        // is queued before the level's LoadSceneAsync, so the loading screen lasts longer by about what the freeze took.
+        // The requests are static fields, so nothing unloads them before Load. -mrb-chars-preload off turns it off.
+        static readonly ResourceRequest[] preloads = new ResourceRequest[4], preloadSpawns = new ResourceRequest[4];
+
+        public static void Preload(string level)
+        {
+            try
+            {
+                if (Simulate || level == "Menu" || level == "Loading" || Platform.Value("-mrb-chars-preload") == "off") return;
+                var started = new System.Collections.Generic.List<string>();
+                for (int player = 1; player <= 4; player++)
+                {
+                    int index = PlayerPrefs.GetInt("Player" + player, -1) - 1;
+                    if (index < 0 || index >= Prefabs.Length) continue;
+                    if (loaded[index] == null && preloads[index] == null)
+                    {
+                        preloads[index] = Resources.LoadAsync(Folder + Prefabs[index], typeof(GameObject));
+                        started.Add(Prefabs[index]);
+                    }
+                    if (loadedSpawns[index] == null && preloadSpawns[index] == null)
+                    {
+                        preloadSpawns[index] = Resources.LoadAsync(Folder + Spawns[index], typeof(GameObject));
+                        started.Add(Spawns[index]);
+                    }
+                }
+                if (started.Count > 0) Debug.Log("MRB_CHARACTERS preloading " + string.Join(", ", started.ToArray()) + " for " + level);
+            }
+            catch (System.Exception exception)
+            {
+                Debug.LogError("MRB_CHARACTERS preload failed: " + exception);
+            }
         }
 
         // player_prefabs[index] / player_spawn_prefabs[index]: the scene's entry, else the prefab loaded.
@@ -117,6 +164,7 @@ namespace MrbCompat
             int count = loaded.Count(p => p != null) + loadedSpawns.Count(p => p != null);
             if (count > 0) Debug.Log("MRB_CHARACTERS released " + count + " prefabs");
             for (int i = 0; i < loaded.Length; i++) loaded[i] = loadedSpawns[i] = null;
+            for (int i = 0; i < preloads.Length; i++) preloads[i] = preloadSpawns[i] = null;
             store[0] = store[1] = null;
         }
 

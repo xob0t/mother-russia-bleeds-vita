@@ -47,6 +47,8 @@ using Stopwatch = System.Diagnostics.Stopwatch;
 //        card, mid-play). About 1,200 objects and 3 MB. boot: the same, loaded in the background (Resources.LoadAsync)
 //        from the menu's first frame on, so the first level's GameManager.Awake doesn't wait either (build 24: menu -> 1-1 12.6 s against 24.7 s,
 //        the menu up at the same time). PS Vita default: boot.
+//   -mrb-load-resident-delay <s>   boot's loads start s seconds after the menu's first frame (default 5: at 0 the
+//        title screen froze 8.5 s waiting for them).
 //   -mrb-load-warmup on|off   Shader.WarmupAllShaders() when the new scene has woken, behind the loading screen.
 //   -mrb-load-trace           MRB_LOADT lines: the load's steps with times and free memory, each frame over
 //                             100 ms with the load's progress, gaps over 250 ms between marks on the main thread
@@ -82,6 +84,11 @@ namespace MrbCompat
         static readonly string[] ResidentBodies = { "Bodies/HandPrefab", "Bodies/LegPrefab", "Bodies/BodyPrefab" };
         static PerfLoadRunner runner;
         static bool residentsPending;
+        // -mrb-load-resident-delay <s>: boot's loads start this long after the menu's first frame. Started on the next
+        // frame (0), they froze the title screen 8.5 s: something in the menu's second frame loads synchronously and
+        // waited for PlayerUI (8.5-8.9 s of the 12 s). 5 s later the title, START and STORY ran with no frame over
+        // 100 ms while they loaded (work/sp/t0.log, t5.log, 2026-11-27). Default 5.
+        static float residentDelay = 5f;
         static string priorityMode = "game", keepMode = "off";
         static ThreadPriority gamePriority;
         static bool priorityChanged;
@@ -127,6 +134,9 @@ namespace MrbCompat
                 keepMode = Platform.Value("-mrb-load-keep") ?? (Platform.Vita ? "same" : "off");
                 warmup = (Platform.Value("-mrb-load-warmup") ?? "off") == "on";
                 residentMode = Platform.Value("-mrb-load-resident") ?? (Platform.Vita ? "boot" : "off");
+                float delay;
+                if (float.TryParse(Platform.Value("-mrb-load-resident-delay") ?? "", NumberStyles.Float, CultureInfo.InvariantCulture, out delay) && delay >= 0f)
+                    residentDelay = delay;
                 uploadSlice = Setting("-mrb-load-upload-slice", -1, 1, 33);
                 uploadBuffer = Setting("-mrb-load-upload-buffer", -1, 2, 128);
                 trace = Array.IndexOf(Platform.Args, "-mrb-load-trace") >= 0;
@@ -203,6 +213,10 @@ namespace MrbCompat
         // The value of GameLoader's SceneManager.LoadSceneAsync(level, Additive) call.
         public static AsyncOperation Track(AsyncOperation op)
         {
+            // The chosen fighters load behind the level, not from GameLoader.Awake: there the Loading scene's own
+            // load was still running, and a synchronous load waits for every queued async one, so the first frame
+            // of the loading screen waited 9 s for the fighter (Tutorial, 2026-11-27).
+            Characters.Preload(to);
             if (!loading) return op;
             operation = op;
             tAsync = Now;
@@ -499,17 +513,23 @@ namespace MrbCompat
         static IEnumerator HoldResidentsAsync()
         {
             yield return null;  // after the menu's first frame
+            float until = Time.realtimeSinceStartup + residentDelay;
+            while (Time.realtimeSinceStartup < until) yield return null;
             double start = Now;
             var held = new List<Object>();
+            var each = new List<string>();
             foreach (string path in ResidentPaths.Concat(ResidentBodies))
             {
+                double one = Now;
                 ResourceRequest request = Resources.LoadAsync(path);
                 yield return request;
                 if (request.asset != null) held.Add(request.asset);
+                each.Add(path + " " + Ms(Now - one));
             }
             residents = held;
             residentsPending = false;
-            Debug.Log("MRB_LOADT resident: " + held.Count + " Resources prefabs held in the background (" + Ms(Now - start) + " ms)");
+            Debug.Log("MRB_LOADT resident: " + held.Count + " Resources prefabs held in the background (" + Ms(Now - start) + " ms, from " +
+                      F(Time.realtimeSinceStartup - (float)((Now - start) / 1000.0), 1) + " s: " + string.Join(", ", each.ToArray()) + ")");
         }
 
         static void Release()
