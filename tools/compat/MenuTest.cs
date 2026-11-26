@@ -17,6 +17,8 @@ using UnityEngine.UI;
 //                               up, down, left, right   the selected item's navigation link, as the menus'
 //                                          Update follows it
 //                               confirm, cancel         the selected item's submit or cancel event
+//                               switch:<1|-1>  the selected option's right or left (the menu's SwitchOptions,
+//                                          as its Update calls it)
 //                               pause      PauseMenu.Pause(1): the pause menu (over the main menu in the Menu
 //                                          scene); the next steps use its event system
 //                               shot:<name>  Application.CaptureScreenshot to <-mrb-shots dir>/<name>.png
@@ -123,6 +125,11 @@ namespace MrbCompat
                     break;
                 case "cancel":
                     ExecuteEvents.Execute(Events().currentSelectedGameObject, new BaseEventData(Events()), ExecuteEvents.cancelHandler);
+                    break;
+                case "switch":
+                    MonoBehaviour options = Game(focus != null ? "PauseMenu" : "Menu");
+                    options.GetType().GetMethod("SwitchOptions", BindingFlags.Instance | BindingFlags.NonPublic)
+                           .Invoke(options, new object[] { Events().currentSelectedGameObject, int.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture) });
                     break;
                 case "pause":
                     MonoBehaviour pause = Game("PauseMenu");

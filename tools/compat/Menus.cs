@@ -9,10 +9,13 @@ using UnityEngine.UI;
 // The game's menus on the PS Vita, without what only a PC has. The rewriter (rewriter/MenuPasses.cs,
 // PatchMenus) calls these; docs/menus.md lists every item and why.
 // - Menu (the Menu scene). Its main list loses LEADERBOARD (Steam's; without Steam it only says "not
-//   available") and QUIT GAME; its OPTIONS lose FULLSCREEN and RESOLUTION (the PS Vita's screen is always
-//   960x544).
+//   available") and QUIT GAME; its OPTIONS lose RESOLUTION (the PS Vita's screen is always 960x544).
 // - PauseMenu (GlobalObject.prefab, in every level). Its list loses RETURN TO DESKTOP, its OPTIONS lose
-//   FULLSCREEN, RESOLUTION and RUMBLE (the PS Vita has no vibration).
+//   RESOLUTION and RUMBLE (the PS Vita has no vibration).
+// - FULLSCREEN, in both OPTIONS, becomes 30 FPS LOCK (FpsLock): its label and ON/OFF value are set after the
+//   game's (OptionTexts, at the end of Menu.Update's text setup and of PauseMenu.InitTexts), and its left and
+//   right toggle the lock instead of the screen mode (SwitchOption, in both SwitchOptions), as HINTS does: the
+//   pause menu's navigate sound, none in the main menu's. Confirm does nothing there, as on the game's toggles.
 // - CONTROLS in both opens the move list (the pad's picture) at once: the INPUT MAPPING screen it opened is
 //   the keyboard's (the PS Vita has none). Closing the move list (Circle or Left) closes CONTROLS, as the
 //   mapping screen's own cancel does.
@@ -43,7 +46,7 @@ namespace MrbCompat
                 if (trimmed == null)
                 {
                     trimmed = Platform.Vita ? Platform.Value("-mrb-menus") != "game" : Array.IndexOf(Platform.Args, "-mrb-vita-menus") >= 0;
-                    if (trimmed.Value) Debug.Log("MRB_MENUS no PC items: leaderboard, quit, fullscreen, resolution, rumble, input mapping, player 2's keyboard slot");
+                    if (trimmed.Value) Debug.Log("MRB_MENUS no PC items: leaderboard, quit, fullscreen (30 FPS LOCK instead), resolution, rumble, input mapping, player 2's keyboard slot");
                 }
                 return trimmed.Value;
             }
@@ -76,6 +79,46 @@ namespace MrbCompat
             }
             return pads;
         }
+
+        // One player on the PS Vita: the player selection screen adds no bot (Triangle, Menu.AddBot) and shows no
+        // ADD BOT prompt, except in VERSUS (game mode 1), which needs an opponent and has only bots for one.
+        //   -mrb-players coop   bots in every mode, as in the game
+        static bool? single;
+
+        public static bool SinglePlayer
+        {
+            get
+            {
+                if (single == null)
+                {
+                    single = Trimmed && Platform.Value("-mrb-players") != "coop";
+                    if (single.Value) Debug.Log("MRB_MENUS one player: bots only in VERSUS");
+                }
+                return single.Value;
+            }
+        }
+
+        static MethodInfo gameMode;
+
+        // Menu.AddBot's start: true (no bot) when single player and the mode isn't VERSUS.
+        public static bool NoBot(MonoBehaviour menu)
+        {
+            if (!SinglePlayer) return false;
+            int mode = -1;
+            try
+            {
+                if (gameMode == null) gameMode = menu.GetType().GetMethod("GetGameModeIndex", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                mode = (int)gameMode.Invoke(menu, null);
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning("MRB_MENUS game mode: " + exception.Message);
+            }
+            return mode != 1;
+        }
+
+        // The ADD BOT prompt's SetActive(value) in Menu.Update.
+        public static bool BotPrompt(bool value, MonoBehaviour menu) { return value && !NoBot(menu); }
 
         // The loading screen's key for the Sony prompts, PRESS_OPTIONS (the PS4's button): PRESS_START on the PS Vita.
         public static string PromptKey(string key)
@@ -121,7 +164,7 @@ namespace MrbCompat
             {
                 Name = "options", Panels = true,
                 Entries = new[] { "controls", "language", "sfx", "music", "fullscreen", "resolution", "gamma", "hints", "display" },
-                Hidden = new[] { "fullscreen", "resolution" },
+                Hidden = new[] { "resolution" },
                 Center = true,
             },
         };
@@ -137,7 +180,7 @@ namespace MrbCompat
             {
                 Name = "options", Panels = true,
                 Entries = new[] { "controls", "sfx", "music", "fullscreen", "resolution", "gamma", "hints", "friendly_fire", "display", "shake", "rumble" },
-                Hidden = new[] { "fullscreen", "resolution", "rumble" },
+                Hidden = new[] { "resolution", "rumble" },
                 Followers = new[] { "text_back" },
             },
         };
@@ -146,6 +189,7 @@ namespace MrbCompat
         public static void MainMenu(MonoBehaviour menu)
         {
             MenuTest.Install();
+            FpsLock.Start();
             if (Trimmed) Trim(menu, "main menu", MainLists);
         }
 
@@ -153,7 +197,69 @@ namespace MrbCompat
         public static void PauseMenu(MonoBehaviour menu)
         {
             MenuTest.Install();
+            FpsLock.Start();
             if (Trimmed) Trim(menu, "pause menu", PauseLists);
+        }
+
+        public const string FpsLockLabel = "30 FPS LOCK";
+
+        // After the game sets the options' texts (Menu.Update's first frame and after a language change,
+        // PauseMenu.InitTexts): the FULLSCREEN row's label and value are the 30 FPS LOCK's. The label is English in
+        // every language; ON and OFF are the game's own (Traduction keys ON, OFF).
+        public static void OptionTexts(MonoBehaviour menu)
+        {
+            if (!Trimmed) return;
+            var label = Field(menu, "text_fullscreen") as Text;
+            if (label != null) label.text = FpsLockLabel;
+            GameObject panel = Object(menu, "fullscreen_panel");
+            Transform value = panel == null ? null : panel.transform.Find("Switch");
+            Text text = value == null ? null : value.GetComponent<Text>();
+            if (text != null) text.text = Translate(menu, FpsLock.On ? "ON" : "OFF").ToUpper();
+        }
+
+        // SwitchOptions(go, dir), after its transition_time = 0.5 (so a held direction repeats at the game's pace):
+        // true, and the game's code is skipped, when go is the FULLSCREEN row on the PS Vita, whose left and right
+        // toggle the 30 FPS LOCK.
+        public static bool SwitchOption(MonoBehaviour menu, GameObject go, int dir)
+        {
+            if (!Trimmed || go == null || go != Object(menu, "fullscreen")) return false;
+            FpsLock.Toggle();
+            OptionTexts(menu);
+            if (menu.GetType().Name == "PauseMenu") PlayNavigate(menu);
+            return true;
+        }
+
+        // Toolbox.language.GetData(key), or the key.
+        static string Translate(MonoBehaviour menu, string key)
+        {
+            try
+            {
+                Type toolbox = menu.GetType().Assembly.GetType("Toolbox");
+                object language = toolbox == null ? null : toolbox.GetField("language", BindingFlags.Static | BindingFlags.Public).GetValue(null);
+                MethodInfo getData = language == null ? null : language.GetType().GetMethod("GetData", new[] { typeof(string) });
+                string text = getData == null ? null : getData.Invoke(language, new object[] { key }) as string;
+                return string.IsNullOrEmpty(text) ? key : text;
+            }
+            catch (Exception)
+            {
+                return key;
+            }
+        }
+
+        // menu.PlaySound(Soundbank.navigate_sound), as the pause menu's HINTS does.
+        static void PlayNavigate(MonoBehaviour menu)
+        {
+            try
+            {
+                Type soundbank = menu.GetType().Assembly.GetType("Soundbank");
+                object sound = soundbank == null ? null : soundbank.GetField("navigate_sound", BindingFlags.Static | BindingFlags.Public).GetValue(null);
+                MethodInfo play = menu.GetType().GetMethod("PlaySound", new[] { typeof(string) });
+                if (sound != null && play != null) play.Invoke(menu, new[] { sound });
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning("MRB_MENUS navigate sound: " + exception.Message);
+            }
         }
 
         static void Trim(MonoBehaviour menu, string what, Rows[] lists)

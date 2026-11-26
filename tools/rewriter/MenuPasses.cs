@@ -20,6 +20,7 @@ partial class MrbRewriter
     // - Remapping.GetKeyboardAssignement's answers in Menu.ShowPlayers (the player selection's slots, an
     //   iterator) and GameManager.CheckPlayerSelections (the levels' "press start" prompts) go through
     //   Menus.KeyboardPlayer, so the keyboard maps open no slot on the PS Vita.
+    // - The options' FULLSCREEN row becomes the 30 FPS LOCK (PatchFpsLockRow below).
     static int PatchMenus(ModuleDefinition module)
     {
         TypeDefinition menu = GameType(module, "Menu");
@@ -59,6 +60,9 @@ partial class MrbRewriter
             Count("menus " + type.Name + ".CancelControlsPanel", 1);
             count += fills + 1;
         }
+
+        count += PatchFpsLockRow(module, menu, pause);
+        count += PatchSinglePlayer(module, menu);
 
         MethodReference keyboardPlayer = CompatMethod(module, "Menus", "KeyboardPlayer");
         MethodReference joystickCount = CompatMethod(module, "Menus", "JoystickCount");
@@ -109,6 +113,74 @@ partial class MrbRewriter
         Count("menus Menu.ShowPlayers keyboard players", slots);
         Count("menus GameManager.CheckPlayerSelections keyboard players", prompts);
         return count + slots + prompts;
+    }
+
+    // The options' FULLSCREEN row is the 30 FPS LOCK on the PS Vita (Menus.OptionTexts, Menus.SwitchOption, FpsLock):
+    // - Menu.SwitchOptions and PauseMenu.SwitchOptions go on, after their first statement (transition_time = 0.5),
+    //   with "if (Menus.SwitchOption(this, go, dir)) return;".
+    // - PauseMenu.InitTexts ends with Menus.OptionTexts(this).
+    // - Menu.Update sets the options' texts in its "if (!initialized)" block, which ends where "if (!SplashScreen.done)
+    //   return;" starts: Menus.OptionTexts(this) goes before that test, without taking in the branch from
+    //   "initialized" (so it runs once per text setup, not every frame).
+    static int PatchFpsLockRow(ModuleDefinition module, TypeDefinition menu, TypeDefinition pause)
+    {
+        MethodReference texts = CompatMethod(module, "Menus", "OptionTexts");
+        MethodReference option = CompatMethod(module, "Menus", "SwitchOption");
+        foreach (TypeDefinition type in new[] { menu, pause })
+        {
+            MethodDefinition switchOptions = type.Methods.Single(m => m.Name == "SwitchOptions" && m.HasBody &&
+                                                                       HasParameters(m, "UnityEngine.GameObject", "System.Int32"));
+            Instruction store = switchOptions.Body.Instructions.First(i => i.OpCode == OpCodes.Stfld && ((FieldReference)i.Operand).Name == "transition_time");
+            if (switchOptions.Body.Instructions.IndexOf(store) > 3)
+                throw new InvalidOperationException(type.Name + ".SwitchOptions doesn't start with transition_time = 0.5");
+            InsertAfter(switchOptions.Body.GetILProcessor(), store,
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldarg_1), Instruction.Create(OpCodes.Ldarg_2),
+                        Instruction.Create(OpCodes.Call, option), Instruction.Create(OpCodes.Brfalse, store.Next),
+                        Instruction.Create(OpCodes.Ret));
+            Count("menus " + type.Name + ".SwitchOptions 30 fps lock", 1);
+        }
+
+        MethodDefinition initTexts = MenuMethod(pause, "InitTexts");
+        int rets = BeforeRets(initTexts, () => new[] { Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, texts) });
+        Count("menus PauseMenu.InitTexts 30 fps lock texts", rets);
+
+        MethodDefinition update = MenuMethod(menu, "Update");
+        Instruction splash = update.Body.Instructions.First(i => i.OpCode == OpCodes.Ldsfld && ((FieldReference)i.Operand).DeclaringType.Name == "SplashScreen" &&
+                                                                  ((FieldReference)i.Operand).Name == "done");
+        Instruction[] branches = update.Body.Instructions.Where(i => i.Operand == splash).ToArray();
+        if (branches.Length != 1 || branches[0].Previous.OpCode != OpCodes.Ldfld || ((FieldReference)branches[0].Previous.Operand).Name != "initialized")
+            throw new InvalidOperationException("Menu.Update: SplashScreen.done isn't the end of the initialized block (" + branches.Length + " branches to it)");
+        InsertBefore(update.Body.GetILProcessor(), splash, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, texts));
+        Count("menus Menu.Update 30 fps lock texts", 1);
+        return 3 + rets;
+    }
+
+    // One player on the PS Vita (Menus.NoBot, Menus.BotPrompt; docs/menus.md "Players"): bots only in VERSUS.
+    // - Menu.AddBot (Triangle on the player selection screen) starts with "if (Menus.NoBot(this)) return;".
+    // - Menu.Update's game_players[0]...FindChild("PressY").gameObject.SetActive(true) (the ADD BOT prompt shown
+    //   once every player is ready) gets Menus.BotPrompt(true, this) as its value.
+    static int PatchSinglePlayer(ModuleDefinition module, TypeDefinition menu)
+    {
+        MethodDefinition addBot = MenuMethod(menu, "AddBot");
+        Instruction first = addBot.Body.Instructions[0];
+        Prepend(addBot, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, CompatMethod(module, "Menus", "NoBot")),
+                Instruction.Create(OpCodes.Brfalse, first), Instruction.Create(OpCodes.Ret));
+        Count("menus Menu.AddBot single player", 1);
+
+        MethodDefinition update = MenuMethod(menu, "Update");
+        MethodReference botPrompt = CompatMethod(module, "Menus", "BotPrompt");
+        int prompts = 0;
+        foreach (Instruction name in update.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldstr && (string)i.Operand == "PressY").ToArray())
+        {
+            Instruction set = name;
+            for (int k = 0; k < 6 && set != null && !Calls(set, "UnityEngine.GameObject", "SetActive"); k++) set = set.Next;
+            if (set == null || !Calls(set, "UnityEngine.GameObject", "SetActive") || set.Previous.OpCode != OpCodes.Ldc_I4_1) continue;
+            InsertAfter(update.Body.GetILProcessor(), set.Previous, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, botPrompt));
+            prompts++;
+        }
+        if (prompts != 1) throw new InvalidOperationException("Menu.Update: " + prompts + " PressY SetActive(true) calls, not 1");
+        Count("menus Menu.Update ADD BOT prompt", prompts);
+        return 1 + prompts;
     }
 
     // The type's only parameterless method of that name.
