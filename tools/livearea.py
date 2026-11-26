@@ -19,13 +19,17 @@ Writes to work/livearea/ (no game files go into git):
   pic0.png      960x544   shown while the app starts: the title logo on the red background, as the
                           game's title screen
   bg0.png       840x500   LiveArea background: the arena
-  gate.png      280x158   LiveArea start gate: the title logo on the red background
+  gate.png      280x158   LiveArea start gate: the Steam library logo (MOTHER RUSSIA BLEEDS in black and red) on
+                          transparency, so bg0's arena shows around it
   preview/      the four images plus the bubble and a mock-up of the LiveArea screen, to look at
 
-All are 8-bit indexed without transparency, as huntdown-vita's and the-drifter-vita's: the installer
-rejects a truecolor pic0 (promote error 0x8010113D), icon0 must not have an alpha channel, and the
-LiveArea bitmaps stay well under their 1 MB (uncompressed) budget. The outputs are remade when this
-script or the game's sharedassets0 files change (their sizes and dates). package_vpk.py puts them in
+The gate's logo is Steam's library art for the game (appcache/librarycache/361300/logo.png in the Steam folder,
+a 640x360 RGBA logo with a transparent background; MRB_STEAM_LOGO overrides the path), read-only like the rest.
+
+All are 8-bit indexed, as huntdown-vita's and the-drifter-vita's: the installer rejects a truecolor pic0
+(promote error 0x8010113D), icon0 must not have an alpha channel, and the LiveArea bitmaps stay well under
+their 1 MB (uncompressed) budget. Only the gate has transparency (a palette with alpha, tRNS). The outputs are
+remade when this script, the game's sharedassets0 files or the Steam logo change (their sizes and dates). package_vpk.py puts them in
 the VPK in place of Unity's (ARTWORK).
 """
 
@@ -43,9 +47,12 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'work' / 'livearea'
 PREVIEW = OUT / 'preview'
 GAME = Path(os.environ.get('MRB_GAME') or r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds')
+STEAM_APP = '361300'
+STEAM_LOGO = Path(os.environ.get('MRB_STEAM_LOGO') or GAME.parents[2] / 'appcache' / 'librarycache' / STEAM_APP / 'logo.png')
 ASSETS = 'sharedassets0.assets'  # the main menu scene's assets; its textures' pixels are in the .resS
 TEXTURES = ['Fond', 'Logo_Titre', 'Logo_Coin', 'Cover_Story', 'Background_Level_7_TheArena']
 FILES = ['icon0.png', 'pic0.png', 'bg0.png', 'gate.png']
+TRANSPARENT = {'gate.png'}  # the only one with an alpha palette
 PALETTE_COLORS = 256  # 8-bit indexed
 
 # The LiveArea screen (style a1), for the mock-up: bg0's place on the 960x544 screen, the gate's in bg0.
@@ -66,7 +73,7 @@ def data_folder():
 
 def source_files():
     data = data_folder()
-    return [path for path in (data / ASSETS, data / (ASSETS + '.resS')) if path.exists()]
+    return [path for path in (data / ASSETS, data / (ASSETS + '.resS'), STEAM_LOGO) if path.exists()]
 
 
 def stamp():
@@ -95,6 +102,9 @@ def load_textures():
     missing = [name for name in TEXTURES if name not in found]
     if missing:
         raise RuntimeError(f'textures not found in {ASSETS}: {", ".join(missing)}')
+    if not STEAM_LOGO.exists():
+        raise RuntimeError(f'no Steam library logo at {STEAM_LOGO} (set MRB_STEAM_LOGO)')
+    found['steam_logo'] = Image.open(STEAM_LOGO).convert('RGBA')
     return found
 
 
@@ -119,7 +129,24 @@ def on_background(background: Image.Image, logo: Image.Image, height, centre=Non
     return out.convert('RGB')
 
 
-def indexed(image: Image.Image):
+def fitted(logo: Image.Image, size, margin, below=0):
+    """The logo (cut to what isn't transparent) scaled to fit size less margin on each side and the bottom
+    `below` rows, centred in what is left, on a transparent image of size."""
+    logo = logo.crop(logo.getchannel('A').getbbox())
+    width, height = size[0], size[1] - below
+    scale = min((width - 2 * margin) / logo.width, (height - 2 * margin) / logo.height)
+    logo = logo.resize((round(logo.width * scale), round(logo.height * scale)), Image.LANCZOS)
+    out = Image.new('RGBA', size, (0, 0, 0, 0))
+    out.alpha_composite(logo, ((width - logo.width) // 2, (height - logo.height) // 2))
+    return out
+
+
+def indexed(image: Image.Image, alpha=False):
+    if alpha:
+        # A palette with alpha (tRNS); fully transparent texels share one entry.
+        seen = image.getchannel('A').point(lambda a: 255 if a else 0)
+        clean = Image.composite(image, Image.new('RGBA', image.size, (0, 0, 0, 0)), seen)
+        return clean.quantize(PALETTE_COLORS, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
     return image.convert('RGB').quantize(PALETTE_COLORS, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
 
 
@@ -127,9 +154,8 @@ def compose(textures):
     red = textures['Fond']  # 1920x1080, the vignette's darkest at the edges
     logo = textures['Logo_Titre']
     emblem = textures['Logo_Coin']
-    # The gate: the middle of the red background, so the vignette doesn't darken its corners. The logo
-    # stays above the bottom fifth, where the LiveArea writes "Start" over the gate.
-    gate_red = cover(red, (280, 158), (480, 270, 1440, 812))
+    # The gate: Steam's logo alone on transparency, as large as fits above the bottom fifth, where the LiveArea
+    # writes "Start" over the gate.
     # The bubble: the middle of the red background, the emblem's sickle and syringe without the stars,
     # which would sit under the round mask's edge.
     sickle = emblem.crop((60, 0, 253, 148))
@@ -137,7 +163,7 @@ def compose(textures):
         'icon0.png': on_background(cover(red, (128, 128), (690, 270, 1230, 810)), sickle, 92, (66, 64)),
         'pic0.png': on_background(cover(red, (960, 544)), logo, 353),
         'bg0.png': cover(textures['Background_Level_7_TheArena'], (840, 500)),
-        'gate.png': on_background(gate_red, logo, 112, (140, 64)),
+        'gate.png': fitted(textures['steam_logo'], (280, 158), 8, 30),
     }
 
 
@@ -165,7 +191,8 @@ def mockup(images):
         xy = (BG_ORIGIN[0] + 12 + offset[0], BG_ORIGIN[1] + 12 + offset[1])
         draw.text(xy, 'Mother Russia Bleeds', fill=colour, font=title_font)
     gx, gy = BG_ORIGIN[0] + GATE_IN_BG[0], BG_ORIGIN[1] + GATE_IN_BG[1]
-    screen.paste(images['gate.png'].convert('RGB'), (gx, gy))
+    gate = images['gate.png'].convert('RGBA')
+    screen.paste(gate, (gx, gy), gate)
     draw.rectangle((gx - 3, gy - 3, gx + 282, gy + 160), outline=(245, 245, 245), width=3)
     label = ImageFont.load_default(18)
     width = draw.textlength('Start', font=label)
@@ -197,7 +224,7 @@ def generate(force=False):
     marker.unlink(missing_ok=True)
     final = {}
     for name, image in compose(load_textures()).items():
-        final[name] = indexed(image)
+        final[name] = indexed(image, alpha=name in TRANSPARENT)
         part = OUT / (name + '.part')
         final[name].save(part, format='PNG', optimize=True)
         part.replace(OUT / name)
