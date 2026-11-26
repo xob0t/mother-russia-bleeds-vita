@@ -132,6 +132,10 @@ Visual cost expected: none for `hidden` and `nest`; `rate2` halves the HUD's ani
 The Menu scene keeps about 58 UI Animators playing (every sub-menu's arrows, the level images, the player slots) whether their panel shows or not.
 `hidden` (default) pauses, every 0.2 s, a leaf UI Animator while a CanvasGroup above it is at alpha 0 or its rect is wholly off screen.
 On the console it pauses 52-53 of 55 (MRB_MENU_ANIM), and the menu's Animator time went from 9.9 ms (b0-menu, ARM 333) to 2.7 ms (ARM 444, `c2-43-cpu444` menu beats). A clean menu-only A/B is still to run.
+A paused (disabled) Animator keeps its state: on the console every resume found the state and time it was paused in. But the game's Play and SetTrigger on it while it is disabled are lost.
+That hid the STORY level select's arrows (`levels_left_arrow`, `levels_right_arrow`) at every level: an arrow at the end of its Disappear is off screen, so it stayed paused, and the game's `Play("Idle")` at the end of each level change never reached it (console shots `work/sp/shots-base-hidden` against `-mrb-menu-anim game`'s `work/sp/shots-base-game`).
+So the rewriter (PerfPasses.cs HookMenuAnimators) sends the game's every `GetComponent<Animator>()` (169 in Menu, 42 elsewhere) through `PerfMenu.Wake`: in the Menu scene a paused Animator is enabled and updated (`Update(0)`) before the game's call, and none the game called is paused for 1 s, so a trigger or Play it gets plays out.
+A first version enabled the Animator and played its saved state back right before the game's call, without the update: after Left the right arrow stayed hidden (the game's Play didn't take).
 
 ### Blood particle check (`-mrb-particle-check skip|game`, PerfParticles.cs + rewriter HookParticleCheck)
 

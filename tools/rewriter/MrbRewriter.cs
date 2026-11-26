@@ -67,6 +67,7 @@ partial class MrbRewriter
         new Pass("perf", Rewired, SkipRewiredFrame),
         new Pass("perf", Game, AnswerRewiredDirect),
         new Pass("perf", Game, HookEngineLookups),
+        new Pass("perf", Game, HookMenuAnimators),
         new Pass("gpu", Game, HookPerfGpuInstall),  // PerfGpuPasses.cs (docs/gpu.md)
         new Pass("perf", Any, HookLoad),  // PerfLoadPasses.cs (docs/loading.md)
         new Pass("physics", Game, HookPerfPhysicsInstall),  // PerfPhysicsPasses.cs (docs/physics.md)

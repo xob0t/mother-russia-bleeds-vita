@@ -187,4 +187,35 @@ partial class MrbRewriter
         Count("perf LayerMask.NameToLayer calls", layers);
         return cameras + layers;
     }
+
+    // PerfMenu (-mrb-menu-anim hidden pauses the Menu scene's hidden UI Animators): every GetComponent<Animator>(),
+    // GetComponentInChildren<Animator>() and GetComponentInParent<Animator>() of the game, on a Component or a
+    // GameObject, goes on with PerfMenu.Wake(animator), which resumes a paused Animator before the game's code uses
+    // it (the game's Play and SetTrigger on a disabled Animator are lost) and returns it. Menu alone has 169.
+    static int HookMenuAnimators(ModuleDefinition module)
+    {
+        TypeDefinition menu = GameType(module, "Menu");
+        if (menu == null) return 0;
+        MethodReference wake = CompatMethod(module, "PerfMenu", "Wake");
+        var names = new HashSet<string> { "GetComponent", "GetComponentInChildren", "GetComponentInParent" };
+        int count = 0, inMenu = 0;
+        foreach (MethodDefinition method in Bodies(module).ToArray())
+        {
+            Instruction[] calls = method.Body.Instructions.Where(i =>
+            {
+                var called = i.Operand as GenericInstanceMethod;
+                return (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) && called != null && names.Contains(called.Name) &&
+                       called.Parameters.Count == 0 && called.GenericArguments.Count == 1 &&
+                       called.GenericArguments[0].FullName == "UnityEngine.Animator" &&
+                       (called.DeclaringType.FullName == "UnityEngine.Component" || called.DeclaringType.FullName == "UnityEngine.GameObject");
+            }).ToArray();
+            foreach (Instruction call in calls) InsertAfter(method.Body.GetILProcessor(), call, Instruction.Create(OpCodes.Call, wake));
+            count += calls.Length;
+            if (OuterType(method.DeclaringType) == menu) inMenu += calls.Length;
+        }
+        if (inMenu < 100) throw new InvalidOperationException("Menu: " + inMenu + " GetComponent<Animator>() calls, expected about 169");
+        Count("perf Menu GetComponent<Animator> wakes", inMenu);
+        Count("perf other GetComponent<Animator> wakes", count - inMenu);
+        return count;
+    }
 }
