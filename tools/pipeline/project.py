@@ -326,6 +326,47 @@ def wav_overlay(exported: Path):
     return overlay
 
 
+# ---------------------------------------------------------------- audio mixers
+# FMOD mixes in software on the PS Vita, and its mixer thread kept CPU 2 at 89% in Level 0-1 with 4-9 sounds
+# playing (MRB_THREADS, docs/perf.md "Sound crackle"). The game's 14 mixers hold DSP effects (the Master mixer, always
+# running, has a compressor, two ParamEQs, two SFX Reverbs, a Pitch Shifter, a Chorus and filters). MIXER_BYPASS names
+# the effects (m_EffectName) whose controllers get m_Bypass: 1; MRB_MIXER_BYPASS (comma-separated names, "none" for
+# none) overrides it for a measurement build.
+# Measured (docs/perf.md "Sound crackle"): bypassing the reverbs and the modulation effects takes the mixer thread from
+# 89-90% (saturated: it crackles) to 48-51% of a CPU in Level 0-1. The EQs, compressor, filters and pitch shifter
+# stay: together they cost little once the mixer has headroom.
+MIXER_BYPASS: tuple = ('SFX Reverb', 'Chorus', 'Echo', 'Flange', 'Distortion')
+SEPARATOR = '\n--- '  # between a Unity YAML file's objects
+
+
+def mixer_overlay(exported: Path):
+    names = MIXER_BYPASS
+    value = os.environ.get('MRB_MIXER_BYPASS')
+    if value is not None:
+        names = tuple(n.strip() for n in value.split(',') if n.strip() and n.strip() != 'none')
+    overlay, counts = {}, {}
+    if not names:
+        log('Mixers: no effect bypassed')
+        return overlay
+    for path in (exported / 'Assets').rglob('*.mixer'):
+        text = path.read_text(encoding='utf-8')
+        blocks = text.split(SEPARATOR)
+        changed = False
+        for i, block in enumerate(blocks):
+            if 'AudioMixerEffectController:' not in block:
+                continue
+            match = re.search(r'^  m_EffectName: (.+)$', block, re.MULTILINE)
+            if not match or match.group(1).strip() not in names or '  m_Bypass: 0' not in block:
+                continue
+            blocks[i] = block.replace('  m_Bypass: 0', '  m_Bypass: 1')
+            counts[match.group(1).strip()] = counts.get(match.group(1).strip(), 0) + 1
+            changed = True
+        if changed:
+            overlay[path.relative_to(exported)] = SEPARATOR.join(blocks).encode('utf-8')
+    log(f'Mixers: bypassed in {len(overlay)} mixers: ' + ', '.join(f'{n} x{c}' for n, c in sorted(counts.items())))
+    return overlay
+
+
 # ---------------------------------------------------------------- shaders (the shader agent's hook)
 
 
@@ -661,7 +702,7 @@ def assemble(game: Path, project: Path = PROJECT, reuse_code=False):
     plugins, excluded, assemblies = plugin_overlay(exported, game, reuse_code)
     overlay = {**plugins, **link_xml(assemblies)}
     excluded |= excluded_assets(exported)
-    rule_list = (texture_overlay, audio_overlay, wav_overlay, shader_overlay, settings_overlay, duplicate_id_overlay)
+    rule_list = (texture_overlay, audio_overlay, wav_overlay, mixer_overlay, shader_overlay, settings_overlay, duplicate_id_overlay)
     with progress.step('Asset rules', total=len(rule_list) + 1) as rules:
         for rule in rule_list:
             rules.note(rule.__name__)

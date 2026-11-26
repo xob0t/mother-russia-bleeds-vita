@@ -1,4 +1,4 @@
-"""Build the MrbClock native plugin for the PS Vita (clock.c): work/native/clock/MrbClock.suprx and the
+"""Build the MrbClock native plugin for the PS Vita (clock.c, and prof.c: the thread profiler): work/native/clock/MrbClock.suprx and the
 bootstrap module the editor would make for it (MrbClock.suprx.b.suprx). The 5.3.6p5 player's IL2CPP
 (libil2cpp os/psp2 dlopen.cpp) loads app0:/Media/Plugins/<name>.suprx for [DllImport("<name>")], then
 <name>.suprx.b.suprx, whose module_start registers each function's name and address with RegisterModule.
@@ -27,7 +27,7 @@ OUT = ROOT / 'work' / 'native' / 'clock'
 SDK = Path(os.environ.get('SCE_PSP2_SDK_DIR') or r'C:\vitasdk\sdk')
 BIN = SDK / 'host_tools' / 'build' / 'bin'
 MODULES = Path(os.environ['LOCALAPPDATA']) / 'Unity' / 'Editors' / '5.3.6p5' / 'Editor' / 'Data' / 'PlaybackEngines' / 'PSP2Player' / 'Data' / 'Modules'
-SOURCES = [HERE / 'clock.c']
+SOURCES = [HERE / 'clock.c', HERE / 'prof.c']
 NAME = 'MrbClock'
 OUTPUTS = [f'{NAME}.suprx', f'{NAME}.suprx.b.suprx']
 EXPORT = re.compile(r'^PRX_EXPORT int (\w+)\(', re.MULTILINE)
@@ -127,11 +127,14 @@ def main():
     stamp.unlink(missing_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
     library = stub_library(OUT)
-    run(BIN / 'psp2snc.exe', '-O2', '-Xmserrors', '-c', HERE / 'clock.c', '-o', OUT / 'clock.o')
+    objects = []
+    for source in SOURCES:
+        objects.append(OUT / (source.stem + '.o'))
+        run(BIN / 'psp2snc.exe', '-O2', '-Xmserrors', '-c', source, '-o', objects[-1])
     stubs = OUT / 'stubs'
     shutil.rmtree(stubs, ignore_errors=True)
     stubs.mkdir()
-    run(BIN / 'psp2snc.exe', '-Wl,--oformat=prx', f'-Wl,--prx-stub-output-dir={stubs}', OUT / 'clock.o', library,
+    run(BIN / 'psp2snc.exe', '-Wl,--oformat=prx', f'-Wl,--prx-stub-output-dir={stubs}', *objects, library,
         SDK / 'target' / 'lib' / 'libSceKernel_stub.a', f'-Wl,-Map={OUT / (NAME + ".map")}', '-o', OUT / OUTPUTS[0])
     bridge = OUT / 'bridge.cpp'
     bridge.write_text(bridge_source(), encoding='utf-8')

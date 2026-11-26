@@ -11,7 +11,8 @@
         the game's MRB_LIGHTS / MRB_CLOCK live lines.
     uv run tools/perf.py report <run dir or log.txt>... [--from S]
         One row per scene (and live setting) from the log's MRB_HB, MRB_PHASES and MRB_CENSUS lines (play only:
-        heartbeats after the scene's MRB_START), plus MRB_MEM, MRB_LOAD, MRB_SWEEP, the hitches and the top scripts.
+        heartbeats after the scene's MRB_START), plus MRB_MEM, MRB_LOAD, MRB_SWEEP, the hitches and the top scripts,
+        and with -mrb-threads the CPUs' busy % and the busiest threads (% of one CPU, medians of the windows).
 """
 
 import argparse
@@ -141,6 +142,10 @@ def report_logs(paths, skip):
         scenes = defaultdict(lambda: {'hb': [], 'ph': [], 'census': [], 'top': defaultdict(float), 'hitch': [], 'probe': [], 'canvas': []})
         current = None
         lights = clock = ui = phys = ''
+        # -mrb-threads (PerfThreads.cs): per scene, each window's CPU busy % and each thread's % of a CPU.
+        threads = defaultdict(lambda: {'busy': defaultdict(list), 'thread': defaultdict(list), 'windows': 0})
+        thread_scene = None
+        seen_windows = defaultdict(int)
         for line in text:
             if any(k in line for k in ('MRB_MEM', 'MRB_SWEEP ', 'MRB_LOAD', 'MRB_CLOCK', 'MRB_PERF', 'MRB_GC ', 'MRB_LIGHTS', 'MRB_MENU_ANIM')):
                 print('  ' + line.strip()[:240])
@@ -160,6 +165,23 @@ def report_logs(paths, skip):
             m = re.search(r'MRB_START scene=(\S+)', line)
             if m:
                 started[m.group(1)] = True
+            m = re.search(r'MRB_THREADS t=\S+ scene=(\S+) fps=(\d+)', line)
+            if m:
+                thread_scene = None
+                scene = m.group(1)
+                if scene in started:
+                    seen_windows[scene] += 1
+                    if seen_windows[scene] > 1:  # the first window after the start still holds the load
+                        thread_scene = scene
+                        threads[scene]['windows'] += 1
+                        for cpu, busy in re.findall(r'cpu(\d) busy=(-?\d+)%', line):
+                            threads[scene]['busy'][int(cpu)].append(float(busy))
+                continue
+            m = re.search(r'MRB_THREADS_TOP (?:[0-9A-F]{8}_)?(\S+?)#\S+(?: \((\w+)\))? ([\d.,]+)% cpu(\d)', line)
+            if m and thread_scene:
+                name = m.group(1) + ('(' + m.group(2) + ')' if m.group(2) else '')
+                threads[thread_scene]['thread'][name].append(float(m.group(3).replace(',', '.')))
+                continue
             m = HB.search(line)
             if m:
                 t, scene = float(m.group(1)), m.group(2)
@@ -214,6 +236,14 @@ def report_logs(paths, skip):
                 print('    canvas (median) ' + ' '.join(f'{k}={sorted(x.get(k, 0) for x in c)[len(c) // 2]:.2f}' for k in ('rebuild', 'after', 'canvases', 'graphics')))
             for probe in d['probe'][-2:]:
                 print('    probe ' + probe[:400])
+            t = threads.get(scene.split(' | ')[0])
+            if t and t['windows']:
+                n = t['windows']
+                med = lambda xs: sorted(xs)[len(xs) // 2]
+                busy = ' '.join(f'cpu{c}={med(v):.0f}%' for c, v in sorted(t['busy'].items()))
+                # A thread missing from a window ran under 0.5% there: count it as 0.
+                rows = sorted(((name, med(v + [0.0] * (n - len(v)))) for name, v in t['thread'].items()), key=lambda kv: -kv[1])
+                print(f'    threads (median of {n} windows) busy {busy}; ' + ' '.join(f'{k}={v:.0f}%' for k, v in rows[:8] if v >= 1))
 
 
 def main():
