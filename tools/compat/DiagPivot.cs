@@ -12,9 +12,10 @@ using UnityEngine;
 //      Weapon.SetOwner: what a pick-up ends with); shot pivot-1-held. The player then faces right (-mrb-pivot-left:
 //      left) and the shot is taken again 1 s later (pivot-2-held).
 //   2. The camera rig (CameraFollowing, disabled for the rest of the level) moves along x to the level's breakable
-//      glass: the Destructible with broken sprites, else one with sprites under it; shot pivot-3-door. It takes half
-//      its life (pivot-4-hit 1 s later), then the rest (pivot-5-broken 1.5 s later), its own waits (enemies,
-//      syringe, cinematics) cleared first.
+//      glass: the Destructible with broken sprites, else one with sprites under it. 1 s later it takes half its life,
+//      its own waits (enemies, syringe, cinematics) cleared first; shot pivot-3-door, of that frame (both shot
+//      methods picture the end of the frame, after the hit: the first broken sprite). 1 s later the rest of its life,
+//      shot pivot-4-hit of that frame (it breaks); pivot-5-broken 1.5 s later.
 //   3. The rig moves to the nearest "MovableRat"; shot pivot-6-rat.
 // Each step logs MRB_PIVOT lines: what it found, the cameras, and each sprite's screen rectangle. Reflection only,
 // and only with the flag.
