@@ -55,7 +55,7 @@ using UnityEngine;
 //                                0: 1e-4, as before)
 //   -mrb-list-rel <fraction>     with list8: lights after the 4th only if they give at least this fraction of the first's
 //                                score (default 0: all 8)
-//   -mrb-scene-lit <scene=mode,...>  a different -mrb-lit in scenes whose name contains scene (5-2=list8); the
+//   -mrb-scene-lit <scene=mode,...>  a different -mrb-lit in scenes whose name contains scene (5-2=list); the
 //                  PS Vita default is DefaultSceneLit (the levels with the most point and spot lights)
 //   -mrb-pixel-lights <n>        QualitySettings.pixelLightCount (the game's Fantastic level has 4)
 //   -mrb-light-mode game|auto|vertex|pixel
@@ -90,10 +90,11 @@ namespace MrbCompat
         const int GameLod = 300, TintLod = 250, OnePassLod = 200;
         static readonly string[] LitShaders = { "Sprites/Diffuse", "Sprites/Pixel-Tint - Diffuse" };
         // Levels with the most point and spot lights (light_survey.py: 5-2 99, 7-3 32, 8-1 24), where onepass
-        // loses the lights at the sides of large sprites (docs/lighting.md).
+        // loses the lights at the sides of large sprites (docs/lighting.md). 5-2 takes the 4 strongest (list): with 8 it
+        // ran 33-40 fps on the console, with 4 51-53, and the owner chose that (2026-11-28; it loses some floor pools).
         // (2-2 was in it: its sprites get at most 9 point and spot lights, which onepass nearly covers, and its fires
         // flicker every frame; the console ran it at 12.5 fps with list8. docs/lighting.md.)
-        public const string DefaultSceneLit = "5-2=list8,7-3=list8,8-1=list8";
+        public const string DefaultSceneLit = "5-2=list,7-3=list8,8-1=list8";
         readonly HashSet<Shader> litShaders = new HashSet<Shader>();
         string lit = "game";  // settings.lit, or the scene's override
         const string TintShader = "Sprites/Pixel-Tint - Diffuse";
@@ -434,6 +435,7 @@ namespace MrbCompat
                     if (liveText.Length > 0)
                     {
                         liveText = "";
+                        altBase = null;  // -mrb-light-alt starts again from these settings
                         Apply(Parse(Platform.Args), "live file removed");
                     }
                     return;
@@ -442,6 +444,7 @@ namespace MrbCompat
                 string text = File.ReadAllText(path).Trim();
                 if (!first && text == liveText) return;
                 liveText = text;
+                altBase = null;  // -mrb-light-alt starts again from these settings
                 Apply(Parse(Merge(Platform.Args, text)), "live file");
             }
             catch (Exception exception)

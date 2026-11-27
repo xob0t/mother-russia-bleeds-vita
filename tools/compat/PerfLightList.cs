@@ -62,8 +62,8 @@ namespace MrbCompat
             public bool visible;  // last frame
             public readonly Candidate[] picked = new Candidate[8];  // the chosen lights' records
             public float[] written;  // the values last set (vals' layout), null before the first write
-            public readonly List<Candidate> reach = new List<Candidate>();
-            public bool stale;  // -mrb-list-slice: lights that reach it moved since its last ranking  // lazy: every light that scored over the floor then
+            public readonly List<Candidate> reach = new List<Candidate>();  // lazy: every light that scored over the floor then
+            public bool stale;  // -mrb-list-slice: lights that reach it moved since its last ranking
         }
 
         static readonly List<Candidate> candidates = new List<Candidate>();
@@ -103,9 +103,8 @@ namespace MrbCompat
         static int sliceFrame;
         static readonly List<Candidate> union = new List<Candidate>();
         static int unionStamp;
-        static readonly HashSet<int> unlit = new HashSet<int>();
-        static int unlitPhase;
-        static float lastTileSize = -1f;
+        static float lastTileSize = -1f, lastFloor = -1f, lastRelative = -1f;
+        static int lastPerSprite = -1;
         static double findMs, rankMs, writeMs;
 
         static double Ms(long start)
@@ -163,7 +162,6 @@ namespace MrbCompat
             targets.Clear();
             byId.Clear();
             previousValues.Clear();
-            unlit.Clear();
             records.Clear();
             live.Clear();
             moved.Clear();
@@ -201,10 +199,6 @@ namespace MrbCompat
         {
             // (IsTile reads the renderer's name, a new string each time: in lazy mode only while there are tiles)
             bool tiles = !lazy || tileSize > 0f || PerfSpriteTiles.Any;
-            // Lazy: a sprite found unlit is looked at again only every 5th time, a fifth of them each time (its
-            // material and shader are two calls into the engine, for each of the scene's sprites); new sprites are
-            // looked at within a second.
-            unlitPhase = (unlitPhase + 1) % 5;
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             SpriteRenderer[] all = Object.FindObjectsOfType<SpriteRenderer>();
             findMs = System.Math.Max(findMs, Ms(start));
@@ -212,15 +206,11 @@ namespace MrbCompat
             {
                 if (renderer == null) continue;
                 int id = renderer.GetInstanceID();
-                if (byId.ContainsKey(id) || (lazy && ((id >> 1) & 0x7fffffff) % 5 != unlitPhase && unlit.Contains(id)) ||
-                    (tiles && PerfSpriteTiles.IsTile(renderer))) continue;
+                // Every sprite not yet a target is looked at each time: the game swaps materials on its sprites
+                // (Character, Enemy, Weapon, ShadowMaker: flash and berserk materials), so one unlit now may be lit later.
+                if (byId.ContainsKey(id) || (tiles && PerfSpriteTiles.IsTile(renderer))) continue;
                 Material material = renderer.sharedMaterial;
-                if (material == null || !litShaders.Contains(material.shader))
-                {
-                    if (lazy) unlit.Add(id);
-                    continue;
-                }
-                unlit.Remove(id);
+                if (material == null || !litShaders.Contains(material.shader)) continue;
                 List<SpriteRenderer> tileList = null;
                 try
                 {
@@ -432,7 +422,6 @@ namespace MrbCompat
         }
 
         // A sprite's bounds and layer as Score reads them, worked out once per sprite rather than once per light.
-        // A sprite's bounds and layer as Score reads them, worked out once per sprite rather than once per light.
         struct Box
         {
             public float minX, minY, minZ, maxX, maxY, maxZ, centerX, centerY, centerZ;
@@ -542,6 +531,20 @@ namespace MrbCompat
             watch.Reset();
             watch.Start();
             float now = Time.realtimeSinceStartup;
+            if (floor != lastFloor || relative != lastRelative || perSprite != lastPerSprite)
+            {
+                // What decides a ranking changed (-mrb-list-min, -mrb-list-rel, list/list8): lazy keeps a list until a
+                // light that reaches the sprite changes, and its reach lists were made under the old floor, so every
+                // sprite is ranked from scratch and written whole.
+                lastFloor = floor;
+                lastRelative = relative;
+                lastPerSprite = perSprite;
+                foreach (Target target in targets)
+                {
+                    target.count = -1;
+                    target.written = null;
+                }
+            }
             int wanted = (lazy ? 1 : 0) + (Skip ? 2 : 0);
             float floorWanted = Skip ? 0f : -60000f;
             if (floorWanted != reachFloor)
@@ -572,7 +575,6 @@ namespace MrbCompat
                     Clear();
                     targets.Clear();
                     byId.Clear();
-                    unlit.Clear();
                     nextRefresh = 0f;
                 }
             }
@@ -582,6 +584,7 @@ namespace MrbCompat
                 part.Reset();
                 part.Start();
                 RefreshTargets(litShaders, tileSize, lazy);
+                PruneRecords();
                 part.Stop();
                 refreshMaxMs = System.Math.Max(refreshMaxMs, part.Elapsed.TotalMilliseconds);
                 int lightCount = lazy ? live.Count : candidates.Count;
@@ -784,6 +787,17 @@ namespace MrbCompat
             if (Verify) VerifyLazy(perSprite, floor, relative);
         }
 
+        // Lazy: the records of lights not seen for 600 frames (destroyed or long off) go.
+        static void PruneRecords()
+        {
+            if (records.Count <= live.Count) return;
+            List<int> gone = null;
+            foreach (KeyValuePair<int, Candidate> pair in records)
+                if (pair.Value.seen < tick - 600) (gone = gone ?? new List<int>()).Add(pair.Key);
+            if (gone != null)
+                foreach (int id in gone) records.Remove(id);
+        }
+
         static void Mark(Candidate c)
         {
             if (c.mark == unionStamp) return;
@@ -874,6 +888,8 @@ namespace MrbCompat
             written++;
             MaterialPropertyBlock block = target.block;
             target.renderer.GetPropertyBlock(block);
+            // Only the changed values are set: if something else cleared the renderer's block (no _MrbListed), all of it.
+            if (last != null && block.GetFloat(ids[29]) != 1f) last = null;
             for (int i = 0; i < Vectors; i++)
             {
                 int v = i * 4;
