@@ -63,6 +63,21 @@ partial class MrbRewriter
         return count;
     }
 
+    // GameManager.LoadLevel(name, with_loading) starts with
+    //   if (PerfLoad.Hold(name, with_loading)) return;
+    // before every other hook in it (this pass runs after the diag passes' LoadStarted): a held call runs none of
+    // them, and PerfLoad makes the call again once the port's background loads have read (-mrb-load-hold).
+    static int HookLoadHold(ModuleDefinition module)
+    {
+        TypeDefinition manager = GameType(module, "GameManager");
+        if (manager == null) return 0;
+        MethodDefinition load = manager.Methods.Single(m => m.Name == "LoadLevel" && HasParameters(m, "System.String", "System.Boolean"));
+        ReturnAtStartIf(load, OpCodes.Brtrue, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldarg_1),
+                        Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfLoad", "Hold")));
+        Count("perf load GameManager.LoadLevel hold", 1);
+        return 1;
+    }
+
     static readonly string[] LoadMessages = { "Awake", "OnEnable", "Start" };
     static int nextLoadId;
 

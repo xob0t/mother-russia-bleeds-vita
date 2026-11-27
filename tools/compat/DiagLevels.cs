@@ -210,8 +210,19 @@ namespace MrbCompat
         }
 
         // GameLoader.LoadNewScene's wait for Start once the scene is loaded: what GameManager.IsStartPressed said.
+        // -mrb-load-press (a measurement aid for menu flows driven by real presses): the loading screen's PRESS
+        // START goes by at its first wait, as if pressed as soon as it shows, so START-to-control leaves out the
+        // tester's reaction; nothing else is pressed.
+        static bool? pressFlag;
+
         public static bool ContinueLoading(bool pressed)
         {
+            if (pressFlag == null) pressFlag = DiagFlags.Has("-mrb-load-press");
+            if (!pressed && pressFlag.Value && !(on && auto))
+            {
+                Debug.Log("MRB_LOADT t=" + DiagFlags.F(Time.realtimeSinceStartup, 2) + " press_start by itself (-mrb-load-press)");
+                return true;
+            }
             return pressed || (on && auto);
         }
 

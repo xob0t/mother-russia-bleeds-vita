@@ -12,7 +12,8 @@ using Stopwatch = System.Diagnostics.Stopwatch;
 // Loading scene's GameLoader loads the level with SceneManager.LoadSceneAsync(name, Additive), lets it activate
 // once its progress reaches 0.9, merges the Loading scene into it and waits for PRESS START. A checkpoint restart
 // (death) and the menu take the same path. The rewriter (rewriter/PerfLoadPasses.cs) adds the hooks:
-// GameManager.LoadLevel -> Requested(name), GameLoader.Awake -> LoaderAwake(), the LoadSceneAsync call ->
+// GameManager.LoadLevel -> Hold(name, with_loading) first (it can return from LoadLevel) then Requested(name),
+// GameLoader.Awake -> LoaderAwake(), the LoadSceneAsync call ->
 // Track(op), GameManager.InitAwake's end -> SceneAwake(scene), GameManager.InitStart's start -> SceneStarted().
 // Flags (ux0:data/MRB/args.txt on the PS Vita):
 //   -mrb-load-priority low|belownormal|normal|high|game
@@ -49,6 +50,11 @@ using Stopwatch = System.Diagnostics.Stopwatch;
 //        the menu up at the same time). PS Vita default: boot.
 //   -mrb-load-resident-delay <s>   boot's loads start s seconds after the menu's first frame (default 5: at 0 the
 //        title screen froze 8.5 s waiting for them).
+//   -mrb-load-hold on|game    GameManager.LoadLevel waits, with the frames running, while a background load of the
+//        port's own is still reading (the fighters' preloads, Characters; boot's resident loads), then makes the
+//        game's call. Its Single load of the Loading scene is synchronous, and a synchronous load in Unity 5.3 waits
+//        for every queued asynchronous one, so START froze the menu for what was left of them. At most
+//        30 s (HoldLimit). PS Vita default: on.
 //   -mrb-load-warmup on|off   Shader.WarmupAllShaders() when the new scene has woken, behind the loading screen.
 //   -mrb-load-trace           MRB_LOADT lines: the load's steps with times and free memory, each frame over
 //                             100 ms with the load's progress, gaps over 250 ms between marks on the main thread
@@ -83,7 +89,10 @@ namespace MrbCompat
         const string ResidentFolder = "Bodies";
         static readonly string[] ResidentBodies = { "Bodies/HandPrefab", "Bodies/LegPrefab", "Bodies/BodyPrefab" };
         static PerfLoadRunner runner;
-        static bool residentsPending;
+        static bool residentsPending, residentsReading;
+        static bool hold, holding, resuming;
+        static double heldFrom = -1;
+        const float HoldLimit = 30f;
         // -mrb-load-resident-delay <s>: boot's loads start this long after the menu's first frame. Started on the next
         // frame (0), they froze the title screen 8.5 s: something in the menu's second frame loads synchronously and
         // waited for PlayerUI (8.5-8.9 s of the 12 s). 5 s later the title, START and STORY ran with no frame over
@@ -134,6 +143,7 @@ namespace MrbCompat
                 keepMode = Platform.Value("-mrb-load-keep") ?? (Platform.Vita ? "same" : "off");
                 warmup = (Platform.Value("-mrb-load-warmup") ?? "off") == "on";
                 residentMode = Platform.Value("-mrb-load-resident") ?? (Platform.Vita ? "boot" : "off");
+                hold = (Platform.Value("-mrb-load-hold") ?? (Platform.Vita ? "on" : "game")) == "on";
                 float delay;
                 if (float.TryParse(Platform.Value("-mrb-load-resident-delay") ?? "", NumberStyles.Float, CultureInfo.InvariantCulture, out delay) && delay >= 0f)
                     residentDelay = delay;
@@ -152,7 +162,7 @@ namespace MrbCompat
                 if (trace) PerfLoadTimes.LoadNames();
                 if (iotest) runner.StartCoroutine(PerfLoadIo.Run());
                 Debug.Log("MRB_LOADT settings: priority " + priorityMode + " (game's " + gamePriority + ") keep " + keepMode + " warmup " +
-                          (warmup ? "on" : "off") + " resident " + residentMode +
+                          (warmup ? "on" : "off") + " resident " + residentMode + " hold " + (hold ? "on" : "game") +
                           " upload_slice " + (uploadSlice > 0 ? uploadSlice + " ms" : "game") + " upload_buffer " + (uploadBuffer > 0 ? uploadBuffer + " MB" : "game") +
                           " (game's " + QualitySettings.asyncUploadTimeSlice + " ms, " + QualitySettings.asyncUploadBufferSize + " MB)" + " trace " + (trace ? "on" : "off") + (iotest ? " iotest" : ""));
             }
@@ -164,6 +174,72 @@ namespace MrbCompat
 
         // ---- hooks from the game ----------------------------------------------------------------------------
 
+        // GameManager.LoadLevel(name, with_loading), before every other hook in it: true returns from it at once,
+        // and the call is made again once the port's background loads have read (-mrb-load-hold).
+        public static bool Hold(string scene, bool withLoading)
+        {
+            Install();
+            if (resuming)
+            {
+                resuming = false;
+                return false;
+            }
+            if (holding)
+            {
+                // Called again while held: the latest call wins.
+                heldScene = scene;
+                heldWithLoading = withLoading;
+                Debug.Log("MRB_LOADT hold: LoadLevel(" + Name(scene) + ") again while held");
+                return true;
+            }
+            try
+            {
+                Characters.Trim(current, scene ?? "");
+                if (!hold || runner == null || !(Characters.Reading || residentsReading)) return false;
+                holding = true;
+                heldFrom = Now;
+                heldScene = scene;
+                heldWithLoading = withLoading;
+                Debug.Log("MRB_LOADT t=" + F(Time.realtimeSinceStartup, 2) + " hold " + Name(current) + " -> " + Name(scene) + ": waiting for " +
+                          (Characters.Reading ? "the fighters' preload" : "") + (Characters.Reading && residentsReading ? " and " : "") +
+                          (residentsReading ? "the resident loads" : "") + Memory());
+                runner.StartCoroutine(HoldThenLoad());
+                return true;
+            }
+            catch (Exception exception)
+            {
+                Debug.LogError("MRB_LOADT hold failed: " + exception);
+                holding = false;
+                return false;
+            }
+        }
+
+        static string heldScene;
+        static bool heldWithLoading;
+
+        static IEnumerator HoldThenLoad()
+        {
+            float until = Time.realtimeSinceStartup + HoldLimit;
+            while ((Characters.Reading || residentsReading) && Time.realtimeSinceStartup < until) yield return null;
+            Debug.Log("MRB_LOADT t=" + F(Time.realtimeSinceStartup, 2) + " hold done after " + Ms(Now - heldFrom) + " ms" +
+                      (Characters.Reading || residentsReading ? " (limit reached, still reading)" : ""));
+            holding = false;
+            resuming = true;
+            try
+            {
+                DiagGame.CallStatic("GameManager", "LoadLevel", heldScene, heldWithLoading);
+            }
+            catch (Exception exception)
+            {
+                Debug.LogError("MRB_LOADT hold: LoadLevel(" + Name(heldScene) + ") failed: " + exception);
+            }
+            finally
+            {
+                resuming = false;
+                heldFrom = -1;
+            }
+        }
+
         // GameManager.LoadLevel(name, with_loading), at its start. The Single load of the Loading scene (or of the
         // scene itself for the three cinematics) happens at this frame's end.
         public static void Requested(string scene)
@@ -174,7 +250,8 @@ namespace MrbCompat
                 from = current;
                 to = scene ?? "";
                 loading = true;
-                tRequest = Now;
+                // A held call counts from the game's first call (Hold).
+                tRequest = heldFrom >= 0 ? heldFrom : Now;
                 tLoader = tAsync = tActivation = tAwake = -1;
                 operation = null;
                 lastProgress = -1;
@@ -518,6 +595,7 @@ namespace MrbCompat
             double start = Now;
             var held = new List<Object>();
             var each = new List<string>();
+            residentsReading = true;
             foreach (string path in ResidentPaths.Concat(ResidentBodies))
             {
                 double one = Now;
@@ -526,6 +604,7 @@ namespace MrbCompat
                 if (request.asset != null) held.Add(request.asset);
                 each.Add(path + " " + Ms(Now - one));
             }
+            residentsReading = false;
             residents = held;
             residentsPending = false;
             Debug.Log("MRB_LOADT resident: " + held.Count + " Resources prefabs held in the background (" + Ms(Now - start) + " ms, from " +

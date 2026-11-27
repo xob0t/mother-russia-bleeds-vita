@@ -417,7 +417,7 @@ partial class MrbRewriter
     // - the static copy's two clones of the scene arrays go through CurrentArray (markers for "not loaded yet");
     // - GameManager.ResetPlayers (back to the menu) starts with Characters.Release, and GameManager.Update with
     //   Characters.Census(current_scene) (-mrb-char-census), GameManager.LoadLevel with Characters.TestBot(name)
-    //   (-mrb-chars-bot, a co-op test).
+    //   (-mrb-chars-bot, a co-op test), and Menu.ValidatePlayer ends with Characters.Chosen() (-mrb-chars-early).
     static readonly string[] CharacterArrays = { "player_prefabs", "player_spawn_prefabs", "current_player_prefabs", "current_player_spawn_prefabs" };
 
     static int LoadCharactersOnDemand(ModuleDefinition module)
@@ -486,7 +486,13 @@ partial class MrbRewriter
         FieldDefinition scene = manager.Fields.Single(f => f.Name == "current_scene" && f.IsStatic);
         Prepend(manager.Methods.Single(m => m.Name == "Update" && m.Parameters.Count == 0),
                 Instruction.Create(OpCodes.Ldsfld, scene), Instruction.Create(OpCodes.Call, CompatMethod(module, "Characters", "Census")));
-        return counts.Values.Sum() + 3;
+        // Menu.ValidatePlayer(player), where a player or a bot confirms a fighter (PlayerPrefs Player<n>), ends with
+        // Characters.Chosen() (the early preload, -mrb-chars-early).
+        TypeDefinition menu = GameType(module, "Menu");
+        int chosen = menu == null ? 0 : BeforeRets(menu.Methods.Single(m => m.Name == "ValidatePlayer" && HasParameters(m, "System.Int32")),
+                                                   () => new[] { Instruction.Create(OpCodes.Call, CompatMethod(module, "Characters", "Chosen")) });
+        Count("characters Menu.ValidatePlayer", chosen);
+        return counts.Values.Sum() + 3 + chosen;
     }
 
     // ---- touch --------------------------------------------------------------------------------------------
