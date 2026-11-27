@@ -83,6 +83,14 @@ namespace MrbCompat
         static readonly System.Diagnostics.Stopwatch part = new System.Diagnostics.Stopwatch();
         static double totalMs, maxMs, prepareMs, refreshMaxMs;
         static int movedSum, valuesSum;
+        static readonly HashSet<int> unlit = new HashSet<int>();
+        static int unlitPhase;
+        static double findMs, rankMs, writeMs;
+
+        static double Ms(long start)
+        {
+            return (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        }
         // -mrb-list-verify on (lazy): after each frame's update, every visible sprite ranked from scratch and its list
         // worked out again, against what it holds. Counts in the stats line; a test switch (it costs a full ranking).
         public static bool Verify;
@@ -124,6 +132,7 @@ namespace MrbCompat
             targets.Clear();
             byId.Clear();
             previousValues.Clear();
+            unlit.Clear();
             records.Clear();
             live.Clear();
             moved.Clear();
@@ -161,11 +170,26 @@ namespace MrbCompat
         {
             // (IsTile reads the renderer's name, a new string each time: in lazy mode only while there are tiles)
             bool tiles = !lazy || tileSize > 0f || PerfSpriteTiles.Any;
-            foreach (SpriteRenderer renderer in Object.FindObjectsOfType<SpriteRenderer>())
+            // Lazy: a sprite found unlit is looked at again only every 5th time, a fifth of them each time (its
+            // material and shader are two calls into the engine, for each of the scene's sprites); new sprites are
+            // looked at within a second.
+            unlitPhase = (unlitPhase + 1) % 5;
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            SpriteRenderer[] all = Object.FindObjectsOfType<SpriteRenderer>();
+            findMs = System.Math.Max(findMs, Ms(start));
+            foreach (SpriteRenderer renderer in all)
             {
-                if (renderer == null || byId.ContainsKey(renderer.GetInstanceID()) || (tiles && PerfSpriteTiles.IsTile(renderer))) continue;
+                if (renderer == null) continue;
+                int id = renderer.GetInstanceID();
+                if (byId.ContainsKey(id) || (lazy && ((id >> 1) & 0x7fffffff) % 5 != unlitPhase && unlit.Contains(id)) ||
+                    (tiles && PerfSpriteTiles.IsTile(renderer))) continue;
                 Material material = renderer.sharedMaterial;
-                if (material == null || !litShaders.Contains(material.shader)) continue;
+                if (material == null || !litShaders.Contains(material.shader))
+                {
+                    if (lazy) unlit.Add(id);
+                    continue;
+                }
+                unlit.Remove(id);
                 List<SpriteRenderer> tileList = null;
                 try
                 {
@@ -395,11 +419,17 @@ namespace MrbCompat
         static float Score(Candidate c, ref Box box)
         {
             if ((c.mask & box.bit) == 0) return 0f;
-            Vector3 min = box.min, max = box.max;
-            Vector3 q = new Vector3(Mathf.Clamp(c.position.x, min.x, max.x), Mathf.Clamp(c.position.y, min.y, max.y),
-                Mathf.Clamp(c.position.z, min.z, max.z));
-            float d2 = (q - c.position).sqrMagnitude;
+            // The nearest point of the bounds (Mathf.Clamp's order) and the distance to it, written out: most lights
+            // don't reach a given sprite, and this is all of the work for them.
+            float px = c.position.x, py = c.position.y, pz = c.position.z;
+            float qx = px < box.min.x ? box.min.x : px > box.max.x ? box.max.x : px;
+            float qy = py < box.min.y ? box.min.y : py > box.max.y ? box.max.y : py;
+            float qz = pz < box.min.z ? box.min.z : pz > box.max.z ? box.max.z : pz;
+            float ex = qx - px, ey = qy - py, ez = qz - pz;
+            float d2 = ex * ex + ey * ey + ez * ez;
             if (d2 >= c.rangeSq) return 0f;
+            Vector3 min = box.min, max = box.max;
+            Vector3 q = new Vector3(qx, qy, qz);
             float k = d2 * c.k25;
             float distance = Mathf.Clamp01(2.7777778f - k * 0.11111111f) / (1f + k);
             float cone = 1f;
@@ -518,14 +548,15 @@ namespace MrbCompat
                     Debug.Log("MRB_LIGHTS list stats: " + targets.Count + " sprites, " + (lazy ? live.Count : candidates.Count) + " lights, ranked " +
                               (ranked / seconds).ToString("F0") + "/s, written " + (written / seconds).ToString("F0") + "/s, last frame " +
                               ms.ToString("F2") + " ms, mean " + (totalMs / frames).ToString("F2") + " ms, max " + maxMs.ToString("F2") +
-                              " ms, lights " + (prepareMs / frames).ToString("F2") + " ms, refresh max " + refreshMaxMs.ToString("F2") +
+                              " ms, lights " + (prepareMs / frames).ToString("F2") + " ms, refresh max " + refreshMaxMs.ToString("F2") + " (find " + findMs.ToString("F2") + ") ms, rank " + (rankMs / frames).ToString("F2") +
+                              " ms, write " + (writeMs / frames).ToString("F2") +
                               " ms, moved " + ((float)movedSum / frames).ToString("F1") + "/frame, values " + (valuesSum / seconds).ToString("F0") +
                               "/s, update " + (lazy ? "lazy" : "game") + ", per sprite " + perSprite +
                               (Verify && lazy ? ", verify " + verifyChecked + " checked, lights differ " + verifyLights + ", values differ " + verifyValues : ""));
                 }
                 nextStats = now + 10f;
                 ranked = written = frames = 0;
-                totalMs = maxMs = prepareMs = refreshMaxMs = 0.0;
+                totalMs = maxMs = prepareMs = refreshMaxMs = findMs = rankMs = writeMs = 0.0;
                 movedSum = valuesSum = 0;
                 verifyChecked = verifyLights = verifyValues = 0;
             }
@@ -613,6 +644,7 @@ namespace MrbCompat
                     if (Chosen(target, c) || Score(c, ref box) > floor) rank = true;
                 }
                 int found;
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
                 if (rank)
                 {
                     found = Rank(live, ref box, perSprite, floor, relative);
@@ -627,7 +659,10 @@ namespace MrbCompat
                     for (int j = 0; j < found; j++) picks[j] = target.picked[j];
                 }
                 else continue;
+                long middle = System.Diagnostics.Stopwatch.GetTimestamp();
+                rankMs += (middle - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 Write(target, picks, found, layer, true);
+                writeMs += Ms(middle);
             }
             if (values)
             {
