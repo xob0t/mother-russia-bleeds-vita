@@ -15,6 +15,8 @@ using UnityEngine;
 // starts them, in the scene's first frames.
 // Flags, from Platform.Args and again from ux0:data/MRB/lights.txt every 2 s (PerfLights.LiveFile, its flags win):
 //   -mrb-snow tiles<w>|game     tiles8: the PS Vita's default; game: the game's systems as they are
+//   -mrb-snow-amount <f>        the flakes times f (emission rate and particle cap; default 1): fewer flakes
+//   -mrb-snow-unlit on|off      the snow drawn with Sprites/Default (no lights) instead of the game's Sprites/Diffuse
 //   -mrb-particle-check <mode>  (lights.txt only) PerfParticles' mode, switched live
 //   -mrb-snow-log <s>           an MRB_SNOW line every s seconds: the tiles drawn and the flakes in them
 // Off the PS Vita nothing runs unless -mrb-snow is given (the PC copy, for testing).
@@ -47,6 +49,28 @@ namespace MrbCompat
             }
         }
 
+        class Settings
+        {
+            public float width;  // 0: game
+            public float amount = 1f;
+            public bool unlit;
+
+            public bool Game
+            {
+                get { return width <= 0f && amount == 1f && !unlit; }
+            }
+
+            public string Describe()
+            {
+                return (width > 0f ? "tiles" + width.ToString(Inv) : "game") + (amount != 1f ? "+amount" + amount.ToString(Inv) : "") + (unlit ? "+unlit" : "");
+            }
+
+            public bool Same(Settings other)
+            {
+                return other != null && other.width == width && other.amount == amount && other.unlit == unlit;
+            }
+        }
+
         // A snow system as the game made it, and the tiles it became.
         class Group
         {
@@ -54,26 +78,36 @@ namespace MrbCompat
             public Vector3 box, position;
             public int max;
             public ParticleSystem.MinMaxCurve rate;
+            public Material material;
+            public bool changed;
             public readonly List<ParticleSystem> clones = new List<ParticleSystem>();
         }
 
         readonly List<Group> groups = new List<Group>();
         readonly HashSet<int> seen = new HashSet<int>();  // systems looked at in this scene (sources and clones)
-        float width = -1f;  // 0: game
+        readonly Dictionary<Material, Material> unlitMaterials = new Dictionary<Material, Material>();
+        Settings settings;
         float logEvery;
         string liveText = "";
         float nextLive, nextScan, scanUntil, nextLog;
         int sceneIndex = -2;
 
-        static float ParseWidth(string[] words)
+        static Settings Parse(string[] words)
         {
+            Settings s = new Settings();
             string v = Last(words, "-mrb-snow");
-            if (v == null) return Platform.Vita ? DefaultWidth : 0f;
-            v = v.ToLowerInvariant();
-            float w;
-            if (v.StartsWith("tiles", StringComparison.Ordinal) && float.TryParse(v.Substring(5), NumberStyles.Float, Inv, out w) && w >= 0.5f) return w;
-            if (v != "game") Debug.LogWarning("MRB_SNOW unknown -mrb-snow " + v + " (game)");
-            return 0f;
+            float f;
+            if (v == null) s.width = Platform.Vita ? DefaultWidth : 0f;
+            else
+            {
+                v = v.ToLowerInvariant();
+                if (v.StartsWith("tiles", StringComparison.Ordinal) && float.TryParse(v.Substring(5), NumberStyles.Float, Inv, out f) && f >= 0.5f) s.width = f;
+                else if (v != "game") Debug.LogWarning("MRB_SNOW unknown -mrb-snow " + v + " (game)");
+            }
+            v = Last(words, "-mrb-snow-amount");
+            if (v != null && float.TryParse(v, NumberStyles.Float, Inv, out f) && f > 0f && f <= 1f) s.amount = f;
+            s.unlit = Last(words, "-mrb-snow-unlit") == "on";
+            return s;
         }
 
         static string Last(string[] words, string flag)
@@ -122,12 +156,12 @@ namespace MrbCompat
             }
         }
 
-        // lights.txt: its -mrb-snow wins over args.txt; when it goes, args.txt's comes back.
+        // lights.txt: its flags win over args.txt; when it goes, args.txt's come back.
         void ReadLive(bool first)
         {
             if (!Platform.Vita)
             {
-                if (first) SetWidth(ParseWidth(Platform.Args), "start");
+                if (first) Apply(Parse(Platform.Args), "start");
                 return;
             }
             try
@@ -139,40 +173,35 @@ namespace MrbCompat
                 liveText = text;
                 List<string> words = new List<string>(Platform.Args);
                 words.AddRange(text.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries));
-                SetWidth(ParseWidth(words.ToArray()), why);
+                Apply(Parse(words.ToArray()), why);
                 if (!first) PerfParticles.Live(Last(words.ToArray(), "-mrb-particle-check"), why);  // its A/B, live
             }
             catch (Exception exception)
             {
                 Debug.LogWarning("MRB_SNOW reading " + PerfLights.LiveFile + ": " + exception.Message);
-                if (width < 0f) SetWidth(ParseWidth(Platform.Args), "start");
+                if (settings == null) Apply(Parse(Platform.Args), "start");
             }
         }
 
-        void SetWidth(float next, string why)
+        void Apply(Settings next, string why)
         {
-            if (next == width) return;
+            if (next.Same(settings)) return;
             // A change starts again from the game's systems.
             int restored = 0;
             foreach (Group group in groups)
                 if (Restore(group)) restored++;
             groups.Clear();
             seen.Clear();
-            width = next;
-            Debug.Log("MRB_SNOW " + why + " scene=" + UnityEngine.SceneManagement.SceneManager.GetActiveScene().name + " mode=" + Mode() +
+            settings = next;
+            Debug.Log("MRB_SNOW " + why + " scene=" + UnityEngine.SceneManagement.SceneManager.GetActiveScene().name + " mode=" + settings.Describe() +
                       (restored > 0 ? " (" + restored + " systems back to the game's)" : ""));
             Scan();
-        }
-
-        string Mode()
-        {
-            return width > 0f ? "tiles" + width.ToString(Inv) : "game";
         }
 
         void Scan()
         {
             ParticleSystem[] systems = FindObjectsOfType<ParticleSystem>();
-            int split = 0, tiles = 0;
+            int changed = 0, tiles = 0;
             foreach (ParticleSystem system in systems)
             {
                 if (!seen.Add(system.GetInstanceID())) continue;
@@ -181,17 +210,17 @@ namespace MrbCompat
                 if (system.GetComponent("ParticleSnow") == null) continue;
                 Group group = new Group { source = system };
                 groups.Add(group);
-                if (width > 0f && Split(group))
+                if (!settings.Game && Change(group))
                 {
-                    split++;
+                    changed++;
                     tiles += group.clones.Count + 1;
                 }
             }
-            if (split > 0)
-                Debug.Log("MRB_SNOW " + Mode() + ": " + split + " snow systems as " + tiles + " tiles (" + groups.Count + " in the scene)");
+            if (changed > 0)
+                Debug.Log("MRB_SNOW " + settings.Describe() + ": " + changed + " snow systems as " + tiles + " systems (" + groups.Count + " in the scene)");
         }
 
-        bool Split(Group group)
+        bool Change(Group group)
         {
             ParticleSystem system = group.source;
             ParticleSystem.ShapeModule shape = system.shape;
@@ -202,8 +231,9 @@ namespace MrbCompat
             group.rate = emission.rate;
             Transform t = system.transform;
             group.position = t.position;
-            int n = Mathf.CeilToInt(group.box.x / width - 0.001f);
-            if (n < 2) return false;
+            Renderer renderer = system.GetComponent<Renderer>();
+            group.material = renderer != null ? renderer.sharedMaterial : null;
+            int n = settings.width > 0f ? Mathf.Max(1, Mathf.CeilToInt(group.box.x / settings.width - 0.001f)) : 1;
 
             // The tile centres, along the box's x axis (the shape is scaled by the transform: scalingMode Shape).
             Vector3[] centres = new Vector3[n];
@@ -213,9 +243,11 @@ namespace MrbCompat
             GameObject go = system.gameObject;
             bool active = go.activeSelf;
             go.SetActive(false);  // the clones are made inactive: nothing starts before its settings are in
+            group.changed = true;
             shape.box = new Vector3(group.box.x / n, group.box.y, group.box.z);
-            system.maxParticles = Mathf.Max(1, Mathf.CeilToInt(group.max / (float)n));
-            emission.rate = PerfGpu.Scaled(group.rate, 1f / n);
+            system.maxParticles = Mathf.Max(1, Mathf.CeilToInt(group.max * settings.amount / n));
+            emission.rate = PerfGpu.Scaled(group.rate, settings.amount / n);
+            if (settings.unlit && renderer != null && group.material != null) renderer.sharedMaterial = Unlit(group.material);
             t.position = centres[0];
             for (int i = 1; i < n; i++)
             {
@@ -237,6 +269,28 @@ namespace MrbCompat
             return true;
         }
 
+        // The game's snow material, its texture, colour and keywords (PIXELSNAP_ON) on Sprites/Default.
+        Material Unlit(Material material)
+        {
+            Material unlit;
+            if (unlitMaterials.TryGetValue(material, out unlit) && unlit != null) return unlit;
+            Shader shader = Shader.Find("Sprites/Default");
+            if (shader == null)
+            {
+                Debug.LogWarning("MRB_SNOW no Sprites/Default: the snow stays lit");
+                return material;
+            }
+            unlit = new Material(shader);
+            unlit.name = material.name + " (MrbUnlit)";
+            unlit.mainTexture = material.mainTexture;
+            if (material.HasProperty("_Color")) unlit.color = material.color;
+            unlit.shaderKeywords = material.shaderKeywords;
+            if (material.HasProperty("PixelSnap") && unlit.HasProperty("PixelSnap")) unlit.SetFloat("PixelSnap", material.GetFloat("PixelSnap"));
+            unlit.renderQueue = material.renderQueue;
+            unlitMaterials[material] = unlit;
+            return unlit;
+        }
+
         // Started again as the scene starts it: empty, then Play (playOnAwake, prewarm).
         static void Restart(ParticleSystem system)
         {
@@ -248,7 +302,7 @@ namespace MrbCompat
 
         static bool Restore(Group group)
         {
-            if (group.source == null || group.clones.Count == 0) return false;
+            if (group.source == null || !group.changed) return false;
             foreach (ParticleSystem tile in group.clones)
                 if (tile != null) Destroy(tile.gameObject);
             group.clones.Clear();
@@ -258,7 +312,10 @@ namespace MrbCompat
             system.maxParticles = group.max;
             ParticleSystem.EmissionModule emission = system.emission;
             emission.rate = group.rate;
+            Renderer renderer = system.GetComponent<Renderer>();
+            if (renderer != null && group.material != null) renderer.sharedMaterial = group.material;
             system.transform.position = group.position;
+            group.changed = false;
             Restart(system);
             return true;
         }
@@ -275,7 +332,7 @@ namespace MrbCompat
                     if (tile != null) Count(tile, ref systems, ref drawn, ref flakes, ref flakesDrawn);
             }
             if (systems == 0) return;
-            Debug.Log("MRB_SNOW t=" + Time.realtimeSinceStartup.ToString("F0", Inv) + " mode=" + Mode() + " systems=" + systems + " drawn=" + drawn +
+            Debug.Log("MRB_SNOW t=" + Time.realtimeSinceStartup.ToString("F0", Inv) + " mode=" + settings.Describe() + " systems=" + systems + " drawn=" + drawn +
                       " flakes=" + flakes + " flakes_drawn=" + flakesDrawn);
         }
 
