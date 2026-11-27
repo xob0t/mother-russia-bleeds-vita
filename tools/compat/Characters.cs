@@ -133,11 +133,11 @@ namespace MrbCompat
         }
 
         // The first read of a fighter's prefab loaded it synchronously after the loading screen's START: an 11 s freeze
-        // on the console (SergueiPrefab, 10.7-11.6 s). The Loading scene (GameLoader.Awake, through PerfLoad.LoaderAwake)
-        // starts an asynchronous load of each chosen character's two prefabs (PlayerPrefs Player1-4: 1-4, or -1 for an
-        // empty slot, bots included), so they read while the loading screen shows, and Load takes the result. The load
-        // is queued before the level's LoadSceneAsync, so the loading screen lasts longer by about what the freeze took.
-        // The requests are static fields, so nothing unloads them before Load. -mrb-chars-preload off turns it off.
+        // on the console (SergueiPrefab, 10.7-11.6 s). An asynchronous load of each chosen character's two prefabs
+        // (PlayerPrefs Player1-4: 1-4, or -1 for an empty slot, bots included) starts right after the level's
+        // LoadSceneAsync (PerfLoad.Track), or earlier, at the fighter's selection (Chosen, -mrb-chars-early), and Load
+        // takes the result. A request doesn't hold its asset through UnloadUnusedAssets, so a finished one moves to
+        // loaded before a Single load (Settle). -mrb-chars-preload off turns it off.
         static readonly ResourceRequest[] preloads = new ResourceRequest[4], preloadSpawns = new ResourceRequest[4];
 
         public static void Preload(string level)

@@ -232,7 +232,7 @@ Build 11 brought PerfLoad and PerfGpu, so both were read for anything that ends 
 - `PerfGpuRes` (`-mrb-gpu-res`, off by default) releases its own render texture after taking it off the camera.
 - `PerfGpuOverdraw` is a debug view, off by default.
 - `PerfSpriteTiles` (`-mrb-light-tiles`, off by default) creates sprites over existing textures and destroys only its own tile objects.
-- `Characters` (on demand player prefabs) drops its references at the menu and leaves unloading to the Single load.
+- `Characters` (on demand player prefabs) drops its references at the menu and leaves unloading to the Single load. Since 2026-11-27 it keeps the chosen fighters over the menu (`-mrb-chars-keep`, docs/perf.md "Starting a level from the menu without the frozen frame").
 
 To confirm: an A/B of `-mrb-gpu-depth game` (the new default) against `auto` in a scene with a Moscow Mule fatality or Level 5-5. The integrator's `-mrb-load-keep off -mrb-load-resident off` A/B tells whether PerfLoad matters at all.
 

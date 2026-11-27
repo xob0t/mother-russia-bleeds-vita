@@ -191,6 +191,9 @@ The rewriter sends each element read of the four arrays, in GameManager and its 
   `SpawnNewPlayer`'s null test reads the entry as it is, and a marker isn't null.
 - `GameManager.ResetPlayers` (back to the menu) starts with `Characters.Release`, which drops the loaded prefabs.
   The Loading scene's single load then unloads what nothing uses.
+  With `-mrb-chars-keep on` (the PS Vita default since 2026-11-27) the prefabs stay over the menu, and a level started from the menu drops only the ones no player chose (`Characters.Trim`, from `PerfLoad.Hold` before the Single load).
+- `Menu.ValidatePlayer` (a player or a bot confirms a fighter) ends with `Characters.Chosen`, which starts the chosen fighters' preload there (`-mrb-chars-early on`, the PS Vita default); without it the preload starts behind the level's `LoadSceneAsync` (`PerfLoad.Track`).
+  A finished preload moves to the loaded prefabs before `LoadLevel`'s Single load (`Characters.Settle`): a `ResourceRequest` doesn't keep its asset through `UnloadUnusedAssets`.
 
 With the game's own data (the scenes still list the characters) every rule answers what the game read.
 `MRB_CHARACTERS loaded <prefab> in <ms>` logs each load.
