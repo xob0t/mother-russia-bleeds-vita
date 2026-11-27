@@ -63,6 +63,7 @@ partial class MrbRewriter
         new Pass("memory", Game, AddFmvTransfer),  // VitaMemoryPasses.cs
         new Pass("perf", Game, HookGcPoints),  // PerfPasses.cs (docs/perf.md)
         new Pass("perf", Game, HookParticleCheck),
+        new Pass("perf", Game, HookParticleEmits),
         new Pass("perf", Game, HookDecorCheck),
         new Pass("perf", Rewired, SkipRewiredFrame),
         new Pass("perf", Game, AnswerRewiredDirect),
