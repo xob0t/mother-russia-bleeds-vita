@@ -23,7 +23,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
-from . import progress
+from . import progress, sprite_pivots
 from .common import TOOLS, WORK, expect, log, walk
 
 sys.path.insert(0, str(TOOLS / 'budget'))
@@ -130,7 +130,8 @@ def texture_overlay(exported: Path):
         artscale = json.loads(ARTSCALE.read_text(encoding='utf-8'))['textures']
     except (OSError, ValueError, KeyError):
         artscale = {}
-    textures, misses = [], []
+    pivots = sprite_pivots.load()
+    textures, misses, pivoted = [], [], 0
     for relative, stat in walk(assets).items():
         if stat is None or relative.suffix != '.meta' or relative.with_suffix('').suffix.lower() != '.png':
             continue
@@ -139,10 +140,13 @@ def texture_overlay(exported: Path):
             continue
         image = assets / relative.with_suffix('')
         path = relative.with_suffix('').as_posix()
-        key = key_of(image, meta)
-        textures.append((path, image, meta, key))
+        key = key_of(image, meta)  # of the export's .meta: the facts don't depend on the pivot
         if cache.get(path, {}).get('key') != key:
             misses.append((path, image, meta, artscale.get(path)))
+        if path in pivots:  # the game's pivot, which the export lost (sprite_pivots.py)
+            meta = sprite_pivots.apply(meta, pivots[path])
+            pivoted += 1
+        textures.append((path, image, meta, key))
     if misses:
         with progress.step('Texture facts (art scale, alpha)', total=len(misses), eta=True) as step, pool() as workers:
             keys = {path: key for path, _, _, key in textures}
@@ -164,7 +168,8 @@ def texture_overlay(exported: Path):
         if plan.transforms_image:
             counts['transformed'] = counts.get('transformed', 0) + 1
             version = f' v{TRANSFORM_VERSION}' if TRANSFORM_VERSION > 1 else ''
-            plan_key = f'{key} {plan.prescale} {plan.offset} {plan.canvas} {plan.reason}{version}'
+            pivot = f' pivot {pivots[path][0]},{pivots[path][1]}' if path in pivots else ''
+            plan_key = f'{key} {plan.prescale} {plan.offset} {plan.canvas} {plan.reason}{version}{pivot}'
             stamp = hashlib.sha256(plan_key.encode()).hexdigest()[:16]
             target = TRANSFORMED / f'{path}.{stamp}.png'
             if not (target.exists() and target.with_name(target.name + '.meta').exists()):
@@ -183,6 +188,7 @@ def texture_overlay(exported: Path):
             meta = target.with_name(target.name + '.meta').read_text(encoding='utf-8')
             overlay[relative] = sheet.apply_settings(meta, plan).encode('utf-8')
     expect(len(textures), 3900, 'textures given PS Vita import settings')
+    expect(pivoted, len(pivots), "single sprites given the game's pivot (sprite_pivots.json)")
     log(f'Textures: {len(textures)} by the budget rules: {counts}; {vita_bytes / 2**20:.0f} MB on the Vita if all were '
         f'loaded ({len(misses)} facts and {len(jobs)} images computed this run)')
     return overlay
