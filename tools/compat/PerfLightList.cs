@@ -61,7 +61,7 @@ namespace MrbCompat
             public int layer = -1;  // when last ranked
             public bool visible;  // last frame
             public readonly Candidate[] picked = new Candidate[8];  // the chosen lights' records
-            public Vector4[] written;  // the 31 values last set (ids' order), null before the first write
+            public float[] written;  // the values last set (vals' layout), null before the first write
             public readonly List<Candidate> reach = new List<Candidate>();  // lazy: every light that scored over the floor then
         }
 
@@ -80,7 +80,8 @@ namespace MrbCompat
         static readonly float[] scores = new float[8];
         static readonly int[] best = new int[8];
         static readonly Candidate[] picks = new Candidate[8];
-        static readonly Vector4[] lanes = new Vector4[31];
+        const int Vectors = 32, Values = Vectors * 4;
+        static readonly float[] vals = new float[Values];
         static int ranked, written, frames;
         static readonly System.Diagnostics.Stopwatch watch = new System.Diagnostics.Stopwatch();
         static readonly System.Diagnostics.Stopwatch part = new System.Diagnostics.Stopwatch();
@@ -131,7 +132,7 @@ namespace MrbCompat
         static void Ids()
         {
             if (ids != null) return;
-            ids = new int[31];
+            ids = new int[32];
             for (int g = 0; g < 2; g++)
                 for (int i = 0; i < 12; i++)
                     ids[g * 12 + i] = Shader.PropertyToID(Names[i] + g);
@@ -142,6 +143,7 @@ namespace MrbCompat
             ids[28] = Shader.PropertyToID("_MrbDC1");
             ids[29] = Shader.PropertyToID("_MrbListed");
             ids[30] = Shader.PropertyToID("_MrbOrigin");
+            ids[31] = Shader.PropertyToID("_MrbSpots");
         }
 
         public static void SceneChanged()
@@ -420,62 +422,71 @@ namespace MrbCompat
         }
 
         // A sprite's bounds and layer as Score reads them, worked out once per sprite rather than once per light.
+        // A sprite's bounds and layer as Score reads them, worked out once per sprite rather than once per light.
         struct Box
         {
-            public Vector3 min, max, center;
+            public float minX, minY, minZ, maxX, maxY, maxZ, centerX, centerY, centerZ;
             public int bit;
 
             public Box(Bounds bounds, int layer)
             {
-                min = bounds.min;
-                max = bounds.max;
-                center = bounds.center;
+                Vector3 min = bounds.min, max = bounds.max, center = bounds.center;
+                minX = min.x;
+                minY = min.y;
+                minZ = min.z;
+                maxX = max.x;
+                maxY = max.y;
+                maxZ = max.z;
+                centerX = center.x;
+                centerY = center.y;
+                centerZ = center.z;
                 bit = 1 << layer;
             }
         }
 
         // What a light gives a sprite at its best point: distance curve at the bounds' nearest point, times the
         // cone at the better of that point, the centre, and where the spot's axis meets the sprite's plane.
+        // Written out in floats (the same operations, in the same order, as Vector3's and Mathf's): IL2CPP calls each
+        // of those as a method, and on the PS Vita that made a ranking cost some 2.5 us a light.
         static float Score(Candidate c, ref Box box)
         {
             if ((c.mask & box.bit) == 0) return 0f;
-            // The nearest point of the bounds (Mathf.Clamp's order) and the distance to it, written out: most lights
-            // don't reach a given sprite, and this is all of the work for them.
             float px = c.position.x, py = c.position.y, pz = c.position.z;
-            float qx = px < box.min.x ? box.min.x : px > box.max.x ? box.max.x : px;
-            float qy = py < box.min.y ? box.min.y : py > box.max.y ? box.max.y : py;
-            float qz = pz < box.min.z ? box.min.z : pz > box.max.z ? box.max.z : pz;
+            float qx = px < box.minX ? box.minX : px > box.maxX ? box.maxX : px;
+            float qy = py < box.minY ? box.minY : py > box.maxY ? box.maxY : py;
+            float qz = pz < box.minZ ? box.minZ : pz > box.maxZ ? box.maxZ : pz;
             float ex = qx - px, ey = qy - py, ez = qz - pz;
             float d2 = ex * ex + ey * ey + ez * ez;
             if (d2 >= c.rangeSq) return 0f;
-            Vector3 min = box.min, max = box.max;
-            Vector3 q = new Vector3(qx, qy, qz);
             float k = d2 * c.k25;
-            float distance = Mathf.Clamp01(2.7777778f - k * 0.11111111f) / (1f + k);
+            float fade = 2.7777778f - k * 0.11111111f;
+            float distance = (fade < 0f ? 0f : fade > 1f ? 1f : fade) / (1f + k);
             float cone = 1f;
             if (c.spot)
             {
-                Vector3 center = box.center;
-                float best = Cos(c, q);
-                best = Mathf.Max(best, Cos(c, center));
-                if (c.forward.z * (center.z - c.position.z) > 0f)
+                float fx = c.forward.x, fy = c.forward.y, fz = c.forward.z;
+                float best = Cos(fx, fy, fz, ex, ey, ez);
+                float atCenter = Cos(fx, fy, fz, box.centerX - px, box.centerY - py, box.centerZ - pz);
+                if (atCenter > best) best = atCenter;
+                if (fz * (box.centerZ - pz) > 0f)
                 {
-                    float along = (center.z - c.position.z) / c.forward.z;
-                    Vector3 hit = c.position + c.forward * along;
-                    if (hit.x >= min.x && hit.x <= max.x && hit.y >= min.y && hit.y <= max.y) best = 1f;
+                    float along = (box.centerZ - pz) / fz;
+                    float hx = px + fx * along, hy = py + fy * along;
+                    if (hx >= box.minX && hx <= box.maxX && hy >= box.minY && hy <= box.maxY) best = 1f;
                 }
-                float t = Mathf.Clamp01(best * best * c.coneScale + c.coneOffset);
+                float t = best * best * c.coneScale + c.coneOffset;
+                t = t < 0f ? 0f : t > 1f ? 1f : t;
                 if (best <= 0f) t = 0f;
                 cone = t * t * (3f - 2f * t);
             }
             return c.luminance * distance * cone;
         }
 
-        static float Cos(Candidate c, Vector3 point)
+        // The cosine between a spot's axis and the vector to a point (1 at the light itself).
+        static float Cos(float fx, float fy, float fz, float tx, float ty, float tz)
         {
-            Vector3 to = point - c.position;
-            float length = to.magnitude;
-            return length > 1e-4f ? Vector3.Dot(c.forward, to) / length : 1f;
+            float length = (float)System.Math.Sqrt(tx * tx + ty * ty + tz * tz);
+            return length > 1e-4f ? (fx * tx + fy * ty + fz * tz) / length : 1f;
         }
 
         // The best perSprite lights of the list for the target into best[]; returns how many. floor: the score a
@@ -760,8 +771,8 @@ namespace MrbCompat
                 }
                 for (int j = 0; j < found; j++) picks[j] = live[best[j]];
                 Lanes(target, picks, found, layer, true);
-                for (int k = 0; k < 31; k++)
-                    if (!Same(lanes[k], target.written[k]))
+                for (int k = 0; k < Values; k++)
+                    if (vals[k] != target.written[k])
                     {
                         verifyValues++;
                         break;
@@ -802,11 +813,11 @@ namespace MrbCompat
         static void Write(Target target, Candidate[] picked, int found, int layer, bool diff)
         {
             Lanes(target, picked, found, layer, diff);
-            Vector4[] last = diff ? target.written : null;
+            float[] last = diff ? target.written : null;
             bool any = last == null;
             if (!any)
-                for (int i = 0; i < 31; i++)
-                    if (!Same(lanes[i], last[i]))
+                for (int i = 0; i < Values; i++)
+                    if (vals[i] != last[i])
                     {
                         any = true;
                         break;
@@ -824,17 +835,19 @@ namespace MrbCompat
             written++;
             MaterialPropertyBlock block = target.block;
             target.renderer.GetPropertyBlock(block);
-            for (int i = 0; i < 31; i++)
+            for (int i = 0; i < Vectors; i++)
             {
-                if (last != null && Same(lanes[i], last[i])) continue;
-                if (i == 24 || i == 29) block.SetFloat(ids[i], lanes[i].x);
-                else block.SetVector(ids[i], lanes[i]);
+                int v = i * 4;
+                if (last != null && vals[v] == last[v] && vals[v + 1] == last[v + 1] && vals[v + 2] == last[v + 2] && vals[v + 3] == last[v + 3])
+                    continue;
+                if (i == 24 || i == 29) block.SetFloat(ids[i], vals[v]);
+                else block.SetVector(ids[i], new Vector4(vals[v], vals[v + 1], vals[v + 2], vals[v + 3]));
             }
             target.renderer.SetPropertyBlock(block);
             if (diff)
             {
-                if (target.written == null) target.written = new Vector4[31];
-                System.Array.Copy(lanes, target.written, 31);
+                if (target.written == null) target.written = new float[Values];
+                System.Array.Copy(vals, target.written, Values);
             }
             else
             {
@@ -843,23 +856,31 @@ namespace MrbCompat
             }
         }
 
-        // The 31 values of a list into lanes[] (ids' order). lazy: the lazy records' directional lights.
+        // The list's values into vals[] (ids' order, 4 floats each): 0-23 the two groups of 12 lanes, 24 the count,
+        // 25-28 the directional lights, 29 listed, 30 the origin, 31 which groups hold a spot. Floats rather than
+        // Vector4s: IL2CPP calls the Vector4 indexer as a method. lazy: the lazy records' directional lights.
         static void Lanes(Target target, Candidate[] picked, int found, int layer, bool lazy)
         {
             // Empty lanes: cone offset 1, the rest 0 (with -mrb-list-skip, 200 units away along x with 25 / range^2 = 1,
             // so they reach nothing and a group can be skipped).
-            Vector4 emptyX = Skip ? new Vector4(200f, 200f, 200f, 200f) : Vector4.zero;
-            Vector4 emptyK = Skip ? Vector4.one : Vector4.zero;
+            float emptyX = Skip ? 200f : 0f, emptyK = Skip ? 1f : 0f;
             for (int g = 0; g < 2; g++)
             {
-                for (int field = 0; field < 12; field++)
-                    lanes[g * 12 + field] = field == 7 ? Vector4.one : field == 0 ? emptyX : field == 8 ? emptyK : Vector4.zero;
+                int b = g * 48;
+                for (int k = 0; k < 48; k++) vals[b + k] = 0f;
+                for (int lane = 0; lane < 4; lane++)
+                {
+                    vals[b + 0 * 4 + lane] = emptyX;
+                    vals[b + 7 * 4 + lane] = 1f;
+                    vals[b + 8 * 4 + lane] = emptyK;
+                }
             }
             Vector3 origin = lazy ? target.transform.position : target.renderer.transform.position;
             for (int j = 0; j < found; j++) order[j] = j;
-            if (Skip && found > 4)
+            if (Skip && found > 1)
             {
-                // By place: along x or y, whichever the lights spread over more; the first four in the first group.
+                // Spots first (a group of point lights skips the cone), then by place: along x or y, whichever the
+                // lights spread over more; the first four in the first group.
                 float minX = float.MaxValue, maxX = float.MinValue, minY = float.MaxValue, maxY = float.MinValue;
                 for (int j = 0; j < found; j++)
                 {
@@ -874,9 +895,8 @@ namespace MrbCompat
                 for (int j = 1; j < found; j++)
                 {
                     int index = order[j];
-                    float key = keys[index];
                     int at = j;
-                    while (at > 0 && keys[order[at - 1]] > key)
+                    while (at > 0 && Before(picked[index], keys[index], picked[order[at - 1]], keys[order[at - 1]]))
                     {
                         order[at] = order[at - 1];
                         at--;
@@ -884,28 +904,35 @@ namespace MrbCompat
                     order[at] = index;
                 }
             }
+            bool spot0 = !Skip, spot1 = !Skip;
             for (int j = 0; j < found; j++)
             {
                 Candidate c = picked[order[j]];
-                Vector3 p = c.position - origin;
-                int g = j / 4, lane = j % 4, b = g * 12;
-                lanes[b + 0][lane] = p.x;
-                lanes[b + 1][lane] = p.y;
-                lanes[b + 2][lane] = p.z;
-                lanes[b + 3][lane] = c.axis.x;
-                lanes[b + 4][lane] = c.axis.y;
-                lanes[b + 5][lane] = c.axis.z;
-                lanes[b + 6][lane] = c.coneScale;
-                lanes[b + 7][lane] = c.coneOffset;
-                lanes[b + 8][lane] = c.k25;
-                lanes[b + 9][lane] = c.colour.r;
-                lanes[b + 10][lane] = c.colour.g;
-                lanes[b + 11][lane] = c.colour.b;
+                int g = j / 4, lane = j % 4, b = g * 48 + lane;
+                if (c.spot)
+                {
+                    if (g == 0) spot0 = true;
+                    else spot1 = true;
+                }
+                vals[b + 0] = c.position.x - origin.x;
+                vals[b + 4] = c.position.y - origin.y;
+                vals[b + 8] = c.position.z - origin.z;
+                vals[b + 12] = c.axis.x;
+                vals[b + 16] = c.axis.y;
+                vals[b + 20] = c.axis.z;
+                vals[b + 24] = c.coneScale;
+                vals[b + 28] = c.coneOffset;
+                vals[b + 32] = c.k25;
+                vals[b + 36] = c.colour.r;
+                vals[b + 40] = c.colour.g;
+                vals[b + 44] = c.colour.b;
             }
             // the two brightest directional lights that light this layer
             Candidate first = null, second = null;
-            foreach (Candidate dir in lazy ? liveDirectionals : directionals)
+            List<Candidate> dirs = lazy ? liveDirectionals : directionals;
+            for (int d = 0; d < dirs.Count; d++)
             {
+                Candidate dir = dirs[d];
                 if ((dir.mask & (1 << layer)) == 0) continue;
                 if (first == null || dir.luminance > first.luminance)
                 {
@@ -915,13 +942,35 @@ namespace MrbCompat
                 else if (second == null || dir.luminance > second.luminance)
                     second = dir;
             }
-            lanes[24] = new Vector4(found, 0f, 0f, 0f);
-            lanes[25] = first != null ? (Vector4)first.axis : Vector4.zero;
-            lanes[26] = first != null ? (Vector4)first.colour : Vector4.zero;
-            lanes[27] = second != null ? (Vector4)second.axis : Vector4.zero;
-            lanes[28] = second != null ? (Vector4)second.colour : Vector4.zero;
-            lanes[29] = new Vector4(1f, 0f, 0f, 0f);
-            lanes[30] = origin;
+            for (int k = 96; k < Values; k++) vals[k] = 0f;
+            vals[96] = found;
+            if (first != null) Put(100, first);
+            if (second != null) Put(108, second);
+            vals[116] = 1f;
+            vals[120] = origin.x;
+            vals[121] = origin.y;
+            vals[122] = origin.z;
+            vals[124] = spot0 ? 1f : 0f;
+            vals[125] = spot1 ? 1f : 0f;
+        }
+
+        // A directional light: its axis at at, its colour at at + 4.
+        static void Put(int at, Candidate dir)
+        {
+            vals[at] = dir.axis.x;
+            vals[at + 1] = dir.axis.y;
+            vals[at + 2] = dir.axis.z;
+            vals[at + 4] = dir.colour.r;
+            vals[at + 5] = dir.colour.g;
+            vals[at + 6] = dir.colour.b;
+            vals[at + 7] = dir.colour.a;
+        }
+
+        // The layout's order: spots before point lights, then by place.
+        static bool Before(Candidate a, float keyA, Candidate b, float keyB)
+        {
+            if (a.spot != b.spot) return a.spot;
+            return keyA < keyB;
         }
 
         // Back to no list: the property blocks go.

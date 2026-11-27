@@ -39,6 +39,10 @@ using UnityEngine;
 //                                then with these flags added (commas for spaces), a second one (-b-), and back. For
 //                                before/after pictures of a lighting change; a test switch (each pair stops the game
 //                                for a few seconds)
+//   -mrb-light-alt <s> -mrb-light-alt-b <flag,value,...>
+//                                in a level, every s seconds between the settings in force (a) and those with these
+//                                flags added (b, commas for spaces), logging MRB_LIGHTS alt a|b: an A/B over the same
+//                                stretch of a level (tools/perf_alt.py groups the heartbeats). For timing runs
 //   -mrb-list-verify on          lazy: check every visible sprite's list against a ranking from scratch each frame
 //                                (counts in MRB_LIGHTS list stats; costs a full ranking, for tests)
 //   -mrb-list-min <score>        with list / list8: a light must give a sprite more than this to be in its list (default
@@ -236,6 +240,37 @@ namespace MrbCompat
         float nextAb;
         int abCount;
         bool abRunning;
+        Settings altBase;  // -mrb-light-alt's a while b is in force
+        float nextAlt;
+
+        // -mrb-light-alt: see the top.
+        void AltTick()
+        {
+            Settings a = altBase ?? settings;
+            float every = 0f;
+            string text = Value(a.words, "-mrb-light-alt");
+            if (text == null || !float.TryParse(text, NumberStyles.Float, Inv, out every) || every <= 0f || abRunning) return;
+            if (scene.IndexOf("Level", StringComparison.OrdinalIgnoreCase) < 0 && scene.IndexOf("Survival", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                nextAlt = 0f;
+                return;
+            }
+            float now = Time.realtimeSinceStartup;
+            if (nextAlt == 0f) nextAlt = now + every;
+            if (now < nextAlt) return;
+            nextAlt = now + every;
+            if (altBase == null)
+            {
+                altBase = settings;
+                Apply(Parse(Merge(altBase.words, (Value(altBase.words, "-mrb-light-alt-b") ?? "").Replace(',', ' '))), "alt b");
+            }
+            else
+            {
+                Settings back = altBase;
+                altBase = null;
+                Apply(back, "alt a");
+            }
+        }
 
         // -mrb-light-ab: see the top.
         void AbTick()
@@ -289,6 +324,12 @@ namespace MrbCompat
 
         void SceneChanged()
         {
+            if (altBase != null)
+            {
+                settings = altBase;
+                altBase = null;
+            }
+            nextAlt = 0f;
             originals.Clear();
             DiagLights.SceneChanged();
             PerfLightList.SceneChanged();
@@ -334,6 +375,7 @@ namespace MrbCompat
             }
             DiagLights.Tick(lights, Selected);
             AbTick();
+            AltTick();
         }
 
         // After the game's Updates (sprites and lights where they'll be drawn): the per-sprite light lists.

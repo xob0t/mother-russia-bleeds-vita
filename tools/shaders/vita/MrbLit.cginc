@@ -231,9 +231,12 @@ half4 _MrbX1, _MrbY1, _MrbZ1, _MrbSX1, _MrbSY1, _MrbSZ1, _MrbCS1, _MrbCO1, _MrbK
 half _MrbCount;
 // -mrb-list-skip (PerfLights): 0 skips a group of four lights where none reaches the pixel; -60000 (game) never does.
 half _MrbReachFloor;
+// x: whether lights 0-3 hold a spot, y: lights 4-7 (PerfLightList.cs puts the spots first). A group of point lights
+// skips the cone, which is 1 for them.
+half4 _MrbSpots;
 
 half3 mrb_list_group(half3 p, half3 n, half4 lx, half4 ly, half4 lz, half4 sx, half4 sy, half4 sz, half4 cs, half4 co, half4 k25,
-    half4 r, half4 g, half4 b)
+    half4 r, half4 g, half4 b, half spots)
 {
     half4 dx = lx - p.x, dy = ly - p.y, dz = lz - p.z;
     half4 lengthSq = max(dx * dx + dy * dy + dz * dz, 1e-4);
@@ -249,10 +252,13 @@ half3 mrb_list_group(half3 p, half3 n, half4 lx, half4 ly, half4 lz, half4 sx, h
     {
         half4 inverse = rsqrt(lengthSq);
         half4 diffuse = max((dx * n.x + dy * n.y + dz * n.z) * inverse, 0.0);  // (a cosine: at most 1)
-        half4 rho = max(dx * sx + dy * sy + dz * sz, 0.0) * inverse;
-        half4 cone = saturate(rho * rho * cs + co);
-        cone = cone * cone * (3.0 - 2.0 * cone);
-        half4 amount = diffuse * cone * saturate(fade) / (1.0 + k);
+        half4 amount = diffuse * saturate(fade) / (1.0 + k);
+        if (spots > 0.5)
+        {
+            half4 rho = max(dx * sx + dy * sy + dz * sz, 0.0) * inverse;
+            half4 cone = saturate(rho * rho * cs + co);
+            amount *= cone * cone * (3.0 - 2.0 * cone);
+        }
         light = half3(dot(r, amount), dot(g, amount), dot(b, amount));
     }
     return light;
@@ -262,10 +268,10 @@ half3 mrb_list_lights(mrb_v2f i)
 {
     half3 p = i.viewpos;
     half3 n = i.viewnormal;
-    half3 light = mrb_list_group(p, n, _MrbX0, _MrbY0, _MrbZ0, _MrbSX0, _MrbSY0, _MrbSZ0, _MrbCS0, _MrbCO0, _MrbK0, _MrbR0, _MrbG0, _MrbB0);
+    half3 light = mrb_list_group(p, n, _MrbX0, _MrbY0, _MrbZ0, _MrbSX0, _MrbSY0, _MrbSZ0, _MrbCS0, _MrbCO0, _MrbK0, _MrbR0, _MrbG0, _MrbB0, _MrbSpots.x);
 #if defined(MRB_LIT_LIST8)
     if (_MrbCount > 4.5)
-        light += mrb_list_group(p, n, _MrbX1, _MrbY1, _MrbZ1, _MrbSX1, _MrbSY1, _MrbSZ1, _MrbCS1, _MrbCO1, _MrbK1, _MrbR1, _MrbG1, _MrbB1);
+        light += mrb_list_group(p, n, _MrbX1, _MrbY1, _MrbZ1, _MrbSX1, _MrbSY1, _MrbSZ1, _MrbCS1, _MrbCO1, _MrbK1, _MrbR1, _MrbG1, _MrbB1, _MrbSpots.y);
 #endif
     return light;
 }
