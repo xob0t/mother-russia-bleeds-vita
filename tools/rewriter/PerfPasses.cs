@@ -45,39 +45,6 @@ partial class MrbRewriter
         return 1;
     }
 
-    // PerfParticles: the game's ParticleSystem.Play(), Play(bool), Emit(int) and Emit(EmitParams, int) become
-    // PerfParticles.Played/PlayedWith/Emitted/EmittedWith (the same arguments, the instance first), which note the
-    // system's frame and make the call: the skip then knows which systems can have new particles without asking
-    // them in LateUpdate.
-    static int HookParticleEmits(ModuleDefinition module)
-    {
-        var wrappers = new Dictionary<string, MethodReference>
-        {
-            { "Play()", CompatMethod(module, "PerfParticles", "Played") },
-            { "Play(System.Boolean)", CompatMethod(module, "PerfParticles", "PlayedWith") },
-            { "Emit(System.Int32)", CompatMethod(module, "PerfParticles", "Emitted") },
-            { "Emit(UnityEngine.ParticleSystem/EmitParams,System.Int32)", CompatMethod(module, "PerfParticles", "EmittedWith") },
-        };
-        int count = 0;
-        foreach (MethodDefinition method in Bodies(module).ToArray())
-            foreach (Instruction instruction in method.Body.Instructions)
-            {
-                var called = instruction.Operand as MethodReference;
-                if ((instruction.OpCode != OpCodes.Call && instruction.OpCode != OpCodes.Callvirt) || called == null || !called.HasThis ||
-                    called.DeclaringType.FullName != "UnityEngine.ParticleSystem")
-                    continue;
-                string key = called.Name + "(" + string.Join(",", called.Parameters.Select(p => p.ParameterType.FullName).ToArray()) + ")";
-                MethodReference wrapper;
-                if (!wrappers.TryGetValue(key, out wrapper)) continue;
-                instruction.OpCode = OpCodes.Call;
-                instruction.Operand = wrapper;
-                count++;
-            }
-        if (count < 40) throw new InvalidOperationException("ParticleSystem Play/Emit: " + count + " calls, expected about 50");
-        Count("perf ParticleSystem Play/Emit notes", count);
-        return count;
-    }
-
     // PerfThrottle: SpriteManager.Update (decors ahead shown once within two screens) starts with
     //   if (PerfThrottle.SkipDecors()) return;
     static int HookDecorCheck(ModuleDefinition module)

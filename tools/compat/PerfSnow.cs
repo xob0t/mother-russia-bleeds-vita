@@ -17,7 +17,6 @@ using UnityEngine;
 //   -mrb-snow tiles<w>|game     tiles8: the PS Vita's default; game: the game's systems as they are
 //   -mrb-snow-amount <f>        the flakes times f (emission rate and particle cap; default 1): fewer flakes
 //   -mrb-snow-unlit on|off      the snow drawn with Sprites/Default (no lights) instead of the game's Sprites/Diffuse
-//   -mrb-particle-check <mode>  (lights.txt only) PerfParticles' mode, switched live
 //   -mrb-snow-log <s>           an MRB_SNOW line every s seconds: the tiles drawn and the flakes in them
 // Off the PS Vita nothing runs unless -mrb-snow is given (the PC copy, for testing).
 namespace MrbCompat
@@ -62,7 +61,13 @@ namespace MrbCompat
 
             public string Describe()
             {
-                return (width > 0f ? "tiles" + width.ToString(Inv) : "game") + (amount != 1f ? "+amount" + amount.ToString(Inv) : "") + (unlit ? "+unlit" : "");
+                return (width > 0f ? "tiles" + Text(width) : "game") + (amount != 1f ? "+amount" + Text(amount) : "") + (unlit ? "+unlit" : "");
+            }
+
+            // IL2CPP prints 8f as 7.999999: rounded, as a double.
+            static string Text(float value)
+            {
+                return Math.Round((double)value, 2).ToString(Inv);
             }
 
             public bool Same(Settings other)
@@ -174,7 +179,6 @@ namespace MrbCompat
                 List<string> words = new List<string>(Platform.Args);
                 words.AddRange(text.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries));
                 Apply(Parse(words.ToArray()), why);
-                if (!first) PerfParticles.Live(Last(words.ToArray(), "-mrb-particle-check"), why);  // its A/B, live
             }
             catch (Exception exception)
             {
