@@ -46,6 +46,10 @@ The log is `ux0:data/MRB/log.txt` on the PS Vita (`tools/compat/Log.cs`) and `Mo
 | `-mrb-quit-after <s>` | `Application.Quit` s seconds after the harness starts. The PC player quits; the PS Vita player ignores it. | | DiagHeartbeat.cs |
 | `-mrb-fmv keep` | Not a harness flag: on the PS Vita, MrbCompat `VitaMemory` always hands the 26 MB of contiguous video memory to the heap before the first scene (`PSVitaVideoPlayer.TransferMemToHeap()`, through the game assembly's `MrbVitaMemory`, rewriter `AddFmvTransfer` in `VitaMemoryPasses.cs`) and logs `MRB_MEM transferred FMV memory to heap (returned ...): free main a -> b MB, phys c -> d MB`. This flag skips the transfer, to compare. Vita3K returns True but its free-memory counters don't show the move (main 314.1 -> 314.1 MB, phys 26.0 -> 25.0 MB); the console's numbers are the ones to check. | One reflection lookup at startup. | VitaMemory.cs |
 | `-mrb-mute` | No sound (MenuTest.cs; off the PS Vita only). The harness calls it first, so it holds when the menus are skipped. | | MenuTest.cs |
+| `-mrb-corpse-trace` | Dead enemies' sprites frame by frame. Every 0.5 s the objects tagged `DeadBody` (an Enemy from its death on) and `Corpse` are looked up; at the end of every frame each SpriteRenderer under their root (the Body, the shadow) is compared with the frame before, and each change is one line, `MRB_CORPSE f=<frame> id= <path> <field> <old> -> <new>`, for active, enabled, visible (`isVisible`, with the bounds against the camera's view: `inside`, `edge`, `out`), sprite, colour, sorting layer and order, position, material and shader. A value back within 3 frames is logged `MRB_CORPSE flicker`. Every 1 s, other visible renderers with a dead body's sorting layer and order that overlap it, once a pair: `MRB_CORPSE tie`. `MRB_CORPSE stats` every 5 s. | Some string building per change. | DiagCorpses.cs |
+| `-mrb-corpse-pixels` | The trace, and the pictures: each frame, for every dead body still since the frame before (sprite, colour, position) under a still camera, the middle of its screen rectangle (at most 96 x 64) is read back. When the frame before differs from both this frame and the one before it, and those two agree (A-B-A: drawn differently for one frame), `MRB_CORPSE pixel-flicker` with what overlaps it, and the three pictures `px-f<frame>-<id>-a\|b\|c.png` in the shots folder (the first 12). A change in the camera's image effects at render time (a fatality's blur) is `pixel-change` instead. Made for a person playing too: put it in args.txt, play, pull. | A read-back per still corpse a frame (stalls the GPU a little). | DiagCorpses.cs |
+| `-mrb-tie-test` | Whether sprites with equal sort keys keep their order: in each level, six pairs of overlapping squares, red and green, follow the camera along the top of the screen with equal sorting layer (Characters) and order, and each frame one row of pixels says which is on top; `MRB_TIE f= pair= red\|green (was ...)` at each change, `MRB_TIE stats` every 5 s. Pairs: 0 one shared unlit material, 1 a material each, 2 the lit Sprites/Diffuse each, 3 as 2 with green 0.25 right, 4 as 2 with green 0.25 lower, 5 as 2 with green 0.001 nearer (control). Debug only: the squares draw over the game. | A one-row read-back a frame. | DiagCorpses.cs |
+| `-mrb-burst <s>`, `-mrb-burst-frames <n>` | Every s seconds, n (default 10) consecutive frames read back into textures kept in memory (1.5 MB each) and then written one a frame as `b<time>-f<frame>.png` in the shots folder: a flicker of a frame or two shows between them, which `-mrb-shots` (1-2 s apart) can't show. | A read-back each frame of the burst, then about 0.3-1 s a PNG. | DiagCorpses.cs |
 
 ### Bosses with the autoplay (PC copy, full speed, -mrb-god)
 
@@ -81,6 +85,23 @@ The frame is cut at the first and last call of each kind, at `Camera.onPreCull` 
 
 A kind with no call that frame folds into the part before it.
 Then `scripts_fixed/update/late/render`, the game's own script time of each kind, and `top`, the 14 methods that took the most, as `Type.Method=<ms>/<calls per frame>`.
+
+## Corpse flicker hunt (2026-11-27, console .151)
+
+The user saw sprites flicker on the console, "like enemy corpses appearing/reappearing" (build 20261127-0432-edc14e01).
+Not reproduced in these runs (autoplay, god mode, the FPS lock's vsync 2 from the console's saved options, the PS Vita defaults):
+
+| Run | Scene | What | Result |
+| --- | --- | --- | --- |
+| `cf1-11-trace` | 1-1 | trace, 3 bursts of 12 frames | 9 bodies tracked; every change is the game's: the death fade to grey 0.5 (and its 0.47 -> 0.50 step at the end), a Freak hit on the ground and a convulsing (vomiting) body switching two sprites every 4 frames, bodies culled as they leave the view. No corpse vanishes in the bursts. |
+| `cf3-s4-trace` | Survival 4 | trace with the view, 3 bursts | 5 bodies; every `visible` change is at the view's edge or outside it, none inside. |
+| `cf4-s4-px`, `cf4-11-px` | Survival 4, 1-1 | pixel check | 374 + 1748 still-corpse frames read back, 0 A-B-A. |
+| `cf5-11-tie` | 1-1 | tie test, pixel check | Equal-key pairs at the same place (0, 1, 2) keep their order except when something passes over the row (the control pair 5 changes then too); the offset pair 3 changes often, the same on the PC copy. 2158 corpse frames, 0 A-B-A. |
+| `cf6-73-px`, `cf6-52-px` | 7-3, 5-2 (list8 lighting) | pixel check, bursts | 45 + 31 bodies, 834 + 1059 still-corpse frames, 1 A-B-A (the player walking over a body). |
+
+The PC copy (`work/scratch/flicker/pc-*`) gives the same: the same convulsion sprites at the same rate, the same tie-test pattern, and its only A-B-A frames are a one-frame blur over the whole picture (the game's own) and grenade smoke passing over a body.
+So neither the culling, the sorting of equal keys (dynamic batching and the one-pass lighting included), the death fade nor the lighting of still bodies differs from the PC in what was played.
+What's still open: a flicker that lasts 2-3 frames (the pixel check only takes one-frame ones), a flicker while the camera moves, and scenes not played here. `-mrb-corpse-pixels` in args.txt while playing by hand, then `vita.py pull`, catches the one-frame kind with pictures.
 
 ## A sweep in Vita3K
 
