@@ -23,10 +23,12 @@ using UnityEngine;
 //        list8     the same with 8
 //   -mrb-light-tiles <units>     with list / list8: lit sprites larger than this are drawn as tiles of at most that
 //                                size, each with its own lights (PerfSpriteTiles.cs); default 0 (off)
-//   -mrb-list-update lazy|game   with list / list8: when a sprite's lights are ranked and written again
+//   -mrb-list-update lazy|lazy-full|game
+//                                with list / list8: when a sprite's lights are ranked and written again
 //                                (PerfLightList.cs). lazy (default): when it moved or a light that reaches it changed,
-//                                and only the values that differ; game: the first version, every visible sprite every
-//                                frame while any light moves
+//                                over the lights that reached it and those that changed, and only the values that
+//                                differ; lazy-full: the same over every light; game: the first version, every visible
+//                                sprite every frame while any light moves
 //   -mrb-list-values-hz <hz>     lazy: how often a light's new colour, intensity or range is passed on (15; 0 every frame)
 //   -mrb-list-skip on|game       with list / list8: on (default) lays each list out by place, and the shader skips a
 //                                group of 4 lights where none reaches the pixel (exactly what they'd add: 0); game: rank
@@ -182,7 +184,7 @@ namespace MrbCompat
             if ((v = Value(words, "-mrb-light-min")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.min = f;
             if ((v = Value(words, "-mrb-light-baked")) != null) s.baked = v.ToLowerInvariant();
             if ((v = Value(words, "-mrb-light-tiles")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.tiles = f;
-            if ((v = Value(words, "-mrb-list-update")) != null) s.listUpdate = v.ToLowerInvariant() == "game" ? "game" : "lazy";
+            if ((v = Value(words, "-mrb-list-update")) != null) s.listUpdate = v.ToLowerInvariant() == "game" ? "game" : v.ToLowerInvariant() == "lazy-full" ? "lazy-full" : "lazy";
             if ((v = Value(words, "-mrb-list-values-hz")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listValuesHz = f;
             if ((v = Value(words, "-mrb-list-skip")) != null) s.listSkip = v.ToLowerInvariant() == "game" ? "game" : "on";
             if ((v = Value(words, "-mrb-list-verify")) != null) s.listVerify = v.ToLowerInvariant() == "on";
@@ -341,6 +343,7 @@ namespace MrbCompat
             {
                 PerfLightList.Verify = settings.listVerify;
                 PerfLightList.Skip = settings.listSkip != "game";
+                PerfLightList.Incremental = settings.listUpdate != "lazy-full";
                 PerfLightList.Tick(lights, litShaders, lit == "list8" ? 8 : 4, settings.tiles, settings.listUpdate != "game",
                     Mathf.Max(1e-4f, settings.listMin), settings.listRel, settings.listValuesHz);
             }

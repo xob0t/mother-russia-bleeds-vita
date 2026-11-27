@@ -43,6 +43,8 @@ namespace MrbCompat
             public int seen = -1;  // the tick it was last a candidate in
             public int version;  // counts the frames its geometry or values changed
             public bool pending;  // in pendingValues
+            public int index;  // its place in live this frame
+            public int mark;  // UpdateLazy's union stamp
         }
 
         class Target
@@ -60,6 +62,7 @@ namespace MrbCompat
             public bool visible;  // last frame
             public readonly Candidate[] picked = new Candidate[8];  // the chosen lights' records
             public Vector4[] written;  // the 31 values last set (ids' order), null before the first write
+            public readonly List<Candidate> reach = new List<Candidate>();  // lazy: every light that scored over the floor then
         }
 
         static readonly List<Candidate> candidates = new List<Candidate>();
@@ -82,7 +85,14 @@ namespace MrbCompat
         static readonly System.Diagnostics.Stopwatch watch = new System.Diagnostics.Stopwatch();
         static readonly System.Diagnostics.Stopwatch part = new System.Diagnostics.Stopwatch();
         static double totalMs, maxMs, prepareMs, refreshMaxMs;
-        static int movedSum, valuesSum;
+        static int movedSum, valuesSum, incrementalCount;
+        // -mrb-list-update lazy: a sprite whose bounds, layer and the set of lights are as at its last ranking is
+        // ranked again over the lights that reached it then and those that changed since (moved, pendingValues),
+        // in live's order: any other light scored at most the floor then and hasn't changed, so the ranking is the
+        // full one's. lazy-full ranks over every light (to compare).
+        public static bool Incremental = true;
+        static readonly List<Candidate> union = new List<Candidate>();
+        static int unionStamp;
         static readonly HashSet<int> unlit = new HashSet<int>();
         static int unlitPhase;
         static double findMs, rankMs, writeMs;
@@ -343,6 +353,7 @@ namespace MrbCompat
                 c.seen = tick;
                 if (n == live.Count) live.Add(c);
                 else live[n] = c;
+                c.index = n;
                 n++;
                 Vector3 position = c.transform.position;
                 Vector3 forward = c.transform.forward;
@@ -472,11 +483,19 @@ namespace MrbCompat
         // fraction of the first's score (-mrb-list-rel, 0 for all).
         static int Rank(List<Candidate> list, ref Box box, int perSprite, float floor, float relative)
         {
+            return Rank(list, ref box, perSprite, floor, relative, null);
+        }
+
+        // reach: if given, gets every light of the list that scores over the floor, in the list's order.
+        static int Rank(List<Candidate> list, ref Box box, int perSprite, float floor, float relative, List<Candidate> reach)
+        {
             int found = 0;
+            if (reach != null) reach.Clear();
             for (int i = 0; i < list.Count; i++)
             {
                 float score = Score(list[i], ref box);
                 if (score <= floor) continue;
+                if (reach != null) reach.Add(list[i]);
                 // insertion into the best perSprite, highest first
                 int at = found < perSprite ? found++ : perSprite;
                 if (at == perSprite && score <= scores[perSprite - 1]) continue;
@@ -567,13 +586,13 @@ namespace MrbCompat
                               " ms, lights " + (prepareMs / frames).ToString("F2") + " ms, refresh max " + refreshMaxMs.ToString("F2") + " (find " + findMs.ToString("F2") + ") ms, rank " + (rankMs / frames).ToString("F2") +
                               " ms, write " + (writeMs / frames).ToString("F2") +
                               " ms, moved " + ((float)movedSum / frames).ToString("F1") + "/frame, values " + (valuesSum / seconds).ToString("F0") +
-                              "/s, update " + (lazy ? "lazy" : "game") + ", per sprite " + perSprite +
+                              "/s, update " + (lazy ? (Incremental ? "lazy" : "lazy-full") : "game") + (lazy ? ", incremental " + (incrementalCount / seconds).ToString("F0") + "/s" : "") + ", per sprite " + perSprite +
                               (Verify && lazy ? ", verify " + verifyChecked + " checked, lights differ " + verifyLights + ", values differ " + verifyValues : ""));
                 }
                 nextStats = now + 10f;
                 ranked = written = frames = 0;
                 totalMs = maxMs = prepareMs = refreshMaxMs = findMs = rankMs = writeMs = 0.0;
-                movedSum = valuesSum = 0;
+                movedSum = valuesSum = incrementalCount = 0;
                 verifyChecked = verifyLights = verifyValues = 0;
             }
         }
@@ -643,8 +662,9 @@ namespace MrbCompat
                 }
                 Bounds bounds = renderer.bounds;
                 int layer = target.gameObject.layer;
-                bool rank = target.count < 0 || !target.visible || setChanged || layer != target.layer || !Same(target.bounds.center, bounds.center) ||
+                bool full = target.count < 0 || !target.visible || setChanged || layer != target.layer || !Same(target.bounds.center, bounds.center) ||
                             !Same(target.bounds.extents, bounds.extents);
+                bool rank = full;
                 target.visible = true;
                 Box box = new Box(bounds, layer);
                 for (int m = 0; !rank && m < moved.Count; m++)
@@ -661,13 +681,39 @@ namespace MrbCompat
                 }
                 int found;
                 long start = System.Diagnostics.Stopwatch.GetTimestamp();
-                if (rank)
+                if (rank && (full || !Incremental))
                 {
-                    found = Rank(live, ref box, perSprite, floor, relative);
+                    found = Rank(live, ref box, perSprite, floor, relative, target.reach);
                     ranked++;
                     target.bounds = bounds;
                     target.layer = layer;
                     for (int j = 0; j < found; j++) picks[j] = live[best[j]];
+                }
+                else if (rank)
+                {
+                    // The lights that reached it at its last ranking, and those that changed since, in live's order.
+                    unionStamp++;
+                    union.Clear();
+                    for (int m = 0; m < target.reach.Count; m++) Mark(target.reach[m]);
+                    for (int m = 0; m < moved.Count; m++) Mark(moved[m]);
+                    for (int m = 0; m < pendingValues.Count; m++) Mark(pendingValues[m]);
+                    for (int a = 1; a < union.Count; a++)
+                    {
+                        Candidate c = union[a];
+                        int at = a;
+                        while (at > 0 && union[at - 1].index > c.index)
+                        {
+                            union[at] = union[at - 1];
+                            at--;
+                        }
+                        union[at] = c;
+                    }
+                    found = Rank(union, ref box, perSprite, floor, relative, target.reach);
+                    ranked++;
+                    incrementalCount++;
+                    target.bounds = bounds;
+                    target.layer = layer;
+                    for (int j = 0; j < found; j++) picks[j] = union[best[j]];
                 }
                 else if (directionalsChanged)
                 {
@@ -686,6 +732,13 @@ namespace MrbCompat
                 pendingValues.Clear();
             }
             if (Verify) VerifyLazy(perSprite, floor, relative);
+        }
+
+        static void Mark(Candidate c)
+        {
+            if (c.mark == unionStamp) return;
+            c.mark = unionStamp;
+            union.Add(c);
         }
 
         static void VerifyLazy(int perSprite, float floor, float relative)
