@@ -1,7 +1,6 @@
 """Stages build and package: the 5.3.6p5 editor builds the PS Vita IL2CPP player (tools/unity/MrbBuild.cs) into
 builds/mrb-vita, and tools/package_vpk.py turns it into builds/mrb-vita.vpk."""
 
-import hashlib
 import json
 import os
 import re
@@ -65,7 +64,10 @@ def build(project: Path = PROJECT, output: Path = BUILD, development=False, scen
     except BaseException:
         write_record(record, {**owner, 'state': 'failed', 'ended': time.strftime('%Y-%m-%d %H:%M:%S')})
         raise
-    write_record(record, {**owner, 'state': 'built', 'built': time.strftime('%Y-%m-%d %H:%M:%S')})
+    # The folder's inode: a folder another tool rebuilt or replaced later (one without records, a manual build)
+    # gets a new one, and sync and package refuse it (paths.check_record).
+    write_record(record, {**owner, 'state': 'built', 'built': time.strftime('%Y-%m-%d %H:%M:%S'),
+                          'inode': output.stat().st_ino})
     log(f'Build of {owner["checkout"]} at {owner["commit"]}: {record}')
 
 
@@ -177,35 +179,39 @@ VERSIONS_KEPT = 6
 def package(build_dir: Path = BUILD, vpk: Path = VPK, any_build=False):
     if not any(build_dir.glob('*.self')):
         sys.exit(f'No PS Vita build in {build_dir}; run the build stage first')
-    # A build still running, failed or killed is refused (--any-build packages it anyway); one from before the
-    # records (no builds/mrb-vita.json) is packaged as before.
-    owner = paths.read_stamp(paths.record_of(build_dir))
-    problem = paths.unfinished(owner, build_dir)
-    if problem and not any_build:
-        sys.exit(f'{problem}; build again, or pass --any-build to package it anyway')
+    # Refused unless --any-build: a build still running, failed or killed, a record that can't be read, a folder
+    # replaced since its record (paths.check_record). One from before the records (no builds/mrb-vita.json) is
+    # packaged as before.
+    owner, problems = paths.check_record(build_dir)
+    if problems and not any_build:
+        sys.exit('; '.join(problems) + '. Build again, or pass --any-build to package it anyway')
     fresh = vpk.with_name(vpk.stem + '.new.vpk')
     fresh.unlink(missing_ok=True)
     result = subprocess.run([sys.executable, str(TOOLS / 'package_vpk.py'), str(build_dir), str(fresh)], check=False)
     if result.returncode:
         sys.exit(result.returncode)
+    # Hashed before it takes the name: from the rename on, the record beside the name either describes this file
+    # or names another sha256, which install refuses.
+    sha256 = paths.file_sha256(fresh)
     os.replace(fresh, vpk)
-    digest = hashlib.sha256()
-    with vpk.open('rb') as file:
-        for block in iter(lambda: file.read(1 << 20), b''):
-            digest.update(block)
-    versioned = vpk.with_name(f'{vpk.stem}-{time.strftime("%Y%m%d-%H%M")}-{digest.hexdigest()[:8]}.vpk')
+    versioned = vpk.with_name(f'{vpk.stem}-{time.strftime("%Y%m%d-%H%M")}-{sha256[:8]}.vpk')
     versioned.unlink(missing_ok=True)
     os.link(vpk, versioned)
     # Whose build the VPK holds, beside each name (vita.py install reads it): the build's record, which names the
-    # checkout that built it, not this one that packages it.
+    # checkout that built it, not this one that packages it. A build packaged past its problems (--any-build) is
+    # recorded "unverified", which install refuses in its turn unless --any-build.
+    record = {key: value for key, value in (owner or {}).items() if key != 'inode'}
+    if problems:
+        record.update(state='unverified', problems=problems)
     for packaged in (vpk, versioned):
         sidecar = paths.record_of(packaged)
-        if owner:
-            sidecar.write_text(json.dumps({**owner, 'sha256': digest.hexdigest()}, indent=1), encoding='utf-8')
+        if record:
+            write_record(sidecar, {**record, 'sha256': sha256})
         else:
             sidecar.unlink(missing_ok=True)
     for old in sorted(vpk.parent.glob(f'{vpk.stem}-*-*-*.vpk'))[:-VERSIONS_KEPT]:
         old.unlink()
         old.with_name(old.name + '.json').unlink(missing_ok=True)
-    built = f'built from {owner["checkout"]} at {owner["commit"]}' if owner else 'build unstamped'
-    log(f'VPK: {vpk} (sha256 {digest.hexdigest()}), versioned copy {versioned.name}, {built}')
+    built = f'built from {owner.get("checkout")} at {owner.get("commit")}' if owner else 'build without a record'
+    log(f'VPK: {vpk} (sha256 {sha256}), versioned copy {versioned.name}, {built}'
+        + (f', packaged past: {"; ".join(problems)}' if problems else ''))

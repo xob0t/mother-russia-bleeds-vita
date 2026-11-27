@@ -555,21 +555,21 @@ def send_files(title, entries, record, what):
             connection.quit()
 
 
-def check_owner(record, what, any_build):
+def check_owner(target: Path, any_build):
     """builds/ is shared by every checkout (docs/workflow.md): between your build and your sync another tree's
-    build may have started or replaced it. The record beside the build or VPK (paths.record_of) says whose build it
-    is and whether it finished. Refused unless --any-build: a build still running, failed or killed, and one from
-    another checkout. One from this checkout at another commit than its HEAD now gets a warning. No record (a
-    build from before the records) is sent as before."""
-    if not record:
-        return
-    problem = paths.unfinished(record, what)
-    if problem:
+    build may have started or replaced it. The record beside the build folder or VPK (paths.record_of) says whose
+    build it is and whether it finished. Refused unless --any-build: what paths.check_record finds (an unreadable
+    record, a build still running, failed or killed, a folder replaced since its record, a VPK whose sha256 isn't
+    its record's), and a build from another checkout. One from this checkout at another commit than its HEAD now
+    gets a warning. No record (a build or VPK from before the records) is sent as before."""
+    record, problems = paths.check_record(target)
+    for problem in problems:
         if not any_build:
             sys.exit(f'{problem}. Wait for it or build again (docs/workflow.md), '
                      'or pass --any-build to send it anyway')
         log(f'{problem}: sending it anyway (--any-build)')
-    if 'checkout' not in record:
+    what = target.name if target.is_file() else target
+    if not record or 'checkout' not in record:
         return
     built = f'{what} was built from {record["checkout"]} at {record.get("commit")} ({record.get("built", "?")})'
     if not paths.from_here(record):
@@ -586,7 +586,7 @@ def check_owner(record, what, any_build):
 def sync(build: Path, title, any_build=False):
     if not any(build.glob('*.self')):
         sys.exit(f'No PS Vita build in {build}')
-    check_owner(paths.read_stamp(paths.record_of(build)), build, any_build)  # the build stage's
+    check_owner(build, any_build)  # the build stage's record, builds/mrb-vita.json
     cache = {}
     with contextlib.suppress(OSError, ValueError):
         cache = json.loads(HASH_CACHE.read_text())
@@ -679,7 +679,7 @@ def stream_install(vpk: Path):
 def install(vpk: Path, thin_mb, full, any_build=False):
     if not vpk.is_file():
         sys.exit(f'No VPK at {vpk}')
-    check_owner(paths.read_stamp(paths.record_of(vpk)), vpk.name, any_build)  # the package stage's
+    check_owner(vpk, any_build)  # the package stage's record beside it, with the VPK's sha256
     title = vpk_title(vpk)
     thin = not full and vpk.stat().st_size > thin_mb << 20
     how = ', installing thin (Media/ over FTP)' if thin else ''
@@ -947,7 +947,8 @@ def main():
     parser.add_argument('--thin-mb', type=int, default=THIN_MB, help='install: a VPK over this goes thin')
     parser.add_argument('--full', action='store_true', help='install: stream the whole VPK however big')
     parser.add_argument('--any-build', action='store_true',
-                        help="sync, install: send a build another checkout made, or one not finished (refused otherwise)")
+                        help='sync, install: send a build the records refuse (another checkout\'s, unfinished, '
+                             'replaced, unreadable)')
     parser.add_argument('--any', action='store_true', help='quit: quit whatever app runs')
     parser.add_argument('--show', action='store_true', help='args: print args.txt, change nothing')
     parser.add_argument('--prev', action='store_true', help="log: the run before's log")

@@ -68,7 +68,12 @@ def _common_dir(checkout: Path) -> Path:
     names it in its commondir file; a main checkout's git dir is the common dir itself."""
     gitdir = _git_dir(checkout)
     commondir = gitdir / 'commondir'
-    return _native(commondir.read_text(encoding='utf-8'), gitdir) if commondir.is_file() else gitdir
+    if not commondir.is_file():
+        return gitdir
+    try:
+        return _native(commondir.read_text(encoding='utf-8'), gitdir)
+    except OSError as error:
+        raise SharedRootError(f"{commondir} can't be read ({error})") from None
 
 
 def _main_checkout():
@@ -130,19 +135,57 @@ def record_of(path: Path) -> Path:
     return path.with_name(path.name + '.json')
 
 
-def unfinished(record, what):
-    """Why a build's record makes it unfit to send or package (still building, failed, killed), or None. No record
-    (a build from before the records) is fine, as before."""
-    if not record:
-        return None
+def read_record(path: Path):
+    """(record, problem) of a build or VPK record. No file is (None, None): a build from before the records, which
+    passes as before. A file that can't be read or isn't a complete record (truncated, locked, bad JSON) is
+    (None, problem), which refuses: it can't vouch for the build."""
+    try:
+        text = path.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return None, None
+    except OSError as error:
+        return None, f"{path} can't be read ({error})"
+    try:
+        record = json.loads(text)
+    except ValueError as error:
+        return None, f'{path} is not a complete record ({error})'
+    return (record, None) if isinstance(record, dict) else (None, f'{path} is not a record')
+
+
+def file_sha256(path: Path):
+    digest = hashlib.sha256()
+    with path.open('rb') as file:
+        for block in iter(lambda: file.read(1 << 20), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def check_record(target: Path):
+    """(record, problems) for a build folder or a VPK, from the record beside it (record_of). Problems, each of
+    which refuses unless --any-build: the record can't be read; the build isn't finished (still running, failed or
+    killed); the folder isn't the one the record was written for (its inode changed: rebuilt or replaced by tools
+    without records, or by hand); the VPK's sha256 isn't the record's (repackaged since, or packaging stopped part
+    way). No record: (None, []), a build or VPK from before the records."""
+    record, problem = read_record(record_of(target))
+    if problem:
+        return None, [problem]
+    if record is None:
+        return None, []
+    problems = []
     state = record.get('state', 'built')
-    if state == 'built':
-        return None
-    started = record.get('started', '?')
-    return (
-        f'{what} is {state!r}: a build from {record.get("checkout")} at {record.get("commit")} started {started} '
-        'and has not finished (still running, failed or killed)'
-    )
+    if state != 'built':
+        problems.append(
+            f'{target} is {state!r}: a build from {record.get("checkout")} at {record.get("commit")} started '
+            f'{record.get("started", "?")} that did not finish (still running, failed or killed)'
+        )
+    if 'inode' in record and target.is_dir() and target.stat().st_ino != record['inode']:
+        problems.append(
+            f'{target} is not the folder its record was written for (inode {target.stat().st_ino}, '
+            f'record {record["inode"]}): something rebuilt or replaced it without a record'
+        )
+    if 'sha256' in record and target.is_file() and file_sha256(target) != record['sha256']:
+        problems.append(f"{target}'s sha256 is not its record's: repackaged since, or the packaging stopped part way")
+    return record, problems
 
 
 def local_or_shared(*parts):

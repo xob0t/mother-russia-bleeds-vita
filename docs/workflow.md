@@ -70,8 +70,9 @@ In the main checkout `SHARED` is the checkout itself, and every path is the same
 - **Interrupted project stage.** The project stage writes that record, marked `"complete": false`, before it changes the project, and marks it complete only at the end. A project stage that failed or was killed part way leaves a mix of two trees, so the build stage refuses it in every checkout until a project stage finishes.
 - **The player and VPKs.** The build stage records whose build `builds/mrb-vita` is in `builds/mrb-vita.json`, beside the folder: Unity wipes the folder, and nothing in it reaches the app.
   - The record says `"state": "building"` from before the folder is wiped, `"failed"` when the build stops with an error, and `"built"` only at the very end. A killed build stays `building`.
-  - The package stage refuses a build that isn't `built`. It writes the record beside each VPK (`<vpk>.json`) and logs it.
-  - `vita.py sync` and `install` refuse a build that isn't `built`, and another checkout's build. Pass `--any-build` (also for `pipeline.py package`) to send it anyway. They only warn when the build is from this checkout but another commit.
+  - The `built` record also holds the folder's inode. A folder rebuilt or replaced later without a record (by tools from before the records, or by hand) has a new inode, and is refused.
+  - The package stage refuses a build that isn't `built`. It hashes the VPK before it takes its name, and writes the record with that sha256 beside each VPK (`<vpk>.json`, written whole, never half), then logs it.
+  - `vita.py sync` and `install` refuse a build that isn't `built`, a folder whose inode isn't its record's, a VPK whose sha256 isn't its record's (repackaged since, or the packaging stopped part way), a record that can't be read (truncated, locked, bad JSON), and another checkout's build. Pass `--any-build` (also for `pipeline.py package`) to send it anyway. They only warn when the build is from this checkout but another commit.
   - A build or VPK from before the records (no `.json` beside it) is accepted, as before.
 - **Texture caches.** These are shared (`work/budget-texinfo.json`, `work/budget-textures`) and keyed by the image and the plan, not by the code.
   - When you change what `sheet.texture_info` returns, raise `CACHE_VERSION` in `tools/pipeline/textures.py`. Each version has its own file (`budget-texinfo-v<N>.json`), so trees on different versions don't wipe each other's 20 minutes of facts.
@@ -100,6 +101,7 @@ uv run tools/lock.py run vita-build "mrb-<slug>: <purpose>" --wait 3600 -- uv ru
 - Queue in short steps with `lock.py wait vita-build --wait <s>`, then `run ... --wait 0`. Time spent waiting counts against your own limit.
 - An unexpected `== rip` that re-exports means a bad stamp. Stop and report it instead of letting a re-export and a full reimport run.
 - The package step writes `builds/mrb-vita-<date>-<time>-<sha8>.vpk` and logs which checkout and commit it came from. Install that versioned name, not `builds/mrb-vita.vpk`.
+- Run `pipeline.py package` and `vita.py sync` under the `vita-build` lock, so no build replaces `builds/mrb-vita` while they read it. The runs nest: `uv run tools/lock.py run vita-build "mrb-<slug>: sync" --wait 3600 -- uv run tools/lock.py run vita-device "mrb-<slug>: sync" --wait 600 -- uv run tools/vita.py sync`.
 
 ## The console
 
