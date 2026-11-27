@@ -105,6 +105,7 @@ namespace MrbCompat
         static int unionStamp;
         static readonly HashSet<int> unlit = new HashSet<int>();
         static int unlitPhase;
+        static float lastTileSize = -1f;
         static double findMs, rankMs, writeMs;
 
         static double Ms(long start)
@@ -561,6 +562,19 @@ namespace MrbCompat
                 records.Clear();
                 pendingValues.Clear();
                 directionalState.Clear();
+            }
+            if (tileSize != lastTileSize)
+            {
+                // -mrb-light-tiles changed (live): every sprite untiled and found again, so the new size applies to all.
+                lastTileSize = tileSize;
+                if (targets.Count > 0)
+                {
+                    Clear();
+                    targets.Clear();
+                    byId.Clear();
+                    unlit.Clear();
+                    nextRefresh = 0f;
+                }
             }
             if (now >= nextRefresh)
             {
