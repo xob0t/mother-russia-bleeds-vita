@@ -28,6 +28,9 @@ using UnityEngine;
 //                                and only the values that differ; game: the first version, every visible sprite every
 //                                frame while any light moves
 //   -mrb-list-values-hz <hz>     lazy: how often a light's new colour, intensity or range is passed on (15; 0 every frame)
+//   -mrb-list-skip on|game       with list / list8: on (default) lays each list out by place, and the shader skips a
+//                                group of 4 lights where none reaches the pixel (exactly what they'd add: 0); game: rank
+//                                order, no skipping
 //   -mrb-list-verify on          lazy: check every visible sprite's list against a ranking from scratch each frame
 //                                (counts in MRB_LIGHTS list stats; costs a full ranking, for tests)
 //   -mrb-list-min <score>        with list / list8: a light must give a sprite more than this to be in its list (default
@@ -116,6 +119,7 @@ namespace MrbCompat
             public string listUpdate = "lazy";
             public float listValuesHz = 15f, listMin, listRel;
             public bool listVerify;
+            public string listSkip = "on";
             public float shadowDistance = -1f;
             public string[] words = new string[0];  // all of them, for DiagLights
 
@@ -124,7 +128,7 @@ namespace MrbCompat
                 return "lit=" + lit + " pixel_lights=" + (pixelLights < 0 ? "quality" : pixelLights.ToString()) + " light_mode=" + mode +
                        (scenes != null ? " scenes=" + string.Join(",", scenes) : "") + (names != null ? " names=" + string.Join(",", names) : "") +
                        " types=" + string.Join(",", types) + (cullMask != 0 ? " cull=" + cullText : "") + " min=" + min.ToString(Inv) + " baked=" + baked + " scene_lit=" + (sceneLit.Length > 0 ? sceneLit : "-") + " tiles=" + tiles.ToString(Inv) +
-                       " list_update=" + listUpdate + " list_values_hz=" + listValuesHz.ToString(Inv) +
+                       " list_update=" + listUpdate + " list_skip=" + listSkip + " list_values_hz=" + listValuesHz.ToString(Inv) +
                        (listVerify ? " list_verify=on" : "") + (listMin > 0f ? " list_min=" + listMin.ToString(Inv) : "") + (listRel > 0f ? " list_rel=" + listRel.ToString(Inv) : "") +
                        (shadowDistance >= 0f ? " shadow_distance=" + shadowDistance.ToString(Inv) : "");
             }
@@ -174,6 +178,7 @@ namespace MrbCompat
             if ((v = Value(words, "-mrb-light-tiles")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.tiles = f;
             if ((v = Value(words, "-mrb-list-update")) != null) s.listUpdate = v.ToLowerInvariant() == "game" ? "game" : "lazy";
             if ((v = Value(words, "-mrb-list-values-hz")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listValuesHz = f;
+            if ((v = Value(words, "-mrb-list-skip")) != null) s.listSkip = v.ToLowerInvariant() == "game" ? "game" : "on";
             if ((v = Value(words, "-mrb-list-verify")) != null) s.listVerify = v.ToLowerInvariant() == "on";
             if ((v = Value(words, "-mrb-list-min")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listMin = f;
             if ((v = Value(words, "-mrb-list-rel")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listRel = f;
@@ -285,6 +290,7 @@ namespace MrbCompat
             if (lit == "list" || lit == "list8")
             {
                 PerfLightList.Verify = settings.listVerify;
+                PerfLightList.Skip = settings.listSkip != "game";
                 PerfLightList.Tick(lights, litShaders, lit == "list8" ? 8 : 4, settings.tiles, settings.listUpdate != "game",
                     Mathf.Max(1e-4f, settings.listMin), settings.listRel, settings.listValuesHz);
             }

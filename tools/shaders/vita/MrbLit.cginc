@@ -229,20 +229,33 @@ half3 mrb_pixel_lights(mrb_v2f i)
 half4 _MrbX0, _MrbY0, _MrbZ0, _MrbSX0, _MrbSY0, _MrbSZ0, _MrbCS0, _MrbCO0, _MrbK0, _MrbR0, _MrbG0, _MrbB0;
 half4 _MrbX1, _MrbY1, _MrbZ1, _MrbSX1, _MrbSY1, _MrbSZ1, _MrbCS1, _MrbCO1, _MrbK1, _MrbR1, _MrbG1, _MrbB1;
 half _MrbCount;
+// -mrb-list-skip (PerfLights): 0 skips a group of four lights where none reaches the pixel; -60000 (game) never does.
+half _MrbReachFloor;
 
 half3 mrb_list_group(half3 p, half3 n, half4 lx, half4 ly, half4 lz, half4 sx, half4 sy, half4 sz, half4 cs, half4 co, half4 k25,
     half4 r, half4 g, half4 b)
 {
     half4 dx = lx - p.x, dy = ly - p.y, dz = lz - p.z;
     half4 lengthSq = max(dx * dx + dy * dy + dz * dz, 1e-4);
-    half4 inverse = rsqrt(lengthSq);
-    half4 diffuse = saturate((dx * n.x + dy * n.y + dz * n.z) * inverse);
-    half4 rho = max(dx * sx + dy * sy + dz * sz, 0.0) * inverse;
-    half4 cone = saturate(rho * rho * cs + co);
-    cone = cone * cone * (3.0 - 2.0 * cone);
     half4 k = lengthSq * k25;
-    half4 amount = diffuse * cone * saturate(2.7777778 - k * 0.11111111) / (1.0 + k);
-    return half3(dot(r, amount), dot(g, amount), dot(b, amount));
+    // The distance curve's fade, 0 or less where a light doesn't reach (k >= 25; an empty lane sits 200 units away,
+    // PerfLightList.cs).
+    half4 fade = 2.7777778 - k * 0.11111111;
+    half3 light = 0;
+    // None of the four reaches this pixel: their sum is exactly 0 (PerfLightList groups lights by place, so on a
+    // large sprite most pixels skip one group or both).
+    half2 reach = max(fade.xy, fade.zw);
+    if (max(reach.x, reach.y) > _MrbReachFloor)
+    {
+        half4 inverse = rsqrt(lengthSq);
+        half4 diffuse = max((dx * n.x + dy * n.y + dz * n.z) * inverse, 0.0);  // (a cosine: at most 1)
+        half4 rho = max(dx * sx + dy * sy + dz * sz, 0.0) * inverse;
+        half4 cone = saturate(rho * rho * cs + co);
+        cone = cone * cone * (3.0 - 2.0 * cone);
+        half4 amount = diffuse * cone * saturate(fade) / (1.0 + k);
+        light = half3(dot(r, amount), dot(g, amount), dot(b, amount));
+    }
+    return light;
 }
 
 half3 mrb_list_lights(mrb_v2f i)

@@ -94,6 +94,15 @@ namespace MrbCompat
         // -mrb-list-verify on (lazy): after each frame's update, every visible sprite ranked from scratch and its list
         // worked out again, against what it holds. Counts in the stats line; a test switch (it costs a full ranking).
         public static bool Verify;
+        // -mrb-list-skip on (default) | game: on lays a list out by place (the 4 lights on one side in the first
+        // group of 4, the rest in the second) with empty lanes 200 units away, and MrbLit.cginc skips a group where
+        // none of its lights reaches the pixel (their sum is exactly 0 there). game: the lights in rank order, empty
+        // lanes at the origin, no skipping.
+        public static bool Skip = true;
+        static readonly int[] order = new int[8];
+        static readonly float[] keys = new float[8];
+        static int reachFloorId;
+        static float reachFloor = float.NaN;
         static int verifyChecked, verifyLights, verifyValues;
 
         // lazy
@@ -493,10 +502,17 @@ namespace MrbCompat
             watch.Reset();
             watch.Start();
             float now = Time.realtimeSinceStartup;
-            int wanted = lazy ? 1 : 0;
+            int wanted = (lazy ? 1 : 0) + (Skip ? 2 : 0);
+            float floorWanted = Skip ? 0f : -60000f;
+            if (floorWanted != reachFloor)
+            {
+                if (reachFloorId == 0) reachFloorId = Shader.PropertyToID("_MrbReachFloor");
+                reachFloor = floorWanted;
+                Shader.SetGlobalFloat(reachFloorId, reachFloor);
+            }
             if (mode != wanted)
             {
-                // Another update mode wrote the lists: every sprite is written whole again.
+                // Another update mode or layout wrote the lists: every sprite is written whole again.
                 mode = wanted;
                 foreach (Target target in targets)
                 {
@@ -777,15 +793,47 @@ namespace MrbCompat
         // The 31 values of a list into lanes[] (ids' order). lazy: the lazy records' directional lights.
         static void Lanes(Target target, Candidate[] picked, int found, int layer, bool lazy)
         {
+            // Empty lanes: cone offset 1, the rest 0 (with -mrb-list-skip, 200 units away along x with 25 / range^2 = 1,
+            // so they reach nothing and a group can be skipped).
+            Vector4 emptyX = Skip ? new Vector4(200f, 200f, 200f, 200f) : Vector4.zero;
+            Vector4 emptyK = Skip ? Vector4.one : Vector4.zero;
             for (int g = 0; g < 2; g++)
             {
                 for (int field = 0; field < 12; field++)
-                    lanes[g * 12 + field] = field == 7 ? Vector4.one : Vector4.zero;  // cone offset 1, the rest 0
+                    lanes[g * 12 + field] = field == 7 ? Vector4.one : field == 0 ? emptyX : field == 8 ? emptyK : Vector4.zero;
             }
             Vector3 origin = lazy ? target.transform.position : target.renderer.transform.position;
+            for (int j = 0; j < found; j++) order[j] = j;
+            if (Skip && found > 4)
+            {
+                // By place: along x or y, whichever the lights spread over more; the first four in the first group.
+                float minX = float.MaxValue, maxX = float.MinValue, minY = float.MaxValue, maxY = float.MinValue;
+                for (int j = 0; j < found; j++)
+                {
+                    Vector3 position = picked[j].position;
+                    if (position.x < minX) minX = position.x;
+                    if (position.x > maxX) maxX = position.x;
+                    if (position.y < minY) minY = position.y;
+                    if (position.y > maxY) maxY = position.y;
+                }
+                bool alongX = maxX - minX >= maxY - minY;
+                for (int j = 0; j < found; j++) keys[j] = alongX ? picked[j].position.x : picked[j].position.y;
+                for (int j = 1; j < found; j++)
+                {
+                    int index = order[j];
+                    float key = keys[index];
+                    int at = j;
+                    while (at > 0 && keys[order[at - 1]] > key)
+                    {
+                        order[at] = order[at - 1];
+                        at--;
+                    }
+                    order[at] = index;
+                }
+            }
             for (int j = 0; j < found; j++)
             {
-                Candidate c = picked[j];
+                Candidate c = picked[order[j]];
                 Vector3 p = c.position - origin;
                 int g = j / 4, lane = j % 4, b = g * 12;
                 lanes[b + 0][lane] = p.x;
