@@ -23,7 +23,7 @@ namespace MrbCompat
         static Component leader;
         static float bestX, bestAt, drift, driftUntil, tryStart = -100f, lastPunch, stepFromY, stepDir = 1f, lastStuckLog = -100f;
         static int attempt, triesHere;
-        static float roamUntil, leadX = 1f;
+        static float roamUntil, leadX = 1f, stopX;
         static bool stepChecked;
         static MethodInfo jump, punch;
 
@@ -45,6 +45,16 @@ namespace MrbCompat
                 bestAt = now;
                 tryStart = -100f;
                 Debug.Log("MRB_AUTOPLAY leading " + player.transform.root.name + " in " + DiagHeartbeat.Scene);
+            }
+            // -mrb-autoplay-stop <x>: from x on, the bot leads nowhere and stands (it still fights what comes), to
+            // watch one place for minutes (Level 1-1's sampling Freak at x 63: stop at 57).
+            if (stopX == 0f) stopX = DiagFlags.Number("-mrb-autoplay-stop", float.MaxValue);
+            if (x >= stopX)
+            {
+                leadX = 0f;
+                drift = 0f;
+                bestAt = now;
+                return true;
             }
             leadX = 1f;
             if (now < roamUntil)

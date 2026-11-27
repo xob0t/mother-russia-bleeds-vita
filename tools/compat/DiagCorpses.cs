@@ -11,7 +11,8 @@ using UnityEngine;
 //                            them is compared with the frame before, and each change logs one line:
 //                              MRB_CORPSE f=<frame> id=<renderer> <path> <field> <old> -> <new>
 //                            for active, enabled, visible (isVisible: culled or not), sprite, colour, sorting layer and
-//                            order, position, material, shader. A value that comes back within 3 frames is a flicker
+//                            order, position (once 0.001 away from the position last logged), material, shader. A value
+//                            that comes back within 3 frames is a flicker
 //                            (MRB_CORPSE flicker ...). Every 1 s, for each visible dead body, the other visible
 //                            renderers in its sorting layer and order whose bounds overlap it (equal sort keys: Unity's
 //                            order between them is not fixed) log once a pair: MRB_CORPSE tie ...
@@ -20,7 +21,8 @@ using UnityEngine;
 //                            (sprite, colour, position, and the camera) is read back (its middle, at most 96 x 64
 //                            pixels): when the frame before differs from this one and the one before it, which agree
 //                            (A-B-A), MRB_CORPSE pixel-flicker with what overlaps it, and the three pictures in the
-//                            shots folder (px-f<frame>-<id>-a|b|c.png, the first 12). A read-back per corpse a frame.
+//                            shots folder (px-f<frame>-<id>-a|b|c.png, the first 12, sampled every 3rd pixel).
+//                            At most -mrb-corpse-pixels-max (2) read-backs a frame: more still corpses take turns.
 //   -mrb-burst <s>           every s seconds, -mrb-burst-frames (10) consecutive frames read back at the end of the
 //                            frame into textures kept in memory (15 MB for 10), then written one a frame as
 //                            <shots dir>/b<time>-f<frame>.png. The read-back stalls each frame of the burst a little;
@@ -46,15 +48,33 @@ namespace MrbCompat
             // the last frame each field changed, and the value it had before: a value back within 3 frames is a flicker
             public readonly int[] changedAt = new int[Fields.Length];
             public readonly string[] before = new string[Fields.Length];
-            // -mrb-corpse-pixels: the last two frames' pixels of the sprite's screen rectangle (null when not read)
-            public Color32[] older, last;
-            public int olderFrame, lastFrame, rx, ry, rw, rh;
+            // the position last logged: a change is logged once it is 0.001 away (the printed precision), so a slow drift
+            // logs a line per 0.001 and not one per frame
+            public Vector3 logged;
+            // the sorting layer whose name was last checked, and whether it is the shadows' (sortingLayerName makes a
+            // string on each call)
+            public int layerChecked = int.MinValue;
+            public bool shadow;
+            // -mrb-corpse-pixels: the samples of the sprite's screen rectangle of the last three frames read, in three
+            // buffers made once (ring[newest] is the newest); frames 0 when that buffer holds nothing
+            public readonly Color32[][] ring = new Color32[3][];
+            public readonly int[] ringFrame = new int[3];
+            public int newest, samples, rx, ry, rw, rh;
         }
 
         static readonly string[] Fields = { "active", "enabled", "visible", "sprite", "color", "layer", "order", "position", "material", "shader" };
+        // The pixel check reads back at most MaxPerFrame corpses a frame (each read-back waits for the GPU): with more
+        // still corpses in view, they take turns in groups of MaxPerFrame, Window frames each (an A-B-A needs three
+        // frames in a row of one corpse). It samples every Stride-th pixel of each row and column of the rectangle with
+        // GetPixel, into buffers made once per corpse: 5.3's GetPixels32 has no overload that fills an array, and a new
+        // 24 KB array per read-back (about 100 a second on the console) was a 110 ms collection every 5.5 s.
+        const int Window = 30, Stride = 3, MaxSamples = (96 / Stride) * (64 / Stride);
+        static int maxPerFrame = 2, eligibleLast;
         static bool on, pixels;
         static int pixelChecks, pixelFlickers, pixelEffects, pixelSaved;
         static Texture2D grab;
+        static readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>();
+        static readonly HashSet<int> roots = new HashSet<int>();
         static Vector3 cameraBefore, cameraLast;
         static int cameraFrame = -1;
         // the camera's enabled image effects (OnRenderImage) this frame and the two before: a frame that differs is a
@@ -70,7 +90,8 @@ namespace MrbCompat
         {
             pixels = DiagFlags.Has("-mrb-corpse-pixels");
             on = DiagFlags.Has("-mrb-corpse-trace") || pixels;
-            if (on) Debug.Log("MRB_CORPSE trace on" + (pixels ? ", pixels read back" : ""));
+            maxPerFrame = Mathf.Max(1, (int)DiagFlags.Number("-mrb-corpse-pixels-max", 2f));
+            if (on) Debug.Log("MRB_CORPSE trace on" + (pixels ? ", pixels read back (at most " + maxPerFrame + " corpses a frame)" : ""));
             // The effects as the main camera renders with them (a script may turn one on and off within the frame).
             if (pixels) Camera.onPreCull += camera => { if (camera == Camera.main) fxRendered = Effects(camera); };
             DiagBurst.Install();
@@ -119,6 +140,8 @@ namespace MrbCompat
                 fxRendered = "-";
             }
             List<int> gone = null;
+            // this frame's group of still corpses to read back (see Window)
+            int eligible = 0, group = frame / Window % Math.Max(1, (eligibleLast + maxPerFrame - 1) / maxPerFrame);
             foreach (KeyValuePair<int, Tracked> pair in tracked)
             {
                 Tracked t = pair.Value;
@@ -132,6 +155,7 @@ namespace MrbCompat
                 {
                     t.seen = true;
                     t.state = s;
+                    t.logged = s.position;
                     Debug.Log("MRB_CORPSE f=" + frame + " id=" + pair.Key + " " + t.path + " tracked: " + Describe(s));
                     continue;
                 }
@@ -143,13 +167,26 @@ namespace MrbCompat
                 if (s.color != p.color) Change(t, pair.Key, frame, 4, C(p.color), C(s.color));
                 if (s.layer != p.layer) Change(t, pair.Key, frame, 5, p.layer.ToString(), s.layer.ToString());
                 if (s.order != p.order) Change(t, pair.Key, frame, 6, p.order.ToString(), s.order.ToString());
-                if ((s.position - p.position).sqrMagnitude > 1e-8f) Change(t, pair.Key, frame, 7, V(p.position), V(s.position));
+                if (Moved(t.logged, s.position))
+                {
+                    Change(t, pair.Key, frame, 7, V(t.logged), V(s.position));
+                    t.logged = s.position;
+                }
                 if (s.material != p.material) Change(t, pair.Key, frame, 8, p.material.ToString(), s.material + " " + MaterialName(t.renderer));
                 if (s.shader != p.shader) Change(t, pair.Key, frame, 9, p.shader.ToString(), s.shader + " " + ShaderName(t.renderer));
                 bool still = s.visible && s.enabled && s.active && s.sprite == p.sprite && s.color == p.color && s.position == p.position;
-                if (pixels && still && cameraStill && t.renderer.sortingLayerName != "Shadows") Pixels(t, pair.Key, frame);
+                if (pixels && still && cameraStill)
+                {
+                    if (t.layerChecked != s.layer)
+                    {
+                        t.layerChecked = s.layer;
+                        t.shadow = t.renderer.sortingLayerName == "Shadows";
+                    }
+                    if (!t.shadow && eligible++ / maxPerFrame == group) Pixels(t, pair.Key, frame);
+                }
                 t.state = s;
             }
+            eligibleLast = eligible;
             if (gone != null)
                 foreach (int id in gone) tracked.Remove(id);
             if (now >= nextTies)
@@ -168,10 +205,10 @@ namespace MrbCompat
             }
         }
 
-        // The sprite's screen rectangle (its middle, at most 96 x 64) read back from this frame. The sprite, its colour
-        // and position and the camera have been still since the frame before; when the frame before differs from both
-        // this one and the one before it (A-B-A), something drew it differently for one frame: logged, and the three
-        // pictures written (the first 12) as <shots>/px-f<frame>-<id>-<a|b|c>.png.
+        // The sprite's screen rectangle (its middle, at most 96 x 64) read back from this frame and sampled (Stride).
+        // The sprite, its colour and position and the camera have been still since the frame before; when the frame
+        // before differs from both this one and the one before it (A-B-A), something drew it differently for one frame:
+        // logged, and the three samples written (the first 12) as <shots>/px-f<frame>-<id>-<a|b|c>.png.
         static void Pixels(Tracked t, int id, int frame)
         {
             Camera camera = Camera.main;
@@ -185,7 +222,7 @@ namespace MrbCompat
             int rx = (x0 + x1 - w) / 2, ry = (y0 + y1 - h) / 2;
             if (rx != t.rx || ry != t.ry || w != t.rw || h != t.rh)
             {
-                t.older = t.last = null;
+                for (int i = 0; i < 3; i++) t.ringFrame[i] = 0;
                 t.rx = rx;
                 t.ry = ry;
                 t.rw = w;
@@ -193,14 +230,19 @@ namespace MrbCompat
             }
             if (grab == null) grab = new Texture2D(96, 64, TextureFormat.RGB24, false);
             grab.ReadPixels(new Rect(rx, ry, w, h), 0, 0, false);
-            Color32[] all = grab.GetPixels32();
-            Color32[] now = new Color32[w * h];
-            for (int y = 0; y < h; y++)
-                Array.Copy(all, y * 96, now, y * w, w);
+            int sw = (w + Stride - 1) / Stride, sh = (h + Stride - 1) / Stride;
+            t.samples = sw * sh;
+            int slot = (t.newest + 1) % 3;
+            Color32[] now = t.ring[slot] ?? (t.ring[slot] = new Color32[MaxSamples]);
+            for (int y = 0, k = 0; y < sh; y++)
+                for (int x = 0; x < sw; x++, k++)
+                    now[k] = grab.GetPixel(x * Stride, y * Stride);
             pixelChecks++;
-            if (t.older != null && t.last != null && t.olderFrame == frame - 2 && t.lastFrame == frame - 1)
+            Color32[] last = t.ring[t.newest], older = t.ring[(t.newest + 2) % 3];
+            if (t.ringFrame[t.newest] == frame - 1 && t.ringFrame[(t.newest + 2) % 3] == frame - 2)
             {
-                int ac = Difference(t.older, now), ab = Difference(t.older, t.last), bc = Difference(t.last, now);
+                int n = t.samples;
+                int ac = Difference(older, now, n), ab = Difference(older, last, n), bc = Difference(last, now, n);
                 if (ac < 2 && ab >= 8 && bc >= 8 && (fxBefore != fxLast || fxLast != fxNow))
                 {
                     pixelEffects++;
@@ -210,65 +252,88 @@ namespace MrbCompat
                 {
                     pixelFlickers++;
                     Debug.Log("MRB_CORPSE pixel-flicker f=" + (frame - 1) + " id=" + id + " " + t.path + " rect=" + rx + "," + ry + "," + w + "x" + h +
-                              " changed=" + ab + "% (a-c " + ac + "%) mean " + Mean(t.older) + " -> " + Mean(t.last) + " -> " + Mean(now) + " order=" +
+                              " changed=" + ab + "% (a-c " + ac + "%) mean " + Mean(older, n) + " -> " + Mean(last, n) + " -> " + Mean(now, n) + " order=" +
                               t.renderer.sortingOrder + " others=" + Overlapping(t.renderer));
                     if (pixelSaved < 12)
                     {
                         pixelSaved++;
                         string stem = DiagBurst.Folder() + "/px-f" + (frame - 1).ToString("D6") + "-" + id;
-                        Save(stem + "-a.png", t.older, w, h);
-                        Save(stem + "-b.png", t.last, w, h);
-                        Save(stem + "-c.png", now, w, h);
+                        Save(stem + "-a.png", older, sw, sh);
+                        Save(stem + "-b.png", last, sw, sh);
+                        Save(stem + "-c.png", now, sw, sh);
                     }
                 }
             }
-            t.older = t.last;
-            t.olderFrame = t.lastFrame;
-            t.last = now;
-            t.lastFrame = frame;
+            t.newest = slot;
+            t.ringFrame[slot] = frame;
         }
 
+        // The camera's enabled image effects (behaviours with OnRenderImage) by name, "none" or "-"; the same string
+        // while the set doesn't change, so the per-frame call makes no garbage.
         static string Effects(Camera camera)
         {
             if (camera == null) return "-";
-            string names = "";
-            foreach (MonoBehaviour behaviour in camera.GetComponents<MonoBehaviour>())
+            camera.GetComponents(behaviours);
+            int signature = 17;
+            for (int i = 0; i < behaviours.Count; i++)
             {
-                if (behaviour == null || !behaviour.enabled) continue;
-                Type type = behaviour.GetType();
-                bool effect;
-                if (!effectTypes.TryGetValue(type, out effect))
-                    effectTypes[type] = effect = type.GetMethod("OnRenderImage", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public |
-                                                                System.Reflection.BindingFlags.NonPublic) != null;
-                if (effect) names += type.Name + "+";
+                MonoBehaviour behaviour = behaviours[i];
+                if (behaviour != null && behaviour.enabled && IsEffect(behaviour.GetType())) signature = signature * 31 + behaviour.GetType().GetHashCode();
             }
-            return names.Length > 0 ? names : "none";
+            if (signature == effectsSignature && effectsNames != null) return effectsNames;
+            string names = "";
+            for (int i = 0; i < behaviours.Count; i++)
+            {
+                MonoBehaviour behaviour = behaviours[i];
+                if (behaviour != null && behaviour.enabled && IsEffect(behaviour.GetType())) names += behaviour.GetType().Name + "+";
+            }
+            effectsSignature = signature;
+            return effectsNames = names.Length > 0 ? names : "none";
         }
 
-        // Percent of pixels whose colour differs by more than 24 in a channel.
-        static int Difference(Color32[] a, Color32[] b)
+        static int effectsSignature;
+        static string effectsNames;
+
+        static bool IsEffect(Type type)
         {
-            if (a.Length != b.Length) return 100;
-            int n = 0;
-            for (int i = 0; i < a.Length; i++)
-                if (Math.Abs(a[i].r - b[i].r) > 24 || Math.Abs(a[i].g - b[i].g) > 24 || Math.Abs(a[i].b - b[i].b) > 24) n++;
-            return n * 100 / a.Length;
+            bool effect;
+            if (!effectTypes.TryGetValue(type, out effect))
+                effectTypes[type] = effect = type.GetMethod("OnRenderImage", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public |
+                                                            System.Reflection.BindingFlags.NonPublic) != null;
+            return effect;
         }
 
-        static string Mean(Color32[] a)
+        // Percent of the first n samples whose colour differs by more than 24 in a channel.
+        static int Difference(Color32[] a, Color32[] b, int n)
+        {
+            int d = 0;
+            for (int i = 0; i < n; i++)
+                if (Math.Abs(a[i].r - b[i].r) > 24 || Math.Abs(a[i].g - b[i].g) > 24 || Math.Abs(a[i].b - b[i].b) > 24) d++;
+            return d * 100 / Math.Max(1, n);
+        }
+
+        static string Mean(Color32[] a, int n)
         {
             long sum = 0;
-            foreach (Color32 c in a) sum += c.r + c.g + c.b;
-            return (sum / (3 * Math.Max(1, a.Length))).ToString();
+            for (int i = 0; i < n; i++) sum += a[i].r + a[i].g + a[i].b;
+            return (sum / (3 * Math.Max(1, n))).ToString();
         }
 
-        static void Save(string path, Color32[] pixels, int w, int h)
+        static void Save(string path, Color32[] samples, int w, int h)
         {
             var picture = new Texture2D(w, h, TextureFormat.RGB24, false);
+            var pixels = new Color32[w * h];
+            Array.Copy(samples, pixels, pixels.Length);
             picture.SetPixels32(pixels);
             picture.Apply(false);
             File.WriteAllBytes(path, picture.EncodeToPNG());
             UnityEngine.Object.Destroy(picture);
+        }
+
+        // Whether a position is 0.001 or more away from another in any axis (what V prints).
+        static bool Moved(Vector3 a, Vector3 b)
+        {
+            return Mathf.Abs(a.x - b.x) >= 0.001f || Mathf.Abs(a.y - b.y) >= 0.001f || Mathf.Abs(a.z - b.z) >= 0.001f;
         }
 
         // The other visible renderers over the sprite: name, sorting layer and order.
@@ -312,6 +377,7 @@ namespace MrbCompat
                 if (o == null) continue;
                 // The enemy's root holds the Body (tagged) and the ground box with the shadow.
                 Transform root = o.transform.parent != null ? o.transform.parent : o.transform;
+                if (!roots.Add(root.GetInstanceID())) continue;  // looked at already
                 foreach (SpriteRenderer r in root.GetComponentsInChildren<SpriteRenderer>(true))
                 {
                     int id = r.GetInstanceID();
