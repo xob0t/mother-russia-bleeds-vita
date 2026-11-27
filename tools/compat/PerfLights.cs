@@ -38,7 +38,9 @@ using UnityEngine;
 //                                (Time.timeScale 0), a screenshot with the settings in force (<shots>/ab-<n>-a-...),
 //                                then with these flags added (commas for spaces), a second one (-b-), and back. For
 //                                before/after pictures of a lighting change; a test switch (each pair stops the game
-//                                for a few seconds). Several variants separated by |: one shot each (-b1-, -b2-)
+//                                for a few seconds). Several variants separated by |: one shot each (-b1-, -b2-).
+//                                -mrb-light-ab-hold <s> holds each state s seconds, logging MRB_LIGHTS ab hold (for
+//                                Vita3K, whose screenshots are taken from outside)
 //   -mrb-light-alt <s> -mrb-light-alt-b <flag,value,...>
 //                                in a level, every s seconds between the settings in force (a) and those with these
 //                                flags added (b, commas for spaces), logging MRB_LIGHTS alt a|b: an A/B over the same
@@ -311,14 +313,28 @@ namespace MrbCompat
             Time.timeScale = 0f;
             string name = "ab-" + (++abCount).ToString("D2") + "-";
             string where = scene.Replace(' ', '_').Replace('+', '_');
+            float hold = 0f;
+            string holdText = Value(settings.words, "-mrb-light-ab-hold");
+            if (holdText != null) float.TryParse(holdText, NumberStyles.Float, Inv, out hold);
             for (int i = 0; i < 4; i++) yield return null;
             DiagShots.Take(name + "a-" + where, "read");
+            if (hold > 0f)
+            {
+                // Vita3K gives no pixels back to the game: these holds are for its own screenshots, taken from outside.
+                Debug.Log("MRB_LIGHTS ab hold " + name + "a for " + hold.ToString(Inv) + " s");
+                for (float until = Time.realtimeSinceStartup + hold; Time.realtimeSinceStartup < until;) yield return null;
+            }
             for (int v = 0; v < variants.Length; v++)
             {
                 for (int i = 0; i < 4; i++) yield return null;
                 Apply(Parse(Merge(before.words, variants[v].Replace(',', ' '))), "ab b");
                 for (int i = 0; i < 6; i++) yield return null;
                 DiagShots.Take(name + (variants.Length > 1 ? "b" + (v + 1) : "b") + "-" + where, "read");
+                if (hold > 0f)
+                {
+                    Debug.Log("MRB_LIGHTS ab hold " + name + (variants.Length > 1 ? "b" + (v + 1) : "b") + " for " + hold.ToString(Inv) + " s");
+                    for (float until = Time.realtimeSinceStartup + hold; Time.realtimeSinceStartup < until;) yield return null;
+                }
                 for (int i = 0; i < 4; i++) yield return null;
                 Apply(before, "ab a");
             }
