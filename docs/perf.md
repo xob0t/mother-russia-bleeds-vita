@@ -671,7 +671,7 @@ Ranked by the expected fps gain where the frame is short of 60, against effort a
   - Then find out why 1000 small flakes cost the render thread about 1.2 ms a system, with a stall sample in 3-2 (`-mrb-stall-from render`), which this session didn't take.
 - A/B: `-mrb-particle-check skip|game` plus the new mode; the flake count live through lights.txt.
 
-**2. list8 lighting in 5-2 and 8-1.**
+**2. list8 lighting in 5-2 and 8-1.** (Worked on 2026-11-27/28: see "Cheaper list8 lighting" below. 8-1 reaches 57 fps with the same look; 5-2 doesn't move.)
 - Gain: +11-20 fps in 5-2, probably similar in 8-1. Effort low as a setting change (a visual trade), medium to make list8 itself cheaper.
 - Evidence: `ab1127-52`.
 - Cause: list8's per-sprite light ranking in LateUpdate (2.4-4.8 ms), and the GPU or render-thread cost of up to 8 lights per sprite (prerender +2.5-3 ms; 8-1's main thread at 76%).
@@ -708,3 +708,31 @@ Not ranked higher:
 - 6-1 (55 fps; not split in this session).
 
 At the end of the session the console was left with the game closed, args.txt empty, lights.txt and perf.txt removed (perf.py does this) and the device lock released.
+
+## Cheaper list8 lighting (2026-11-27/28, console .151)
+
+Target 2 above. Details, flags and the shader costs: docs/lighting.md, "Cheaper lists".
+- **Method.** Every A/B ran with `-mrb-light-alt 6`, which switches the setting every 6 s over the whole level, so both settings see the same stretches. `tools/perf_alt.py` groups the beats and gives the median difference over neighbouring windows.
+- **Builds and flags.** Build 0a4f8dc (`mrb-vita-20261127-1427-c35c33ac.vpk`), uncapped, ARM 444 / GPU 222, `-mrb-autoplay -mrb-god -mrb-heartbeat 2 -mrb-phases -mrb-threads 5`.
+
+| Level | Setting | fps median (p10) | missed vsyncs | late ms | prerender ms |
+|---|---|--:|--:|--:|--:|
+| 8-1 | list8, new (default) | **57.0** (46.5) | 11% | 2.94 | 4.23 |
+| 8-1 | list8, first version | 46.0 (36.5) | 26% | 3.48 | 6.80 |
+| 8-1 | onepass (same picture there) | 51.8 (40.1), against 52.6 for list8 in that run | 13% | 2.19 | 5.76 |
+| 5-2 | list8, new (default) | 33.5 (29.7) | 37% | 6.08 | 6.52 |
+| 5-2 | list8, first version | 33.4 (30.0) | 40% | 6.38 | 8.05 |
+| 5-2 | `list` (4 lights; floor pools lost) | 47.2 (39.4), against 32.5 | 19% | 5.62 | 2.33 |
+| 5-2 | onepass (much darker) | 57.4 (49.1), against 33.7 | 7% | 2.15 | 2.95 |
+| 7-3 | list8 | 29.4 (15.6) | 54% | 6.76 | 4.80 |
+| 7-3 | onepass (light falls differently) | 29.2 (19.0) | 45% | 4.21 | 4.79 |
+
+- **The sweep's 45 fps for 5-2** measured only its first 75 s. Past the light opening, the room with its 24 moving spots runs ~30 ms frames with list8, old or new.
+- **The exact changes don't move 5-2's frame rate.** They save 1.5 ms of GPU wait and 0.3 ms of `late` there, but don't get its ~23 ms of work under one vsync.
+- **7-3 isn't held back by its lighting.** Render takes 7 ms and update 6.8 ms there.
+- **The sprite scan** (`FindObjectsOfType<SpriteRenderer>`, once a second) takes 7.5-8.5 ms in every list level: one long frame a second.
+- **Same-picture checks.**
+  - `-mrb-list-verify` found 0 differing lists in 111 657 checks.
+  - `-mrb-light-ab` frozen-moment pairs, new against old, differ by at most 1/255 (`docs/img/list8/`).
+- **Runs.** `work/perf/runs/l8e-52alt`, `l8f-52one`, `l8g-81alt`, `l8h-81one`, `l8i-52list`, `l8j-73one`, and the shot runs `l8s1`-`l8s5`.
+
