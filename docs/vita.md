@@ -78,7 +78,7 @@ uv run tools/lock.py status
 It reads and writes the same file in the same format as the others (butcher-vita, huntdown-vita, t2d-no-fate-vita, ...), and judges staleness by the same rule: the pid line's process is gone, or has another start time.
 It publishes the lock by renaming a complete file into place, which fails when the lock exists, just as the older ports' `O_EXCL` create does.
 Its takers also queue in arrival order in `~/.t3/vita-device.lock.queue`, and it never clears a `user` lock.
-The build locks, `vita-build` and `pc-build`, are this repository's own, in `work/`.
+The build locks, `vita-build` and `pc-build`, are this repository's own, in the main checkout's `work/`, which every worktree shares (docs/workflow.md).
 
 ## Working with the console
 

@@ -21,10 +21,13 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/: paths.py
+import paths
+
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 EDITOR = Path(os.environ.get('LOCALAPPDATA', '')) / 'Unity' / 'Editors' / '5.3.6p5' / 'Editor'
-PROJECT = ROOT / 'work' / 'shadertest'
+PROJECT = paths.LOCAL_WORK / 'shadertest'
 SCRIPTS = {
     'ShaderTest.cs': 'Editor', 'TestScene.cs': 'Editor', 'TestLights.cs': 'Editor', 'TestLevelLights.cs': 'Editor',
     'TestImageEffect.cs': 'Scripts', 'TestMover.cs': 'Scripts', 'TestLightSetup.cs': 'Scripts',
@@ -189,7 +192,7 @@ def main():
     global PROJECT
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--targets', default='psp2')
-    parser.add_argument('--shaders', type=Path, default=ROOT / 'work' / 'shaders')
+    parser.add_argument('--shaders', type=Path, default=paths.LOCAL_WORK / 'shaders')
     parser.add_argument('--editor', type=Path, default=EDITOR)
     parser.add_argument('--game', type=Path, default=GAME, help='the game data folder, for the test scene texture')
     parser.add_argument('--development', action='store_true', help='a development player, which prints its log')

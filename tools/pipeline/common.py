@@ -8,16 +8,19 @@ import sys
 import time
 from pathlib import Path
 
+import paths
 from rich.text import Text
 
 from . import progress
 
-ROOT = Path(__file__).resolve().parents[2]
+# Sources from this checkout; work/, builds/ and tools/external/ from the main checkout (tools/paths.py).
+ROOT = paths.CHECKOUT
 TOOLS = ROOT / 'tools'
 HERE = Path(__file__).resolve().parent
-EXTERNAL = TOOLS / 'external'
-WORK = ROOT / 'work'
-BUILDS = ROOT / 'builds'
+EXTERNAL = paths.EXTERNAL
+WORK = paths.WORK
+BUILDS = paths.BUILDS
+LOCAL_WORK = paths.LOCAL_WORK  # what this checkout compiles from its own sources (work/bin, work/native)
 ARTIFACTS = WORK / 'logs'
 
 VERSION = '5.3.6p5'  # the game's own Unity; the port keeps it (PLAN.md, route B)

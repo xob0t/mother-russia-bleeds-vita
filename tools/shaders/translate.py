@@ -5,7 +5,10 @@
 Writes one .shader per serialized shader in the game's resources.assets and sharedassets*.assets, each
 starting with the original `Shader "<name>"`, named after the shader asset (m_Name; a second asset of the
 same name gets its file and path ID appended). Also writes report.txt (per shader: the variants translated
-and skipped, and why) and index.json (file -> shader name, asset name, source file and path ID).
+and skipped, and why), index.json (file -> shader name, asset name, source file and path ID) and
+.mrb-source.json: the checkout, commit and hash of the sources (source_digest) that wrote them, which the
+pipeline's project stage compares with its own checkout's (docs/workflow.md). --out defaults to this checkout's
+work/shaders: in a linked worktree that is the worktree's own, not the shared one the build reads.
 """
 
 import argparse
@@ -22,7 +25,9 @@ import shaderlab
 import vita_gpu
 import vita_lit
 
-ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/: paths.py
+import paths
+
 GAME = Path(r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds\Mother Russia Bleeds_Data')
 EDITOR = Path(os.environ.get('LOCALAPPDATA', '')) / 'Unity' / 'Editors' / '5.3.6p5' / 'Editor'
 # Shaders that Unity 5.3.6p5 has built in under the same name. The game carries its own copies (compiled
@@ -57,6 +62,19 @@ def safe(name):
     return re.sub(r'[^\w\-. ]', '_', name)
 
 
+HERE = Path(__file__).resolve().parent
+STAMP = paths.STAMP
+
+
+def source_files():
+    """What the translation is made from in this checkout: the translator's modules and the .cginc files it inlines."""
+    return [*HERE.glob('*.py'), *(p for p in (HERE / 'vita').rglob('*') if p.is_file())]
+
+
+def source_digest():
+    return paths.digest(source_files())
+
+
 def keywords(variant):
     return ' '.join(sorted(variant)) or '(none)'
 
@@ -64,7 +82,7 @@ def keywords(variant):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--game', type=Path, default=GAME, help='the game\'s "Mother Russia Bleeds_Data" folder')
-    parser.add_argument('--out', type=Path, default=ROOT / 'work' / 'shaders')
+    parser.add_argument('--out', type=Path, default=paths.LOCAL_WORK / 'shaders')
     parser.add_argument('--editor', type=Path, default=EDITOR, help='the Unity 5.3.6p5 Editor folder')
     parser.add_argument('names', nargs='*', help='only these shaders (by shader name or asset name)')
     args = parser.parse_args()
@@ -123,6 +141,8 @@ def main():
     )
     (args.out / 'report.txt').write_text('\n'.join([summary, '', *report]), encoding='utf-8', newline='\n')
     (args.out / 'index.json').write_text(json.dumps(index, indent=1), encoding='utf-8', newline='\n')
+    record = paths.stamp(digest=source_digest(), names=args.names, failed=counts['failed'])
+    (args.out / STAMP).write_text(json.dumps(record, indent=1), encoding='utf-8', newline='\n')
     print(summary)
     print(f'Wrote {args.out}')
     sys.exit(1 if counts['failed'] else 0)

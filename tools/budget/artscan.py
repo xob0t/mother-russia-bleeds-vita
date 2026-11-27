@@ -21,9 +21,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-ROOT = Path(__file__).resolve().parents[2]
-EXPORT = ROOT / 'work' / 'rip-5.3.6p5' / 'ExportedProject' / 'Assets'
-OUT = ROOT / 'work' / 'budget' / 'artscale.json'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/: paths.py
+import paths
+
+EXPORT = paths.WORK / 'rip-5.3.6p5' / 'ExportedProject' / 'Assets'
+OUT = paths.WORK / 'budget' / 'artscale.json'
 VERSION = 2
 RECT = re.compile(r'      rect:\n        serializedVersion: 2\n        x: ([-\d.e]+)\n        y: ([-\d.e]+)\n'
                   r'        width: ([-\d.e]+)\n        height: ([-\d.e]+)')

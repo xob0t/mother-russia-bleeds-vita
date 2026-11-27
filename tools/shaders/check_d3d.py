@@ -20,7 +20,9 @@ import tempfile
 from ctypes import wintypes
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/: paths.py
+import paths
+
 EDITOR = Path(os.environ.get('LOCALAPPDATA', '')) / 'Unity' / 'Editors' / '5.3.6p5' / 'Editor'
 # D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, for Cg's sampler2D and tex2D; the standard include handler
 # looks for includes next to the source's name, where CGIncludes is copied.
@@ -66,17 +68,17 @@ def variants(body):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    parser.add_argument('--shaders', type=Path, default=ROOT / 'work' / 'shaders')
+    parser.add_argument('--shaders', type=Path, default=paths.LOCAL_WORK / 'shaders')
     parser.add_argument('--editor', type=Path, default=EDITOR)
     parser.add_argument('names', nargs='*', help='only these .shader files (by stem)')
     args = parser.parse_args()
     compiler = ctypes.WinDLL('d3dcompiler_47.dll')
-    paths = sorted(p for p in args.shaders.glob('*.shader') if not args.names or p.stem in args.names)
+    shaders = sorted(p for p in args.shaders.glob('*.shader') if not args.names or p.stem in args.names)
     failures, count, skipped = [], 0, 0
     with tempfile.TemporaryDirectory() as temp:
         includes = Path(temp)
         shutil.copytree(args.editor / 'Data' / 'CGIncludes', includes, dirs_exist_ok=True)
-        for path in paths:
+        for path in shaders:
             text = path.read_text(encoding='utf-8')
             for number, match in enumerate(PROGRAM.finditer(text)):
                 body = match.group(1)
@@ -113,7 +115,7 @@ def main():
                                 failures.append(f'{path.name} program {number} {api} {stage} {keywords}:\n{log}')
     for failure in failures:
         print(failure)
-    print(f'{len(paths)} shaders, {count} programs compiled for Direct3D 9 and 11: {len(failures)} failures'
+    print(f'{len(shaders)} shaders, {count} programs compiled for Direct3D 9 and 11: {len(failures)} failures'
           + (f' ({skipped} surface shader programs left to Unity)' if skipped else ''))
     sys.exit(1 if failures else 0)
 

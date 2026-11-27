@@ -24,8 +24,11 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-RUNS = ROOT / 'work' / 'perf' / 'runs'
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import paths
+
+ROOT = paths.CHECKOUT
+RUNS = paths.WORK / 'perf' / 'runs'
 LIVE_FILES = ('lights.txt', 'perf.txt')
 
 

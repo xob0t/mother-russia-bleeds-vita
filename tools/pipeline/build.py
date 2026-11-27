@@ -10,9 +10,11 @@ import sys
 import time
 from pathlib import Path
 
+import paths
+
 from . import progress
-from .common import ARTIFACTS, BUILD, PROJECT, TITLE_ID, TOOLS, UNITY, VPK, editor_running_on, log
-from .project import EDITOR_SCRIPTS
+from .common import ARTIFACTS, BUILD, LOCAL_WORK, PROJECT, TITLE_ID, TOOLS, UNITY, VPK, editor_running_on, log
+from .project import EDITOR_SCRIPTS, INPUTS
 
 BUILD_LOG = ARTIFACTS / 'build-vita.log'
 IL2CPP_ARGS = '--enable-array-bounds-check'
@@ -25,6 +27,19 @@ ERROR_LINE = re.compile(
 )
 
 
+def check_project_owner(project: Path):
+    """Build only a project the project stage last assembled from this checkout. The project is shared by the main
+    checkout and its worktrees (docs/workflow.md): after another tree's project stage it holds that tree's DLLs,
+    shaders and overlay. A project from before the stamps builds in the main checkout, as before."""
+    owner = paths.read_stamp(project / INPUTS)
+    mine = paths.from_here(owner)
+    if mine or (mine is None and not paths.IN_WORKTREE):
+        return
+    made = f'from {owner["checkout"]} at {owner.get("commit")}' if mine is False else 'with no record of its checkout'
+    sys.exit(f'{project} was assembled {made}, not from {paths.CHECKOUT}: run the project stage first '
+             '(uv run tools/pipeline.py all)')
+
+
 def build(project: Path = PROJECT, output: Path = BUILD, development=False, scenes=None):
     if not UNITY.exists():
         sys.exit(f'No Unity editor at {UNITY}')
@@ -32,6 +47,7 @@ def build(project: Path = PROJECT, output: Path = BUILD, development=False, scen
         sys.exit(f'No project at {project}; run the project stage first')
     if editor_running_on(project):
         sys.exit(f'A Unity editor has {project} open; close it first')
+    check_project_owner(project)
     # The build script as this run has it, even if only build reruns (the .meta files stay as project wrote them).
     for source in (TOOLS / 'unity').glob('*.cs'):
         target = project / EDITOR_SCRIPTS / source.name
@@ -106,7 +122,7 @@ def native_plugins(output: Path):
     for name, files in NATIVE_PLUGINS.items():
         subprocess.run([sys.executable, str(TOOLS / 'native' / name / 'build.py')], check=True)
         for file in files:
-            shutil.copy2(TOOLS.parent / 'work' / 'native' / name / file, folder / file)
+            shutil.copy2(LOCAL_WORK / 'native' / name / file, folder / file)  # this checkout's build.py output
     log(f'Native plugins in {folder}: {", ".join(f for files in NATIVE_PLUGINS.values() for f in files)}')
 
 
@@ -136,4 +152,5 @@ def package(build_dir: Path = BUILD, vpk: Path = VPK):
     os.link(vpk, versioned)
     for old in sorted(vpk.parent.glob(f'{vpk.stem}-*-*-*.vpk'))[:-VERSIONS_KEPT]:
         old.unlink()
-    log(f'VPK: {vpk} (sha256 {digest.hexdigest()}), versioned copy {versioned.name}')
+    log(f'VPK: {vpk} (sha256 {digest.hexdigest()}), versioned copy {versioned.name}, '
+        f'from {paths.CHECKOUT} at {paths.head()}')

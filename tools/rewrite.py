@@ -21,7 +21,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE / 'rewriter'))
+sys.path.insert(0, str(HERE))
 import assembly_names  # noqa: E402
+import paths  # noqa: E402
 
 EDITOR = Path(os.environ['LOCALAPPDATA']) / 'Unity' / 'Editors' / '5.3.6p5' / 'Editor' / 'Data'
 MONO = EDITOR / 'Mono'
@@ -30,8 +32,9 @@ EDITOR_ENGINE = EDITOR / 'Managed' / 'UnityEngine.dll'
 VITA_ENGINE = EDITOR / 'PlaybackEngines' / 'PSP2Player' / 'Managed'
 UGUI = EDITOR / 'UnityExtensions' / 'Unity' / 'GUISystem'
 CSC = Path(os.environ['WINDIR']) / 'Microsoft.NET' / 'Framework64' / 'v4.0.30319' / 'csc.exe'
-CECIL = ROOT / 'tools' / 'external' / 'mono.cecil-0.10.0-beta6' / 'Mono.Cecil.dll'
-BIN = ROOT / 'work' / 'bin'
+CECIL = paths.EXTERNAL / 'mono.cecil-0.10.0-beta6' / 'Mono.Cecil.dll'
+# Compiled from this checkout's sources: its own work/bin, also in a linked worktree (tools/paths.py).
+BIN = paths.LOCAL_WORK / 'bin'
 
 
 def run(command, what):

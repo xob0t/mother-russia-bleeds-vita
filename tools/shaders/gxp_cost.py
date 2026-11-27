@@ -20,7 +20,9 @@ from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/: paths.py
+import paths  # noqa: E402
+
 sys.path.insert(0, str(HERE))
 
 import blob  # noqa: E402
@@ -71,7 +73,7 @@ def passes(script):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    parser.add_argument('build', nargs='?', type=Path, default=ROOT / 'work' / 'lighttest' / 'build' / 'psp2')
+    parser.add_argument('build', nargs='?', type=Path, default=paths.WORK / 'lighttest' / 'build' / 'psp2')
     parser.add_argument('--shaders', default=','.join(NAMES))
     args = parser.parse_args()
     import UnityPy

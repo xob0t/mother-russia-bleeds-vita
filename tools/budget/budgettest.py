@@ -30,11 +30,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rules  # noqa: E402
 import sheet  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/: paths.py
+import paths
+
 ROOT = Path(__file__).resolve().parents[2]
-EXPORT = ROOT / 'work' / 'rip-5.3.6p5' / 'ExportedProject' / 'Assets'
-PROJECT = ROOT / 'work' / 'budgettest'
-BUILD = ROOT / 'work' / 'budgettest-build'
-LOG = ROOT / 'work' / 'budget' / 'budgettest-build.log'
+EXPORT = paths.WORK / 'rip-5.3.6p5' / 'ExportedProject' / 'Assets'
+PROJECT = paths.WORK / 'budgettest'
+BUILD = paths.WORK / 'budgettest-build'
+LOG = paths.WORK / 'budget' / 'budgettest-build.log'
 UNITY = Path(os.environ.get('LOCALAPPDATA', '')) / 'Unity' / 'Editors' / '5.3.6p5' / 'Editor' / 'Unity.exe'
 TITLE_ID = 'MRBB00001'
 BELOW_NORMAL = 0x4000  # BELOW_NORMAL_PRIORITY_CLASS: the editor and its compilers yield to the user's work
@@ -80,7 +83,7 @@ def project():
     if PROJECT.exists():
         shutil.rmtree(PROJECT)
     (PROJECT / 'Assets' / 'Editor').mkdir(parents=True)
-    shutil.copytree(ROOT / 'work' / 'test53' / 'ProjectSettings', PROJECT / 'ProjectSettings')
+    shutil.copytree(paths.WORK / 'test53' / 'ProjectSettings', PROJECT / 'ProjectSettings')
     here = Path(__file__).resolve().parent
     shutil.copy(here / 'BudgetTest.cs', PROJECT / 'Assets' / 'Editor' / 'BudgetTest.cs')
     shutil.copy(here / 'BudgetProbe.cs', PROJECT / 'Assets' / 'BudgetProbe.cs')
@@ -156,8 +159,8 @@ def vpk():
                            str(BUILD.with_suffix('.vpk'))])
 
 
-AUDIO_PROJECT = ROOT / 'work' / 'budgettest-audio'
-AUDIO_BUILD = ROOT / 'work' / 'budgettest-audio-build'
+AUDIO_PROJECT = paths.WORK / 'budgettest-audio'
+AUDIO_BUILD = paths.WORK / 'budgettest-audio-build'
 AUDIO_SAMPLE = 'Any_Hurt_Burn.ogg'  # 10.6 s, stereo, 48 kHz
 AUDIO_VARIANTS = {  # name: (loadType, compressionFormat, sampleRateSetting, rate)
     'pcm': (1, rules.PCM, 0, 0), 'vorbis': (1, rules.VORBIS, 0, 0), 'adpcm': (1, rules.ADPCM, 0, 0),
@@ -176,7 +179,7 @@ def audio():
         shutil.rmtree(AUDIO_PROJECT)
     (AUDIO_PROJECT / 'Assets' / 'Editor').mkdir(parents=True)
     (AUDIO_PROJECT / 'Assets' / 'Resources').mkdir()
-    shutil.copytree(ROOT / 'work' / 'test53' / 'ProjectSettings', AUDIO_PROJECT / 'ProjectSettings')
+    shutil.copytree(paths.WORK / 'test53' / 'ProjectSettings', AUDIO_PROJECT / 'ProjectSettings')
     shutil.copy(Path(__file__).resolve().parent / 'BudgetTest.cs', AUDIO_PROJECT / 'Assets' / 'Editor')
     shutil.copy(Path(__file__).resolve().parent / 'BudgetProbe.cs', AUDIO_PROJECT / 'Assets')
     src = EXPORT / 'AudioClip' / AUDIO_SAMPLE

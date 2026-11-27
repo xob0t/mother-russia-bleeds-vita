@@ -43,8 +43,10 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / 'work' / 'livearea'
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import paths
+
+OUT = paths.WORK / 'livearea'
 PREVIEW = OUT / 'preview'
 GAME = Path(os.environ.get('MRB_GAME') or r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds')
 STEAM_APP = '361300'

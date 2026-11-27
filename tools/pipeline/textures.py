@@ -33,7 +33,11 @@ INFO_CACHE = WORK / 'budget-texinfo.json'
 ARTSCALE = WORK / 'budget' / 'artscale.json'
 TRANSFORMED = WORK / 'budget-textures'
 WORKERS = 2
-CACHE_VERSION = 1
+CACHE_VERSION = 1  # of INFO_CACHE: raise it when sheet.texture_info's facts change
+# Of TRANSFORMED's images: raise it when sheet.transform_texture's output changes. work/ is shared by the main
+# checkout and its worktrees (docs/workflow.md), and the cache is keyed by the image and the plan, not by the code,
+# so another tree's transform would otherwise be reused. Version 1 keeps the names the cache had before.
+TRANSFORM_VERSION = 1
 
 
 def below_normal():
@@ -154,7 +158,9 @@ def texture_overlay(exported: Path):
         relative = Path('Assets') / path
         if plan.transforms_image:
             counts['transformed'] = counts.get('transformed', 0) + 1
-            stamp = hashlib.sha256(f'{key} {plan.prescale} {plan.offset} {plan.canvas} {plan.reason}'.encode()).hexdigest()[:16]
+            version = f' v{TRANSFORM_VERSION}' if TRANSFORM_VERSION > 1 else ''
+            plan_key = f'{key} {plan.prescale} {plan.offset} {plan.canvas} {plan.reason}{version}'
+            stamp = hashlib.sha256(plan_key.encode()).hexdigest()[:16]
             target = TRANSFORMED / f'{path}.{stamp}.png'
             if not (target.exists() and target.with_name(target.name + '.meta').exists()):
                 jobs.append((image, meta, plan, Path(path).stem, target))

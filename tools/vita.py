@@ -55,6 +55,7 @@ import zlib
 from pathlib import Path
 
 import lock
+import paths
 
 # What a VPK leaves out of a build folder, and the LiveArea art that replaces Unity's placeholders.
 from package_vpk import SKIP_DIRS, SKIP_FILES, SKIP_SUFFIXES, artwork
@@ -63,8 +64,9 @@ ROOT = Path(__file__).resolve().parents[1]
 TITLE = 'MRBV00001'
 DATA = 'ux0:/data/MRB'  # MrbCompat's folder: args.txt, log.txt, shots/, the saves (tools/compat/Platform.cs)
 ARGS = f'{DATA}/args.txt'
-BUILD = ROOT / 'builds' / 'mrb-vita'
-OUT = ROOT / 'work' / 'vita'  # sync records, pulls, crash dumps, screenshots, thin VPKs
+BUILD = paths.BUILDS / 'mrb-vita'
+# The console's state, shared by every checkout: sync records, pulls, crash dumps, screenshots, thin VPKs.
+OUT = paths.WORK / 'vita'
 FTP_PORT, COMMAND_PORT = 1337, 1338
 DEFAULT_HOST = '192.168.1.151'  # this port's console; 192.168.1.139 is katana's
 KNOWN_HOSTS = (DEFAULT_HOST,)
@@ -802,7 +804,7 @@ def crashes(pull_one, name, build):
 
 
 def parse_core(dump: Path):
-    parser = ROOT / 'tools' / 'external' / 'vita-parse-core'
+    parser = paths.EXTERNAL / 'vita-parse-core'
     if not (parser / 'core.py').exists():
         sys.exit(f'No vita-parse-core in {parser}')
     sys.path.insert(0, str(parser))

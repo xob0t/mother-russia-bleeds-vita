@@ -11,8 +11,9 @@ collide. From rubinite-vita's tools/downgrade/lock.py (same author, MIT), for th
 (192.168.1.151, since 2026-11-25): ~/.t3/vita-device-151.lock (VITA_DEVICE_LOCK overrides), the same format and
 staleness rules as the other ports' lock.py (butcher-vita, huntdown-vita, rubinite-vita, ...). The first
 console (192.168.1.139) and its lock, ~/.t3/vita-device.lock, belong to the other ports (katana). The build locks are this
-repository's own, work/<name>.lock. --wait is how long take, run and wait wait for the lock; the default, 0,
-fails at once and says who holds it and since when. All three exit 75 when the lock stayed held.
+repository's own, work/<name>.lock in the main checkout, which every linked worktree shares (tools/paths.py,
+docs/workflow.md): one Unity project, one build at a time. --wait is how long take, run and wait wait for the
+lock; the default, 0, fails at once and says who holds it and since when. All three exit 75 when the lock stayed held.
 
 A lock file is "<holder: purpose> HH:MM", then for a lock taken by `run` (or vita.py) "pid <pid> <start time>"
 of the process that holds it, and "reader" for a reader. Taking publishes the complete file without replacing
@@ -57,9 +58,10 @@ from pathlib import Path
 
 import msvcrt
 
+import paths
 import winapi
 
-WORK = Path(__file__).resolve().parents[1] / 'work'
+WORK = paths.WORK  # the main checkout's work/, also from a linked worktree
 LOCKS = ('vita-device', 'vita-build', 'pc-build')
 BUILD_LOCKS = ('vita-build', 'pc-build')
 NOT_TAKEN = 75  # exit code of take, run and wait when the lock stayed held (EX_TEMPFAIL)
@@ -67,7 +69,7 @@ INTERRUPTED = 130  # exit code of `run` after Ctrl+C
 POLL_SECONDS = 5
 # One lock file per console, shared by every job on this machine that uses it: this port's console is the second
 # one (192.168.1.151); ~/.t3/vita-device.lock is the first console's (192.168.1.139, katana's). Builds stay per
-# project (work/).
+# project (the main checkout's work/, shared by its worktrees).
 SHARED_DEVICE_LOCK = Path(os.environ.get('VITA_DEVICE_LOCK') or Path.home() / '.t3' / 'vita-device-151.lock')
 
 
