@@ -734,5 +734,10 @@ Target 2 above. Details, flags and the shader costs: docs/lighting.md, "Cheaper 
 - **Same-picture checks.**
   - `-mrb-list-verify` found 0 differing lists in 111 657 checks.
   - `-mrb-light-ab` frozen-moment pairs, new against old, differ by at most 1/255 (`docs/img/list8/`).
-- **Runs.** `work/perf/runs/l8e-52alt`, `l8f-52one`, `l8g-81alt`, `l8h-81one`, `l8i-52list`, `l8j-73one`, and the shot runs `l8s1`-`l8s5`.
+- **Cheaper options with a different look** (build 05af2ed; docs/lighting.md has the table).
+  - In 5-2, `list` (the strongest 4) gives +10.8 fps (51-53 fps) but loses the floor pools.
+  - onepass gives +19 fps but is much darker.
+  - Neither is a default. `-mrb-list-slice 3` saves 1 ms of CPU but no fps, since 5-2 is limited by the pixels.
+  - In 8-1 every option is within noise of list8.
+- **Runs.** `l8v-52var`, `l8v-81var`, and `work/perf/runs/l8e-52alt`, `l8f-52one`, `l8g-81alt`, `l8h-81one`, `l8i-52list`, `l8j-73one`, and the shot runs `l8s1`-`l8s5`.
 

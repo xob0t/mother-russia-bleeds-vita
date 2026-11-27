@@ -62,9 +62,11 @@ Off the PS Vita PerfLights does nothing.
 | `-mrb-list-skip on\|game` | With `list`/`list8`: `on` (default) lays each list out by kind and place, and the shader skips a group of 4 lights where none reaches the pixel and the cone for a group of point lights; `game`: rank order, the full math everywhere. |
 | `-mrb-list-values-hz <hz>` | `lazy`: how often a light's new colour, intensity or range is passed on (15, as before; 0 every frame). |
 | `-mrb-list-verify on` | `lazy`: every visible sprite's list checked each frame against a ranking from scratch; counts in `MRB_LIGHTS list stats` (a test switch: it costs a full ranking). |
+| `-mrb-list-slice <n>` | `lazy`: a sprite whose list changes only because lights moved is updated on every n-th frame, round robin (1, the default: every frame). Moving pools lag by up to n - 1 frames. |
+| `-mrb-list-refresh <s>` | How often the scene is searched for new lit sprites (1 s; the search takes 7.5-8.5 ms on the console). |
 | `-mrb-list-min <score>`, `-mrb-list-rel <fraction>` | Experiments, off by default: a floor on a light's score, and lights after the 4th only above this fraction of the first's score. |
-| `-mrb-light-alt <s> -mrb-light-alt-b <flag,value,...>` | In a level, every s seconds between the settings in force and these flags added (commas for spaces), logging `MRB_LIGHTS alt a\|b`: an A/B over the same stretch of a level. `tools/perf_alt.py` groups the heartbeats. |
-| `-mrb-light-ab <s> -mrb-light-ab-b <flag,value,...>` | Every s seconds in a level, time stopped (`Time.timeScale` 0) and two screenshots of the same moment, `ab-<n>-a-<scene>.png` with the settings in force and `ab-<n>-b-...` with these flags added. |
+| `-mrb-light-alt <s> -mrb-light-alt-b <flag,value,...>` | In a level, every s seconds between the settings in force and these flags added (commas for spaces), logging `MRB_LIGHTS alt a\|b`: an A/B over the same stretch of a level. Several variants separated by `\|` go a, b1, a, b2, ... `tools/perf_alt.py` groups the heartbeats. |
+| `-mrb-light-ab <s> -mrb-light-ab-b <flag,value,...>` | Every s seconds in a level, time stopped (`Time.timeScale` 0) and two screenshots of the same moment, `ab-<n>-a-<scene>.png` with the settings in force and `ab-<n>-b-...` with these flags added. Several variants separated by `\|` give one shot each (`-b1-`, `-b2-`). `-mrb-light-ab-hold <s>` holds each state s seconds and logs `MRB_LIGHTS ab hold`, for Vita3K's own screenshots (its game-side shots are black). |
 | `-mrb-scene-lit <scene=mode,...>` | Another `-mrb-lit` in scenes whose name contains `scene`. Default on the PS Vita `5-2=list8,7-3=list8,8-1=list8`; `-` for none. It wins over `-mrb-lit`, so `-mrb-lit game -mrb-scene-lit -` is the game's look everywhere. |
 | `-mrb-pixel-lights <n>` | `QualitySettings.pixelLightCount`. |
 | `-mrb-light-mode game\|auto\|vertex\|pixel` | Point and spot lights' render mode: `auto` turns Important into Auto, `vertex` forces vertex lighting. |
@@ -282,6 +284,25 @@ And the picture is the same: `-mrb-light-ab` screenshots of the same frozen mome
     - `list` (4 lights) runs 47 fps (+8 over neighbouring windows): the GPU wait goes, the CPU cost stays. It is dimmer between the pools: 1-3 levels darker on average, 8-18% of the pixels off by more than 8/255 in most pairs (`l8s3-52list`, `docs/img/list8/52-list8-vs-list.jpg`).
   - What keeps `list8` at 30 ms: every sprite that a moving spot reaches is ranked and written again every frame (700-800 a second). Ranking, writing and reading the 94 lights are each about 0.8 ms, and the per-sprite checks about 1 ms more. The GPU's 8 lights per pixel cost about 2.7 ms over onepass.
   - Getting there with the same look would need the moving spots' data out of the per-sprite blocks, for example in a per-frame table that the vertex program reads. Not done here.
+- **Cheaper options with a different look** (2026-11-28, build 05af2ed, `mrb-vita-20261128-0005-282f15f0.vpk`). `-mrb-light-alt 6 -mrb-light-alt-b "v1|v2|v3"` went a, v1, a, v2, ... over the whole level; the last column is the median over neighbouring windows against list8:
+
+  | Level | Setting | fps (p10) | missed | late | prerender | against list8 |
+  | --- | --- | --: | --: | --: | --: | --: |
+  | 5-2 (`l8v-52var`) | list8 (default) | 40.0 (29.5) | 32% | 5.04 | 5.66 | |
+  | 5-2 | `list` (strongest 4) | 51.2 (35.3) | 16% | 4.89 | 2.03 | +10.8 |
+  | 5-2 | `list` + `-mrb-list-slice 3` | 52.7 (40.9) | 15% | 3.99 | 2.43 | +10.8 |
+  | 5-2 | list8 + `-mrb-list-slice 3` | 41.0 (29.5) | 27% | 3.98 | 5.93 | +0.9 |
+  | 8-1 (`l8v-81var`) | list8 (default) | 54.8 (48.3) | 12% | 3.18 | 4.26 | |
+  | 8-1 | `list` | 58.4 (46.3) | 8% | 3.11 | 4.15 | +2.6 |
+  | 8-1 | `list` + slice 3 | 55.0 (50.4) | 8% | 3.31 | 3.89 | +1.9 |
+  | 8-1 | list8 + slice 3 | 54.4 (47.4) | 10% | 3.00 | 4.54 | -0.8 |
+
+  - 5-2 is limited by the pixels: slice takes 1 ms of `late` and no fps. The fps is in the number of lights per pixel.
+  - `list` drops the room's floor pools and the neon's glow on the wall. In Vita3K's same-moment shots (instance 37, `docs/img/list8/52-list8-vs-list-vita3k.jpg`) 32% of the pixels change by more than 8/255. On the console 8-18% do (`52-list8-vs-list.jpg`). That is a clear change, so `list` isn't a default.
+  - Dropping weak lights 5-8 (`-mrb-list-rel 0.1`, `0.25`, `-mrb-list-min 0.05`) changed nothing visible and almost no lists in 5-2: there, lights 5-8 are rarely weak.
+  - Tiles (`-mrb-light-tiles 6` or `4`, which give each part of a wall its own 4) render wrong in Vita3K: the chandelier and the neon sign blow out, with list8 as well. Left off.
+  - In 8-1 every option is within the noise.
+  - So the defaults stay `list8` in 5-2, 7-3 and 8-1. The 5-2 trade is the owner's: `list` (about +11 fps, pools lost) or onepass (about +19 fps, much darker).
 - **The sprite scan.** `FindObjectsOfType<SpriteRenderer>` takes 7.5-8.5 ms once a second in both levels and both versions (`refresh max ... (find ...)` in the stats line): one long frame a second. Finding new lit sprites another way (from the game's `Instantiate` and `SetActive` calls) is the next step.
 
 **Look** (Vita3K, the repro's 5-2-like room: a screen-wide wall with 10 Important point-light pairs and 5 spots; `work/lighttest/shots/compare/list-spots52.png`: game, onepass / list8, list, all with tiles 6):
