@@ -116,6 +116,7 @@ namespace MrbCompat
             Guard("levels", DiagLevels.Install);
             Guard("shots", DiagShots.Install);
             Guard("scene", DiagScene.Install);
+            Guard("corpses", DiagCorpses.Install);
             StartCoroutine(EndOfFrames());
             Debug.Log("MRB_DIAG running: heartbeat=" + heartbeat + " s, free memory readers " +
                       (freeMemory.Any(m => m != null) ? "PSVita.Diagnostics" : "none (not the PS Vita)"));
@@ -212,6 +213,7 @@ namespace MrbCompat
             DiagShots.Update();
             DiagAutoplay.Update();
             DiagScene.Update();
+            DiagPivot.Update();
             if (quitAfter > 0f && t - started >= quitAfter)
             {
                 quitAfter = -1f;
@@ -227,6 +229,7 @@ namespace MrbCompat
             {
                 yield return end;
                 DiagPhases.EndOfFrame();
+                DiagCorpses.EndOfFrame();
             }
         }
 

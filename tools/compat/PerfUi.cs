@@ -291,9 +291,15 @@ namespace MrbCompat
             }
             int changed = 0;
             var names = new List<string>();
+            var scores = new List<Canvas>();
             foreach (Canvas c in FindObjectsOfType<Canvas>())
             {
-                if (!c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera || !OverlayNamed(c.name)) continue;
+                if (!c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera) continue;
+                if (!OverlayNamed(c.name))
+                {
+                    if (IsScore(c)) scores.Add(c);
+                    continue;
+                }
                 c.renderMode = RenderMode.ScreenSpaceOverlay;
                 int fitted = Fit(c);
                 names.Add(c.name + (fitted > 0 ? " (" + fitted + " fitted)" : ""));
@@ -301,6 +307,11 @@ namespace MrbCompat
                 changed++;
             }
             changed += LoaderOverlay(names);
+            foreach (Canvas c in scores)
+            {
+                OverlayAbove(c, c.transform.parent.name + "/", names);
+                changed++;
+            }
             if (changed > 0) Debug.Log("MRB_UI overlay: " + changed + " camera-space canvases drawn as overlay: " + string.Join(", ", names.ToArray()));
         }
 
@@ -319,17 +330,37 @@ namespace MrbCompat
             {
                 if (!c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera) continue;
                 if (c.worldCamera != null && c.worldCamera != Camera.main) continue;
-                int above = int.MinValue;
-                foreach (Canvas o in overlaid.Values)
-                    if (o != null && o != c && o.renderMode == RenderMode.ScreenSpaceOverlay) above = Mathf.Max(above, o.sortingOrder);
-                if (above != int.MinValue && c.sortingOrder <= above) c.sortingOrder = above + 1;
-                c.renderMode = RenderMode.ScreenSpaceOverlay;
-                int fitted = Fit(c);
-                names.Add("_Loader/" + c.name + " (order " + c.sortingOrder + (fitted > 0 ? ", " + fitted + " fitted" : "") + ")");
-                overlaid[c.GetInstanceID()] = c;
+                OverlayAbove(c, "_Loader/", names);
                 changed++;
             }
             return changed;
+        }
+
+        // The score screen at the end of a boss, survival or versus level (GameManager.EndLevel loads the EndScore
+        // scene additively and merges it into the level). Its root canvas (`_ScoreManager/Canvas`, order 1000) is
+        // camera-space: GameScore.Awake gives it Camera.main and fades its CanvasGroup in from 0. EndLevel has just
+        // faded the level to black (FadeInOut.ForceEndScene: `_Game`'s full-screen Fade at alpha 1). In camera space
+        // order 1000 draws above that Fade; with `_Game` an overlay the Fade covered it, and the whole score screen
+        // was black on the console. It becomes an overlay too, kept above every other overlaid canvas.
+        static bool IsScore(Canvas c)
+        {
+            if (c.worldCamera != null && c.worldCamera != Camera.main) return false;
+            Transform parent = c.transform.parent;
+            return parent != null && parent.GetComponent("GameScore") != null;
+        }
+
+        // A camera-space canvas the game draws above the level's fade, made an overlay sorted above every other
+        // overlaid canvas (its own order kept when that is already higher).
+        void OverlayAbove(Canvas c, string prefix, List<string> names)
+        {
+            int above = int.MinValue;
+            foreach (Canvas o in overlaid.Values)
+                if (o != null && o != c && o.renderMode == RenderMode.ScreenSpaceOverlay) above = Mathf.Max(above, o.sortingOrder);
+            if (above != int.MinValue && c.sortingOrder <= above) c.sortingOrder = above + 1;
+            c.renderMode = RenderMode.ScreenSpaceOverlay;
+            int fitted = Fit(c);
+            names.Add(prefix + c.name + " (order " + c.sortingOrder + (fitted > 0 ? ", " + fitted + " fitted" : "") + ")");
+            overlaid[c.GetInstanceID()] = c;
         }
 
         static bool Named(Component c)

@@ -37,7 +37,8 @@ namespace MrbCompat
         static readonly string[] Flags =
         {
             "-mrb-heartbeat", "-mrb-level", "-mrb-sweep", "-mrb-autoplay", "-mrb-god", "-mrb-shots", "-mrb-phases",
-            "-mrb-census", "-mrb-quit-after", "-mrb-fps", "-mrb-scene-dump", "-mrb-disable-fx",
+            "-mrb-census", "-mrb-quit-after", "-mrb-fps", "-mrb-scene-dump", "-mrb-disable-fx", "-mrb-corpse-trace", "-mrb-corpse-pixels", "-mrb-tie-test", "-mrb-burst",
+            "-mrb-pivot-test",
         };
 
         public static bool Active { get; private set; }
