@@ -25,6 +25,8 @@ using Stopwatch = System.Diagnostics.Stopwatch;
 //   -mrb-load-timeout <s>      a scene that hasn't started s seconds after its load began is skipped (default 180)
 //   -mrb-menu-settle <s>       how long the menu runs before a jump or sweep launches its scene (default 1.5)
 //   -mrb-god                   the game's Cheats.invincible (its F1 debug key): player characters take no damage
+//   -mrb-score-hold <s>        the harness presses nothing for s seconds once a level's score screen is up (the
+//                              EndScore scene's _ScoreManager), so it can be seen and photographed; then it goes on
 // While -mrb-level, -mrb-sweep or -mrb-autoplay is on, the loading screen's PRESS START goes by by itself, and so
 // (unless -mrb-skip off) do the game's other waits for Start: cinematics, the camera's travellings, the Level
 // 1-Intro, Delirium and the score and credits screens (GameManager.IsStartPressed answers true for one frame every
@@ -53,7 +55,7 @@ namespace MrbCompat
         static float MenuSettle = 1.5f;
 
         static bool on, auto, skip, sweeping, stay;
-        static float sweepSeconds, loadTimeout;
+        static float sweepSeconds, loadTimeout, scoreHold;
         static readonly Queue<int> queue = new Queue<int>();
         static readonly Stopwatch clock = Stopwatch.StartNew();
 
@@ -82,6 +84,7 @@ namespace MrbCompat
             skip = DiagFlags.Skip;
             loadTimeout = DiagFlags.Number("-mrb-load-timeout", 180f);
             MenuSettle = DiagFlags.Number("-mrb-menu-settle", 1.5f);
+            scoreHold = DiagFlags.Number("-mrb-score-hold", 0f);
             stay = DiagFlags.Has("-mrb-sweep-stay");
             if (DiagFlags.Has("-mrb-sweep"))
             {
@@ -180,7 +183,7 @@ namespace MrbCompat
         // GameManager.IsStartPressed, before it reads the pads: true makes it answer true.
         public static bool SkipPressed(string scene)
         {
-            return on && skip && scene != "Menu" && skipPulse.Now(0.35f);
+            return on && skip && scene != "Menu" && !ScoreHeld() && skipPulse.Now(0.35f);
         }
 
         // A press every so many seconds of real time, the same answer to every call in its frame. By frame count
@@ -206,7 +209,28 @@ namespace MrbCompat
         // GameManager.IsNextPressed (Jump or Punch: a dialog's next line), before it reads the pads.
         public static bool NextPressed(string scene)
         {
-            return on && auto && scene != "Menu" && nextPulse.Now(0.3f);
+            return on && auto && scene != "Menu" && !ScoreHeld() && nextPulse.Now(0.3f);
+        }
+
+        // -mrb-score-hold: whether the score screen is up and the hold not over (looked up every 0.25 s).
+        static float scoreSeen = -1f, scoreLook;
+
+        static bool ScoreHeld()
+        {
+            if (scoreHold <= 0f) return false;
+            float now = Time.realtimeSinceStartup;
+            if (now >= scoreLook)
+            {
+                scoreLook = now + 0.25f;
+                bool up = GameObject.Find("_ScoreManager") != null;
+                if (up && scoreSeen < 0f)
+                {
+                    scoreSeen = now;
+                    Debug.Log("MRB_LEVEL score screen up: no presses for " + DiagFlags.F(scoreHold, 0) + " s");
+                }
+                else if (!up) scoreSeen = -1f;
+            }
+            return scoreSeen >= 0f && now - scoreSeen < scoreHold;
         }
 
         // GameLoader.LoadNewScene's wait for Start once the scene is loaded: what GameManager.IsStartPressed said.
