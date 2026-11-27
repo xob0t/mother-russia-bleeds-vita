@@ -83,6 +83,10 @@ namespace MrbCompat
         static readonly System.Diagnostics.Stopwatch part = new System.Diagnostics.Stopwatch();
         static double totalMs, maxMs, prepareMs, refreshMaxMs;
         static int movedSum, valuesSum;
+        // -mrb-list-verify on (lazy): after each frame's update, every visible sprite ranked from scratch and its list
+        // worked out again, against what it holds. Counts in the stats line; a test switch (it costs a full ranking).
+        public static bool Verify;
+        static int verifyChecked, verifyLights, verifyValues;
 
         // lazy
         static readonly Dictionary<int, Candidate> records = new Dictionary<int, Candidate>();
@@ -516,12 +520,14 @@ namespace MrbCompat
                               ms.ToString("F2") + " ms, mean " + (totalMs / frames).ToString("F2") + " ms, max " + maxMs.ToString("F2") +
                               " ms, lights " + (prepareMs / frames).ToString("F2") + " ms, refresh max " + refreshMaxMs.ToString("F2") +
                               " ms, moved " + ((float)movedSum / frames).ToString("F1") + "/frame, values " + (valuesSum / seconds).ToString("F0") +
-                              "/s, update " + (lazy ? "lazy" : "game") + ", per sprite " + perSprite);
+                              "/s, update " + (lazy ? "lazy" : "game") + ", per sprite " + perSprite +
+                              (Verify && lazy ? ", verify " + verifyChecked + " checked, lights differ " + verifyLights + ", values differ " + verifyValues : ""));
                 }
                 nextStats = now + 10f;
                 ranked = written = frames = 0;
                 totalMs = maxMs = prepareMs = refreshMaxMs = 0.0;
                 movedSum = valuesSum = 0;
+                verifyChecked = verifyLights = verifyValues = 0;
             }
         }
 
@@ -628,6 +634,35 @@ namespace MrbCompat
                 for (int m = 0; m < pendingValues.Count; m++) pendingValues[m].pending = false;
                 pendingValues.Clear();
             }
+            if (Verify) VerifyLazy(perSprite, floor, relative);
+        }
+
+        static void VerifyLazy(int perSprite, float floor, float relative)
+        {
+            for (int i = 0; i < targets.Count; i++)
+            {
+                Target target = targets[i];
+                if (target.renderer == null || !target.visible || target.written == null) continue;
+                int layer = target.gameObject.layer;
+                Box box = new Box(target.renderer.bounds, layer);
+                int found = Rank(live, ref box, perSprite, floor, relative);
+                verifyChecked++;
+                bool same = found == target.count;
+                for (int j = 0; same && j < found; j++) same = live[best[j]] == target.picked[j];
+                if (!same)
+                {
+                    verifyLights++;
+                    continue;
+                }
+                for (int j = 0; j < found; j++) picks[j] = live[best[j]];
+                Lanes(target, picks, found, layer, true);
+                for (int k = 0; k < 31; k++)
+                    if (!Same(lanes[k], target.written[k]))
+                    {
+                        verifyValues++;
+                        break;
+                    }
+            }
         }
 
         // Whether a fresh ranking picked the target's lights again, none of them changed (when values are due).
@@ -662,50 +697,7 @@ namespace MrbCompat
         // set only the values that differ from the last write (none: no write).
         static void Write(Target target, Candidate[] picked, int found, int layer, bool diff)
         {
-            for (int g = 0; g < 2; g++)
-            {
-                for (int field = 0; field < 12; field++)
-                    lanes[g * 12 + field] = field == 7 ? Vector4.one : Vector4.zero;  // cone offset 1, the rest 0
-            }
-            Vector3 origin = diff ? target.transform.position : target.renderer.transform.position;
-            for (int j = 0; j < found; j++)
-            {
-                Candidate c = picked[j];
-                Vector3 p = c.position - origin;
-                int g = j / 4, lane = j % 4, b = g * 12;
-                lanes[b + 0][lane] = p.x;
-                lanes[b + 1][lane] = p.y;
-                lanes[b + 2][lane] = p.z;
-                lanes[b + 3][lane] = c.axis.x;
-                lanes[b + 4][lane] = c.axis.y;
-                lanes[b + 5][lane] = c.axis.z;
-                lanes[b + 6][lane] = c.coneScale;
-                lanes[b + 7][lane] = c.coneOffset;
-                lanes[b + 8][lane] = c.k25;
-                lanes[b + 9][lane] = c.colour.r;
-                lanes[b + 10][lane] = c.colour.g;
-                lanes[b + 11][lane] = c.colour.b;
-            }
-            // the two brightest directional lights that light this layer
-            Candidate first = null, second = null;
-            foreach (Candidate dir in diff ? liveDirectionals : directionals)
-            {
-                if ((dir.mask & (1 << layer)) == 0) continue;
-                if (first == null || dir.luminance > first.luminance)
-                {
-                    second = first;
-                    first = dir;
-                }
-                else if (second == null || dir.luminance > second.luminance)
-                    second = dir;
-            }
-            lanes[24] = new Vector4(found, 0f, 0f, 0f);
-            lanes[25] = first != null ? (Vector4)first.axis : Vector4.zero;
-            lanes[26] = first != null ? (Vector4)first.colour : Vector4.zero;
-            lanes[27] = second != null ? (Vector4)second.axis : Vector4.zero;
-            lanes[28] = second != null ? (Vector4)second.colour : Vector4.zero;
-            lanes[29] = new Vector4(1f, 0f, 0f, 0f);
-            lanes[30] = origin;
+            Lanes(target, picked, found, layer, diff);
             Vector4[] last = diff ? target.written : null;
             bool any = last == null;
             if (!any)
@@ -745,6 +737,55 @@ namespace MrbCompat
                 for (int j = 0; j < found; j++) target.chosen[j] = picked[j].id;
                 target.count = found;
             }
+        }
+
+        // The 31 values of a list into lanes[] (ids' order). lazy: the lazy records' directional lights.
+        static void Lanes(Target target, Candidate[] picked, int found, int layer, bool lazy)
+        {
+            for (int g = 0; g < 2; g++)
+            {
+                for (int field = 0; field < 12; field++)
+                    lanes[g * 12 + field] = field == 7 ? Vector4.one : Vector4.zero;  // cone offset 1, the rest 0
+            }
+            Vector3 origin = lazy ? target.transform.position : target.renderer.transform.position;
+            for (int j = 0; j < found; j++)
+            {
+                Candidate c = picked[j];
+                Vector3 p = c.position - origin;
+                int g = j / 4, lane = j % 4, b = g * 12;
+                lanes[b + 0][lane] = p.x;
+                lanes[b + 1][lane] = p.y;
+                lanes[b + 2][lane] = p.z;
+                lanes[b + 3][lane] = c.axis.x;
+                lanes[b + 4][lane] = c.axis.y;
+                lanes[b + 5][lane] = c.axis.z;
+                lanes[b + 6][lane] = c.coneScale;
+                lanes[b + 7][lane] = c.coneOffset;
+                lanes[b + 8][lane] = c.k25;
+                lanes[b + 9][lane] = c.colour.r;
+                lanes[b + 10][lane] = c.colour.g;
+                lanes[b + 11][lane] = c.colour.b;
+            }
+            // the two brightest directional lights that light this layer
+            Candidate first = null, second = null;
+            foreach (Candidate dir in lazy ? liveDirectionals : directionals)
+            {
+                if ((dir.mask & (1 << layer)) == 0) continue;
+                if (first == null || dir.luminance > first.luminance)
+                {
+                    second = first;
+                    first = dir;
+                }
+                else if (second == null || dir.luminance > second.luminance)
+                    second = dir;
+            }
+            lanes[24] = new Vector4(found, 0f, 0f, 0f);
+            lanes[25] = first != null ? (Vector4)first.axis : Vector4.zero;
+            lanes[26] = first != null ? (Vector4)first.colour : Vector4.zero;
+            lanes[27] = second != null ? (Vector4)second.axis : Vector4.zero;
+            lanes[28] = second != null ? (Vector4)second.colour : Vector4.zero;
+            lanes[29] = new Vector4(1f, 0f, 0f, 0f);
+            lanes[30] = origin;
         }
 
         // Back to no list: the property blocks go.
