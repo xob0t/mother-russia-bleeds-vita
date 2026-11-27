@@ -5,10 +5,10 @@
 Writes one .shader per serialized shader in the game's resources.assets and sharedassets*.assets, each
 starting with the original `Shader "<name>"`, named after the shader asset (m_Name; a second asset of the
 same name gets its file and path ID appended). Also writes report.txt (per shader: the variants translated
-and skipped, and why), index.json (file -> shader name, asset name, source file and path ID) and
-.mrb-source.json: the checkout, commit and hash of the sources (source_digest) that wrote them, which the
-pipeline's project stage compares with its own checkout's (docs/workflow.md). --out defaults to this checkout's
-work/shaders: in a linked worktree that is the worktree's own, not the shared one the build reads.
+and skipped, and why), index.json (file -> shader name, asset name, source file and path ID) and, except in
+the main checkout's own work/shaders, .mrb-source.json: the checkout, commit and hash of the sources
+(source_digest) that wrote them, which a worktree's project stage compares with its tools/shaders
+(docs/workflow.md). --out defaults to this checkout's work/shaders, the one its project stage reads.
 """
 
 import argparse
@@ -66,9 +66,14 @@ HERE = Path(__file__).resolve().parent
 STAMP = paths.STAMP
 
 
+# The modules the translation runs (this one and what it imports from tools/shaders), and the .cginc files
+# vita_lit inlines. Not check_*.py, gxp_cost.py, vita_perf.py, ...: changing those changes no translated shader.
+MODULES = ('translate', 'shaderlab', 'd3d9', 'blob', 'vita_gpu', 'vita_lit')
+
+
 def source_files():
-    """What the translation is made from in this checkout: the translator's modules and the .cginc files it inlines."""
-    return [*HERE.glob('*.py'), *(p for p in (HERE / 'vita').rglob('*') if p.is_file())]
+    """What the translation is made from in this checkout."""
+    return [*(HERE / f'{name}.py' for name in MODULES), *sorted((HERE / 'vita').glob('*.cginc'))]
 
 
 def source_digest():
@@ -141,8 +146,11 @@ def main():
     )
     (args.out / 'report.txt').write_text('\n'.join([summary, '', *report]), encoding='utf-8', newline='\n')
     (args.out / 'index.json').write_text(json.dumps(index, indent=1), encoding='utf-8', newline='\n')
-    record = paths.stamp(digest=source_digest(), names=args.names, failed=counts['failed'])
-    (args.out / STAMP).write_text(json.dumps(record, indent=1), encoding='utf-8', newline='\n')
+    # The stamp is for worktrees (the project stage's current_shaders); the main checkout's own work/shaders stays
+    # exactly as before worktrees.
+    if paths.IN_WORKTREE or args.out.resolve() != (paths.WORK / 'shaders').resolve():
+        record = paths.stamp(digest=source_digest(), names=args.names, failed=counts['failed'])
+        (args.out / STAMP).write_text(json.dumps(record, indent=1), encoding='utf-8', newline='\n')
     print(summary)
     print(f'Wrote {args.out}')
     sys.exit(1 if counts['failed'] else 0)

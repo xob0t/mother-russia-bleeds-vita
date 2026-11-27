@@ -200,6 +200,9 @@ def main():
     parser.add_argument('--project', type=Path, default=PROJECT, help='the throwaway project (default work/shadertest)')
     args = parser.parse_args()
     PROJECT = args.project.resolve()
+    import lock
+
+    lock.require_build_lock('tools/shaders/check_compile.py')  # before setup, which replaces the project
     count = setup(args.shaders, args.game)
     if not count:
         sys.exit(f'No shaders in {args.shaders}: run tools/shaders/translate.py first')

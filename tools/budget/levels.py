@@ -32,7 +32,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# gamedata also puts tools/ on the path, for paths.py.
 import gamedata as g  # noqa: E402
+import paths
 import rules  # noqa: E402
 
 MB = 2**20
@@ -41,7 +43,7 @@ PERSISTENT_RESOURCES = (
     'bodies/handprefab', 'bodies/legprefab', 'bodies/bodyprefab', 'misc/ditherpattern',
 )
 LOADING_SCENE = 48
-ARTSCALE = g.WORK / 'artscale.json'
+ARTSCALE = paths.local_or_shared('budget', 'artscale.json')  # this worktree's artscan output, else the main's
 
 # What one scene's assets (textures + audio in memory + other objects) may take on the console, MB.
 # Derived in docs/memory.md from the empty player measured in Vita3K and the sibling ports' heaps.

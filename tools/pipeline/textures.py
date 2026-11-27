@@ -6,8 +6,9 @@ the image, sheet.transform_texture (pixel art reduced to one texel per art pixel
 padded to power-of-two sides for DXT) -> sheet.apply_settings (the PSP2 override) on the .meta.
 
 The art-scale test behind TextureInfo takes ~20 minutes for all 4,080 images, so its facts are cached in
-work/budget-texinfo.json by the image's size and date and the .meta's hash. A miss is seeded from the budget
-agent's work/budget/artscale.json when its entry has the image's size, else sheet.texture_info runs. Transformed
+work/budget-texinfo.json (budget-texinfo-v<N>.json from CACHE_VERSION 2 on) by the image's size and date and the
+.meta's hash. A miss is seeded from the budget agent's work/budget/artscale.json, the main checkout's, when its entry
+has the image's size, else sheet.texture_info runs. Transformed
 images are cached in work/budget-textures by the same key and the plan. At most 2 worker processes, at below-normal
 priority (the PC is shared).
 """
@@ -29,11 +30,15 @@ sys.path.insert(0, str(TOOLS / 'budget'))
 import rules  # noqa: E402
 import sheet  # noqa: E402
 
-INFO_CACHE = WORK / 'budget-texinfo.json'
+# Of INFO_CACHE: raise it when sheet.texture_info's facts change. One file per version, so trees on different
+# versions (work/ is shared by the main checkout and its worktrees, docs/workflow.md) don't wipe each other's
+# ~20 minutes of facts; version 1 keeps the file name it had before.
+CACHE_VERSION = 1
+INFO_CACHE = WORK / ('budget-texinfo.json' if CACHE_VERSION == 1 else f'budget-texinfo-v{CACHE_VERSION}.json')
+# The main checkout's (WORK): a worktree's own artscan.py output (its LOCAL_WORK) never seeds the shared INFO_CACHE.
 ARTSCALE = WORK / 'budget' / 'artscale.json'
 TRANSFORMED = WORK / 'budget-textures'
 WORKERS = 2
-CACHE_VERSION = 1  # of INFO_CACHE: raise it when sheet.texture_info's facts change
 # Of TRANSFORMED's images: raise it when sheet.transform_texture's output changes. work/ is shared by the main
 # checkout and its worktrees (docs/workflow.md), and the cache is keyed by the image and the plan, not by the code,
 # so another tree's transform would otherwise be reused. Version 1 keeps the names the cache had before.

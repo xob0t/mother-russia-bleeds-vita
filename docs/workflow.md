@@ -28,9 +28,20 @@ A worktree has only what git tracks. The tools find the rest in the main checkou
 | `builds/` | main checkout | the player and the VPKs |
 | `tools/external/` | main checkout | AssetRipper, Mono.Cecil, the .NET SDK, vita-parse-core (gitignored, downloaded once) |
 
-Sources always come from the checkout the tool runs from: `tools/compat`, `tools/rewriter`, `tools/unity`, `tools/shaders`, `tools/budget`, `docs`, everything git tracks. A build started in a worktree compiles that worktree's code into the shared project. What a tool compiles from sources for its own use stays in the worktree's own `work/`: `work/bin` (MrbCompat.dll, the rewriter), `work/native` (MrbClock), `work/shaders` from a plain `translate.py` run, `work/shadertest`, `work/pc-test-out`.
+Sources always come from the checkout the tool runs from: `tools/compat`, `tools/rewriter`, `tools/unity`, `tools/shaders`, `tools/budget`, `docs`, everything git tracks. A build started in a worktree compiles that worktree's code into the shared project.
 
-The main checkout is the parent of `git rev-parse --git-common-dir`. `MRB_SHARED_ROOT=<dir>` overrides it. `uv run tools/paths.py` prints what a checkout resolves:
+What a checkout derives from its own sources stays in its own `work/`, so a worktree never replaces the main checkout's:
+
+- `work/managed`: the patched DLLs, from `tools/rewrite.py`.
+- `work/shaders`: the translated shaders.
+- `work/bin`: MrbCompat.dll and the rewriter.
+- `work/native`: MrbClock.
+- `work/budget/artscale.json`: from `artscan.py`.
+- The test projects: `work/shadertest`, `work/lighttest`, `work/pc-test-out`.
+
+In the main checkout these are the same folders as before.
+
+The main checkout is found from git's own files, without running git. A worktree's `.git` file names its git dir, and that dir's `commondir` names the repository's `.git`, whose parent is the main checkout. That is what `git rev-parse --git-common-dir` gives. When that fails, the tools stop with an error rather than fall back to the worktree, which would give it locks of its own. For example, it fails for a worktree of a `--separate-git-dir` repository, where git itself lists the git dir as the main tree. `MRB_SHARED_ROOT=<absolute path to the main checkout>` overrides it. `uv run tools/paths.py` prints what a checkout resolves:
 
 ```
 CHECKOUT    C:\Users\admin\.t3\worktrees\mother-russia-bleeds-vita\<slug>
@@ -44,13 +55,16 @@ In the main checkout `SHARED` is the checkout itself, and every path is the same
 
 ### What keeps one tree's build out of the next
 
-The project stage regenerates everything it derives from sources, and the shared outputs record which checkout made them (`.mrb-source.json`, and `.mrb-inputs.json` in the project):
-
-- `work/managed`: rewritten on every project run. `--reuse-code` refuses output that another checkout wrote.
-- `work/shaders`: translated again (about 10 s) when its stamp's source hash differs from this checkout's `tools/shaders`, or when the last run was partial (shader names given).
-- The project's overlay (plugins, settings, editor scripts, texture and audio rules): `sync_tree` rewrites it and removes what the rules no longer produce.
-- The build stage builds only a project that this checkout's project stage last assembled. After another tree's project stage, run `pipeline.py all`, not `build` alone.
-- The texture caches (`work/budget-texinfo.json`, `work/budget-textures`) are keyed by the image and the plan, not by the code. When you change what `sheet.texture_info` returns, raise `CACHE_VERSION` in `tools/pipeline/textures.py`. When you change what `sheet.transform_texture` writes, raise `TRANSFORM_VERSION`.
+- **Code.** `work/managed` is the checkout's own and is rewritten on every project run. In a worktree, `--reuse-code` works only once that worktree has rewritten the code itself.
+- **Shaders.** In a worktree, the project stage translates the worktree's `tools/shaders` into its own `work/shaders` (5-10 s) when that is missing, when its stamp (`.mrb-source.json`) hashes other sources, or when the last run was partial (shader names given). The main checkout uses its `work/shaders` as it is, the last published translation, as before.
+- **Overlay.** The project's overlay (plugins, settings, editor scripts, texture and audio rules) is rewritten by `sync_tree`, which also removes what the rules no longer produce.
+- **Build stage.** It builds only a project that this checkout's project stage last assembled, recorded in the project's `.mrb-inputs.json`. After another tree's project stage, run `pipeline.py all`, not `build` alone.
+- **The player and VPKs.** The build stage records whose build `builds/mrb-vita` is in `builds/mrb-vita/.mrb-source.json`. The package stage writes the same record beside each VPK (`<vpk>.json`) and logs it. `vita.py sync` and `install` refuse another checkout's build unless you pass `--any-build`, and warn when the build is from this checkout but another commit.
+- **Texture caches.** These are shared (`work/budget-texinfo.json`, `work/budget-textures`) and keyed by the image and the plan, not by the code.
+  - When you change what `sheet.texture_info` returns, raise `CACHE_VERSION` in `tools/pipeline/textures.py`. Each version has its own file (`budget-texinfo-v<N>.json`), so trees on different versions don't wipe each other's 20 minutes of facts.
+  - When you change what `sheet.transform_texture` writes, raise `TRANSFORM_VERSION`.
+  - The facts are seeded from the main checkout's `work/budget/artscale.json` only. A worktree's own artscan output feeds its analysis tools (`levels.py`, `dxtquality.py`), never the shared cache.
+- **Reimports.** There is one Unity project. When builds alternate between trees whose sources differ, every build reimports what differs (the plugins after a code change, the shaders after a shader change, and so on). That is minutes for code, and can be much longer for texture or audio rules. Group builds from one tree when you can.
 
 ## Locks
 
@@ -68,6 +82,7 @@ uv run tools/lock.py run vita-build "mrb-<slug>: <purpose>" --wait 3600 -- uv ru
 ```
 
 - Give the job a 2-hour limit. A cold import takes about an hour.
+- Tools that start an editor on a throwaway project of their own (`shaders/check_compile.py`, `budget/budgettest.py build|audio`) refuse to run outside a build lock. Run them the same way: `lock.py run vita-build ... -- uv run tools/shaders/check_compile.py ...`.
 - Never kill a build mid-import. If the limit is near, let it finish. A killed editor can leave the Library corrupt for every tree.
 - Queue in short steps with `lock.py wait vita-build --wait <s>`, then `run ... --wait 0`. Time spent waiting counts against your own limit.
 - An unexpected `== rip` that re-exports means a bad stamp. Stop and report it instead of letting a re-export and a full reimport run.

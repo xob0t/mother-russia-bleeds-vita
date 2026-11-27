@@ -442,6 +442,14 @@ def held_here():
     return [name for name in dict.fromkeys(os.environ.get('MRB_LOCKS', '').split(',')) if name]
 
 
+def require_build_lock(tool):
+    """Stop a tool that starts a Unity editor of its own (a throwaway test project) unless a run of a build lock
+    encloses it: builds, whatever the project or the worktree, go one at a time (docs/workflow.md)."""
+    if not set(held_here()) & set(BUILD_LOCKS):
+        sys.exit(f'{tool} starts the Unity editor: run it inside the build lock, as\n'
+                 f'  uv run tools/lock.py run vita-build "mrb-<you>: <purpose>" --wait 3600 -- uv run {tool} ...')
+
+
 def ours(name):
     """Whether this process may act as the lock's holder: a run it is in holds it (held_here), or
     MRB_HOLDER names the holder of a lock taken with take."""

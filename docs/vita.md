@@ -77,7 +77,7 @@ uv run tools/lock.py status
 `lock.py` is rubinite-vita's, the newest of the ports' versions.
 It reads and writes the same file in the same format as the others (butcher-vita, huntdown-vita, t2d-no-fate-vita, ...), and judges staleness by the same rule: the pid line's process is gone, or has another start time.
 It publishes the lock by renaming a complete file into place, which fails when the lock exists, just as the older ports' `O_EXCL` create does.
-Its takers also queue in arrival order in `~/.t3/vita-device.lock.queue`, and it never clears a `user` lock.
+Its takers also queue in arrival order in `~/.t3/vita-device-151.lock.queue` (the lock file's name plus `.queue`), and it never clears a `user` lock.
 The build locks, `vita-build` and `pc-build`, are this repository's own, in the main checkout's `work/`, which every worktree shares (docs/workflow.md).
 
 ## Working with the console
@@ -85,6 +85,7 @@ The build locks, `vita-build` and `pc-build`, are this repository's own, in the 
 - Don't kill `vita.py` while it sends or reads a file. An FTP transfer cut off part way can hang the console's FTP server until the console reboots. The first Ctrl+C lets the current file finish and then stops. A second one cuts the transfer short, cleanly.
 - Uploads go to `<name>.part` and are then renamed over the target, so an interrupted upload never leaves a short file. An interrupted `sync` or thin `install` sends the unfinished file again next time.
 - `sync` and `install` refuse to write while they can't tell whether the game is running (no `perf`). Set `MRB_GAME_NOT_RUNNING=1` once you have made sure it isn't.
+- `sync` and `install` refuse a build that another checkout made (`builds/` is shared by every worktree, docs/workflow.md): the build stage records whose build it is in `builds/mrb-vita/.mrb-source.json`, and the package stage writes the same record beside each VPK (`<vpk>.json`). `--any-build` sends it anyway. A build from this checkout at another commit than its HEAD now only gets a warning, and an unstamped build is sent as before.
 - When the display goes off on its idle timer, the system pauses the game, while FTP and the command server keep answering. `log`, `launch`, `quit`, `status` and `shot` send `nosleep on; screen on` first.
 - Leave the sound on during test runs, and leave other apps and their data alone.
 

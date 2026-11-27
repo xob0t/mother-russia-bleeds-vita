@@ -2,6 +2,7 @@
 builds/mrb-vita, and tools/package_vpk.py turns it into builds/mrb-vita.vpk."""
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -108,6 +109,18 @@ def build(project: Path = PROJECT, output: Path = BUILD, development=False, scen
     log('IL2CPP safety checks: ' + ', '.join(f'{flag} {"on" if on else "MISSING"}' for flag, on in checks.items()))
     log(f'Player: {player} ({sum(p.stat().st_size for p in output.rglob("*") if p.is_file()) / 2**20:.0f} MB)')
     native_plugins(output)
+    owner = build_stamp(project)
+    (output / paths.STAMP).write_text(json.dumps(owner, indent=1), encoding='utf-8')
+    log(f'Build of {owner["checkout"]} at {owner["commit"]} ({output / paths.STAMP})')
+
+
+def build_stamp(project: Path):
+    """Whose build this is, for vita.py sync and install (builds/ is shared by every checkout): the checkout and
+    commit the project was assembled from (check_project_owner made sure that is this checkout), else this
+    checkout's. package_vpk.py and vita.py leave the file out of the app."""
+    owner = paths.read_stamp(project / INPUTS) or {}
+    record = {key: owner[key] for key in ('checkout', 'commit') if key in owner} or paths.stamp()
+    return {**record, 'built': time.strftime('%Y-%m-%d %H:%M:%S')}
 
 
 # The perf work's native plugins (docs/perf.md): MrbClock (tools/native/clock), which the player loads from
@@ -150,7 +163,17 @@ def package(build_dir: Path = BUILD, vpk: Path = VPK):
     versioned = vpk.with_name(f'{vpk.stem}-{time.strftime("%Y%m%d-%H%M")}-{digest.hexdigest()[:8]}.vpk')
     versioned.unlink(missing_ok=True)
     os.link(vpk, versioned)
+    # Whose build the VPK holds, beside each name (vita.py install reads it): the build's stamp, which names the
+    # checkout that built it, not this one that packages it.
+    owner = paths.read_stamp(build_dir / paths.STAMP)
+    for packaged in (vpk, versioned):
+        sidecar = packaged.with_name(packaged.name + '.json')
+        if owner:
+            sidecar.write_text(json.dumps({**owner, 'sha256': digest.hexdigest()}, indent=1), encoding='utf-8')
+        else:
+            sidecar.unlink(missing_ok=True)
     for old in sorted(vpk.parent.glob(f'{vpk.stem}-*-*-*.vpk'))[:-VERSIONS_KEPT]:
         old.unlink()
-    log(f'VPK: {vpk} (sha256 {digest.hexdigest()}), versioned copy {versioned.name}, '
-        f'from {paths.CHECKOUT} at {paths.head()}')
+        old.with_name(old.name + '.json').unlink(missing_ok=True)
+    built = f'built from {owner["checkout"]} at {owner["commit"]}' if owner else 'build unstamped'
+    log(f'VPK: {vpk} (sha256 {digest.hexdigest()}), versioned copy {versioned.name}, {built}')

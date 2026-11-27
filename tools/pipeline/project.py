@@ -144,16 +144,11 @@ def compile_renamer():
 
 
 def check_reused_code():
-    """--reuse-code takes work/managed as the last rewrite left it, which may be another checkout's code: work/ is
-    shared by the main checkout and its worktrees (docs/workflow.md). Only this checkout's own output is reused;
-    one written before the stamps existed only in the main checkout, as before."""
-    owner = paths.read_stamp(MANAGED_PATCHED / paths.STAMP)
-    mine = paths.from_here(owner)
-    if mine or (mine is None and not paths.IN_WORKTREE):
-        return
-    made = f'by {owner["checkout"]} at {owner.get("commit")}' if mine is False else 'with no record of its checkout'
-    sys.exit(f'--reuse-code: {MANAGED_PATCHED} was written {made}, not by {paths.CHECKOUT}; '
-             'run the project stage without --reuse-code')
+    """--reuse-code in a worktree: work/managed is the worktree's own (tools/paths.py), there only once this
+    worktree's project stage has rewritten the code. The main checkout's is never borrowed, and in the main checkout
+    nothing changes."""
+    if paths.IN_WORKTREE and not MANAGED_PATCHED.is_dir():
+        sys.exit(f'--reuse-code: no {MANAGED_PATCHED} in this worktree yet; run the project stage without --reuse-code')
 
 
 def plugin_dlls(game: Path, reuse_code=False):
@@ -170,7 +165,6 @@ def plugin_dlls(game: Path, reuse_code=False):
             if fresh.exists():
                 shutil.rmtree(fresh)
             run('Patching the game DLLs (tools/rewrite.py)', ['uv', 'run', REWRITE, managed, fresh], 'rewrite')
-            (fresh / paths.STAMP).write_text(json.dumps(paths.stamp(), indent=1), encoding='utf-8')
             if MANAGED_PATCHED.exists():
                 shutil.rmtree(MANAGED_PATCHED)
             fresh.rename(MANAGED_PATCHED)
@@ -397,22 +391,20 @@ GPU_SHADER_FILE_ID = 4800000  # a .shader asset's main object in a material's m_
 
 
 def current_shaders(game: Path):
-    """Translate the shaders into work/shaders again when they are not from this checkout's tools/shaders: work/ is
-    shared by the main checkout and its worktrees (docs/workflow.md), so the last translation may be another
-    tree's. Its stamp (translate.py's .mrb-source.json) holds the hash of the sources it was made from; a partial
-    run (shader names given) doesn't count. A translation from before the stamps is kept in
-    the main checkout, as before, and translated again in a worktree. About 10 s."""
+    """In a worktree, translate its tools/shaders into its own work/shaders when that is missing or stale: the stamp
+    (translate.py's .mrb-source.json) holds the hash of the sources it was made from, and a partial run (shader
+    names given) doesn't count. About 5-10 s. The main checkout uses its work/shaders as it is, the shader agent's
+    last published translation, exactly as before worktrees."""
+    if not paths.IN_WORKTREE:
+        return
     sys.path.insert(0, str(TOOLS / 'shaders'))
     import translate
 
     record = paths.read_stamp(SHADERS / paths.STAMP)
-    digest = translate.source_digest()
-    if record is None and not paths.IN_WORKTREE:
+    if record and record.get('digest') == translate.source_digest() and not record.get('names'):
         return
-    if record and record.get('digest') == digest and not record.get('names'):
-        return
-    made = f'by {record.get("checkout")} at {record.get("commit")}' if record else 'with no record of its sources'
-    log(f'Shaders: {SHADERS} was translated {made}; translating this checkout\'s tools/shaders')
+    why = 'from other sources' if record else 'missing or unstamped'
+    log(f'Shaders: {SHADERS} is {why}; translating this worktree\'s tools/shaders')
     fresh = SHADERS.with_name(SHADERS.name + '.new')
     if fresh.exists():
         shutil.rmtree(fresh)

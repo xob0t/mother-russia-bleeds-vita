@@ -211,4 +211,8 @@ def audio():
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] in (['build'], ['audio']):  # the two that start the editor
+        import lock
+
+        lock.require_build_lock('tools/budget/budgettest.py')
     {'project': project, 'build': build, 'check': check, 'vpk': vpk, 'audio': audio}[sys.argv[1]]()

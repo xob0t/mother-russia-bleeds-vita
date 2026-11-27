@@ -555,9 +555,29 @@ def send_files(title, entries, record, what):
             connection.quit()
 
 
-def sync(build: Path, title):
+def check_owner(record, what, any_build):
+    """builds/ is shared by every checkout (docs/workflow.md): between your build and your sync another tree's
+    build may have replaced it. A build stamped by another checkout is refused unless --any-build; one from this
+    checkout at another commit than its HEAD now gets a warning. An unstamped build (from before the stamps) is
+    accepted as before."""
+    if not record or 'checkout' not in record:
+        return
+    built = f'{what} was built from {record["checkout"]} at {record.get("commit")} ({record.get("built", "?")})'
+    if not paths.from_here(record):
+        if any_build:
+            log(f'{built}, not from {paths.CHECKOUT}: sending it anyway (--any-build)')
+            return
+        sys.exit(f'{built}, not from this checkout ({paths.CHECKOUT}): another tree built it after you, or you never '
+                 'built. Build again (docs/workflow.md), or pass --any-build to send it anyway')
+    now = paths.head()
+    if now and record.get('commit') and now != record['commit']:
+        log(f'warning: {built}; this checkout is at {now} now')
+
+
+def sync(build: Path, title, any_build=False):
     if not any(build.glob('*.self')):
         sys.exit(f'No PS Vita build in {build}')
+    check_owner(paths.read_stamp(build / paths.STAMP), build, any_build)
     cache = {}
     with contextlib.suppress(OSError, ValueError):
         cache = json.loads(HASH_CACHE.read_text())
@@ -647,9 +667,10 @@ def stream_install(vpk: Path):
         sys.exit(f'Installation failed: {reply or "no reply"}')
 
 
-def install(vpk: Path, thin_mb, full):
+def install(vpk: Path, thin_mb, full, any_build=False):
     if not vpk.is_file():
         sys.exit(f'No VPK at {vpk}')
+    check_owner(paths.read_stamp(vpk.with_name(vpk.name + '.json')), vpk.name, any_build)  # the package stage's
     title = vpk_title(vpk)
     thin = not full and vpk.stat().st_size > thin_mb << 20
     how = ', installing thin (Media/ over FTP)' if thin else ''
@@ -916,6 +937,8 @@ def main():
                         help=f'how long to wait for the vita-device lock (default {LOCK_WAIT_SECONDS})')
     parser.add_argument('--thin-mb', type=int, default=THIN_MB, help='install: a VPK over this goes thin')
     parser.add_argument('--full', action='store_true', help='install: stream the whole VPK however big')
+    parser.add_argument('--any-build', action='store_true',
+                        help="sync, install: send a build another checkout made (it's refused otherwise)")
     parser.add_argument('--any', action='store_true', help='quit: quit whatever app runs')
     parser.add_argument('--show', action='store_true', help='args: print args.txt, change nothing')
     parser.add_argument('--prev', action='store_true', help="log: the run before's log")
@@ -949,9 +972,9 @@ def dispatch(args, rest):
     if args.command == 'status':
         status()
     elif args.command == 'install':
-        install(Path(rest[0]), args.thin_mb, args.full)
+        install(Path(rest[0]), args.thin_mb, args.full, args.any_build)
     elif args.command == 'sync':
-        sync(args.build, args.title)
+        sync(args.build, args.title, args.any_build)
     elif args.command == 'launch':
         launch(args.title)
     elif args.command == 'quit':

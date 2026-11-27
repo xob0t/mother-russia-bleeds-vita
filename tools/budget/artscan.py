@@ -25,7 +25,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/: paths.py
 import paths
 
 EXPORT = paths.WORK / 'rip-5.3.6p5' / 'ExportedProject' / 'Assets'
-OUT = paths.WORK / 'budget' / 'artscale.json'
+# This checkout's own: in a worktree, its artscan never replaces the main checkout's, which seeds the build's
+# texture facts (tools/pipeline/textures.py ARTSCALE).
+OUT = paths.LOCAL_WORK / 'budget' / 'artscale.json'
 VERSION = 2
 RECT = re.compile(r'      rect:\n        serializedVersion: 2\n        x: ([-\d.e]+)\n        y: ([-\d.e]+)\n'
                   r'        width: ([-\d.e]+)\n        height: ([-\d.e]+)')

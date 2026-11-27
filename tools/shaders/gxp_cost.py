@@ -73,7 +73,7 @@ def passes(script):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    parser.add_argument('build', nargs='?', type=Path, default=paths.WORK / 'lighttest' / 'build' / 'psp2')
+    parser.add_argument('build', nargs='?', type=Path, default=paths.LOCAL_WORK / 'lighttest' / 'build' / 'psp2')
     parser.add_argument('--shaders', default=','.join(NAMES))
     args = parser.parse_args()
     import UnityPy
