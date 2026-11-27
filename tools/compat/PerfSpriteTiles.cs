@@ -30,6 +30,12 @@ namespace MrbCompat
             refused.Clear();
         }
 
+        // Whether any sprite is tiled now.
+        public static bool Any
+        {
+            get { return tiled.Count > 0; }
+        }
+
         public static bool IsTile(SpriteRenderer renderer)
         {
             return renderer != null && renderer.name.EndsWith(" (MRB tile)");

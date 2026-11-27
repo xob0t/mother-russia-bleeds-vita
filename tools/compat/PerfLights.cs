@@ -23,6 +23,15 @@ using UnityEngine;
 //        list8     the same with 8
 //   -mrb-light-tiles <units>     with list / list8: lit sprites larger than this are drawn as tiles of at most that
 //                                size, each with its own lights (PerfSpriteTiles.cs); default 0 (off)
+//   -mrb-list-update lazy|game   with list / list8: when a sprite's lights are ranked and written again
+//                                (PerfLightList.cs). lazy (default): when it moved or a light that reaches it changed,
+//                                and only the values that differ; game: the first version, every visible sprite every
+//                                frame while any light moves
+//   -mrb-list-values-hz <hz>     lazy: how often a light's new colour, intensity or range is passed on (15; 0 every frame)
+//   -mrb-list-min <score>        with list / list8: a light must give a sprite more than this to be in its list (default
+//                                0: 1e-4, as before)
+//   -mrb-list-rel <fraction>     with list8: lights after the 4th only if they give at least this fraction of the first's
+//                                score (default 0: all 8)
 //   -mrb-scene-lit <scene=mode,...>  a different -mrb-lit in scenes whose name contains scene (5-2=list8); the
 //                  PS Vita default is DefaultSceneLit (the levels with the most point and spot lights)
 //   -mrb-pixel-lights <n>        QualitySettings.pixelLightCount (the game's Fantastic level has 4)
@@ -102,6 +111,8 @@ namespace MrbCompat
             // -mrb-light-tiles: with list / list8, sprites larger than this are tiled (0 off). Off by default: list8
             // without tiles is what was checked in the real Level 5-2 (build 25); tiles are an option to measure.
             public float tiles = 0f;
+            public string listUpdate = "lazy";
+            public float listValuesHz = 15f, listMin, listRel;
             public float shadowDistance = -1f;
             public string[] words = new string[0];  // all of them, for DiagLights
 
@@ -110,6 +121,8 @@ namespace MrbCompat
                 return "lit=" + lit + " pixel_lights=" + (pixelLights < 0 ? "quality" : pixelLights.ToString()) + " light_mode=" + mode +
                        (scenes != null ? " scenes=" + string.Join(",", scenes) : "") + (names != null ? " names=" + string.Join(",", names) : "") +
                        " types=" + string.Join(",", types) + (cullMask != 0 ? " cull=" + cullText : "") + " min=" + min.ToString(Inv) + " baked=" + baked + " scene_lit=" + (sceneLit.Length > 0 ? sceneLit : "-") + " tiles=" + tiles.ToString(Inv) +
+                       " list_update=" + listUpdate + " list_values_hz=" + listValuesHz.ToString(Inv) +
+                       (listMin > 0f ? " list_min=" + listMin.ToString(Inv) : "") + (listRel > 0f ? " list_rel=" + listRel.ToString(Inv) : "") +
                        (shadowDistance >= 0f ? " shadow_distance=" + shadowDistance.ToString(Inv) : "");
             }
         }
@@ -156,6 +169,10 @@ namespace MrbCompat
             if ((v = Value(words, "-mrb-light-min")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.min = f;
             if ((v = Value(words, "-mrb-light-baked")) != null) s.baked = v.ToLowerInvariant();
             if ((v = Value(words, "-mrb-light-tiles")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.tiles = f;
+            if ((v = Value(words, "-mrb-list-update")) != null) s.listUpdate = v.ToLowerInvariant() == "game" ? "game" : "lazy";
+            if ((v = Value(words, "-mrb-list-values-hz")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listValuesHz = f;
+            if ((v = Value(words, "-mrb-list-min")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listMin = f;
+            if ((v = Value(words, "-mrb-list-rel")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listRel = f;
             if ((v = Value(words, "-mrb-scene-lit")) != null) s.sceneLit = v == "-" || v == "none" ? "" : v.ToLowerInvariant();
             if ((v = Value(words, "-mrb-shadow-distance")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.shadowDistance = f;
             return s;
@@ -262,7 +279,8 @@ namespace MrbCompat
         void LateUpdate()
         {
             if (lit == "list" || lit == "list8")
-                PerfLightList.Tick(lights, litShaders, lit == "list8" ? 8 : 4, settings.tiles);
+                PerfLightList.Tick(lights, litShaders, lit == "list8" ? 8 : 4, settings.tiles, settings.listUpdate != "game",
+                    Mathf.Max(1e-4f, settings.listMin), settings.listRel, settings.listValuesHz);
         }
 
         void ReadLive(bool first)
