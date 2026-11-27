@@ -55,6 +55,8 @@ using Stopwatch = System.Diagnostics.Stopwatch;
 //        game's call. Its Single load of the Loading scene is synchronous, and a synchronous load in Unity 5.3 waits
 //        for every queued asynchronous one, so START froze the menu for what was left of them. At most
 //        30 s (HoldLimit). PS Vita default: on.
+//   -mrb-load-cams on|game    canvases let go of destroyed cameras (ClearDeadCameras, DestroyCamera below).
+//        PS Vita default: on.
 //   -mrb-load-warmup on|off   Shader.WarmupAllShaders() when the new scene has woken, behind the loading screen.
 //   -mrb-load-trace           MRB_LOADT lines: the load's steps with times and free memory, each frame over
 //                             100 ms with the load's progress, gaps over 250 ms between marks on the main thread
@@ -144,6 +146,7 @@ namespace MrbCompat
                 warmup = (Platform.Value("-mrb-load-warmup") ?? "off") == "on";
                 residentMode = Platform.Value("-mrb-load-resident") ?? (Platform.Vita ? "boot" : "off");
                 hold = (Platform.Value("-mrb-load-hold") ?? (Platform.Vita ? "on" : "game")) == "on";
+                cams = (Platform.Value("-mrb-load-cams") ?? (Platform.Vita ? "on" : "game")) == "on";
                 float delay;
                 if (float.TryParse(Platform.Value("-mrb-load-resident-delay") ?? "", NumberStyles.Float, CultureInfo.InvariantCulture, out delay) && delay >= 0f)
                     residentDelay = delay;
@@ -162,7 +165,7 @@ namespace MrbCompat
                 if (trace) PerfLoadTimes.LoadNames();
                 if (iotest) runner.StartCoroutine(PerfLoadIo.Run());
                 Debug.Log("MRB_LOADT settings: priority " + priorityMode + " (game's " + gamePriority + ") keep " + keepMode + " warmup " +
-                          (warmup ? "on" : "off") + " resident " + residentMode + " hold " + (hold ? "on" : "game") +
+                          (warmup ? "on" : "off") + " resident " + residentMode + " hold " + (hold ? "on" : "game") + " cams " + (cams ? "on" : "game") +
                           " upload_slice " + (uploadSlice > 0 ? uploadSlice + " ms" : "game") + " upload_buffer " + (uploadBuffer > 0 ? uploadBuffer + " MB" : "game") +
                           " (game's " + QualitySettings.asyncUploadTimeSlice + " ms, " + QualitySettings.asyncUploadBufferSize + " MB)" + " trace " + (trace ? "on" : "off") + (iotest ? " iotest" : ""));
             }
@@ -275,9 +278,78 @@ namespace MrbCompat
             }
         }
 
+        // -mrb-load-cams on|game (PS Vita default on). A Screen Space - Camera canvas whose camera was destroyed
+        // makes Unity look the camera up in the PersistentManager each frame (PPtr<Camera> -> ReadObject), and that
+        // waits on the manager's lock whenever a background load holds it. The 2026-11-27 stall sample caught the
+        // main thread there for a 5 s frame (UI::Canvas::UpdateCanvasRectTransform -> PPtr<Camera>::operator
+        // Camera* -> PersistentManager::ReadObject -> Mutex::Lock). Two such canvases are the game's:
+        // - Toolbox's (_Global, kept over loads) takes Camera.main at each scene's launch, so on the loading screen
+        //   it points at the old scene's camera;
+        // - GameLoader destroys LoadingCamera, waits a frame, then gives its canvas Camera.main; canvases that
+        //   took Camera.main while LoadingCamera was it keep the dead reference.
+        // on: those references become null (no lookup), on the Loading scene's Awake and when GameLoader destroys
+        // LoadingCamera (DestroyCamera). Such a canvas draws as Screen Space - Overlay either way (a null or a
+        // destroyed camera), so nothing on screen changes. game: the references stay.
+        static bool cams;
+
+        static void ClearDeadCameras(string where)
+        {
+            if (!cams) return;
+            double start = Now;
+            var names = new List<string>();
+            foreach (Canvas canvas in Object.FindObjectsOfType<Canvas>())
+            {
+                if (canvas.renderMode == RenderMode.ScreenSpaceOverlay || canvas.worldCamera != null) continue;
+                canvas.worldCamera = null;
+                names.Add(canvas.name);
+            }
+            if (names.Count > 0 || trace)
+                Debug.Log("MRB_LOADT cams " + where + ": " + names.Count + " canvases' destroyed camera cleared (" + string.Join(", ", names.ToArray()) + ", " +
+                          Ms(Now - start) + " ms)");
+        }
+
+        // GameLoader.LoadNewScene's Object.Destroy(GameObject.Find("LoadingCamera")) (both): the canvases that
+        // use that camera let go of it first.
+        public static void DestroyCamera(Object target)
+        {
+            try
+            {
+                var go = target as GameObject;
+                if (cams && go != null)
+                {
+                    Camera[] cameras = go.GetComponentsInChildren<Camera>(true);
+                    var names = new List<string>();
+                    if (cameras.Length > 0)
+                        foreach (Canvas canvas in Object.FindObjectsOfType<Canvas>())
+                        {
+                            if (canvas.renderMode == RenderMode.ScreenSpaceOverlay) continue;
+                            Camera used = canvas.worldCamera;
+                            if (used == null || Array.IndexOf(cameras, used) < 0) continue;
+                            canvas.worldCamera = null;
+                            names.Add(canvas.name);
+                        }
+                    if (names.Count > 0 || trace)
+                        Debug.Log("MRB_LOADT cams " + go.name + " destroyed: " + names.Count + " canvases let go of it (" + string.Join(", ", names.ToArray()) + ")");
+                }
+            }
+            catch (Exception exception)
+            {
+                Debug.LogError("MRB_LOADT cams failed: " + exception);
+            }
+            Object.Destroy(target);
+        }
+
         // GameLoader.Awake: the Loading scene is up (the old scene is gone, unused assets unloaded).
         public static void LoaderAwake()
         {
+            try
+            {
+                ClearDeadCameras("loader.Awake");
+            }
+            catch (Exception exception)
+            {
+                Debug.LogError("MRB_LOADT cams failed: " + exception);
+            }
             if (!loading) return;
             tLoader = Now;
             if (trace)
