@@ -12,6 +12,8 @@ using UnityEngine;
 // which skips a frame when no particle of that system is in its first second (no emission for 1.1 s: the count
 // hasn't grown) and the last full pass was under 0.25 s ago. The full pass still runs every 0.25 s for the pruning.
 //   -mrb-particle-check skip|game   skip: the PS Vita's default
+//   -mrb-particle-log <s>           an MRB_PARTICLES line every s seconds: the checks run and skipped, and the particles
+//                                   the full passes copied (a full system counts as growing: it never skips)
 namespace MrbCompat
 {
     public static class PerfParticles
@@ -24,11 +26,50 @@ namespace MrbCompat
 
         static readonly Dictionary<int, State> states = new Dictionary<int, State>();
         static int mode = -1;
+        static float logEvery = -1f, nextLog;
+        static int calls, passes, atMax, copied;
+        static readonly HashSet<int> checks = new HashSet<int>();
 
         public static bool Skip(Component check, ParticleSystem system)
         {
-            if (mode < 0) mode = (Platform.Value("-mrb-particle-check") ?? (Platform.Vita ? "skip" : "game")) == "skip" ? 1 : 0;
+            if (mode < 0)
+            {
+                mode = (Platform.Value("-mrb-particle-check") ?? (Platform.Vita ? "skip" : "game")) == "skip" ? 1 : 0;
+                float s;
+                string v = Platform.Value("-mrb-particle-log");
+                logEvery = v != null && float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out s) && s > 0f ? s : 0f;
+            }
+            if (logEvery > 0f) return Counted(check, system, mode == 0 || system == null ? false : Decide(check, system));
             if (mode == 0 || system == null) return false;
+            return Decide(check, system);
+        }
+
+        static bool Counted(Component check, ParticleSystem system, bool skip)
+        {
+            calls++;
+            checks.Add(check.GetInstanceID());
+            if (!skip && system != null)
+            {
+                passes++;
+                int count = system.particleCount;
+                copied += count;
+                if (count >= system.maxParticles) atMax++;
+            }
+            float now = Time.realtimeSinceStartup;
+            if (now >= nextLog)
+            {
+                if (nextLog > 0f)
+                    Debug.Log("MRB_PARTICLES t=" + now.ToString("F0") + " checks=" + checks.Count + " calls=" + calls + " passes=" + passes +
+                              " skipped=" + (calls - passes) + " passes_full=" + atMax + " copied=" + copied + " (" + logEvery + " s)");
+                nextLog = now + logEvery;
+                calls = passes = atMax = copied = 0;
+                checks.Clear();
+            }
+            return skip;
+        }
+
+        static bool Decide(Component check, ParticleSystem system)
+        {
             int id = check.GetInstanceID();
             State state;
             if (!states.TryGetValue(id, out state))

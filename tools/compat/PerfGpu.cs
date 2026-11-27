@@ -181,6 +181,7 @@ namespace MrbCompat
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         public static void Install()
         {
+            PerfSnow.Install();  // the snow tiles (PerfSnow.cs), from the same calls on the PC
             if (instance != null) return;
             try
             {
@@ -551,7 +552,7 @@ namespace MrbCompat
             if (changed > 0) Debug.Log("MRB_GPU particles x" + f.ToString(Inv) + ": " + changed + " more systems (" + particleOriginals.Count + " in all)");
         }
 
-        static ParticleSystem.MinMaxCurve Scaled(ParticleSystem.MinMaxCurve curve, float f)
+        internal static ParticleSystem.MinMaxCurve Scaled(ParticleSystem.MinMaxCurve curve, float f)
         {
             ParticleSystem.MinMaxCurve scaled = curve;
             switch (curve.mode)
