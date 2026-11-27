@@ -305,6 +305,9 @@ namespace MrbCompat
             float limit = DiagFlags.Number("-mrb-scene-timeout", 0f);
             if (limit <= 0f || Now - sceneSince < limit) return;
             sceneSince = Now;  // once per limit, if the end doesn't take
+            // The end took: the level's score screen is up (held by -mrb-score-hold, or waiting for a press).
+            // A second EndLevel there would load a second EndScore over it.
+            if (GameObject.Find("_ScoreManager") != null) return;
             try
             {
                 object manager = DiagGame.Static("GameManager", "current_game_manager");
