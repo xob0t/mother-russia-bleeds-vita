@@ -31,6 +31,12 @@ using UnityEngine;
 //   -mrb-list-skip on|game       with list / list8: on (default) lays each list out by place, and the shader skips a
 //                                group of 4 lights where none reaches the pixel (exactly what they'd add: 0); game: rank
 //                                order, no skipping
+//   -mrb-light-ab <s> -mrb-light-ab-b <flag,value,...>
+//                                every s seconds (from 20 s into a level), the same moment twice: time stopped
+//                                (Time.timeScale 0), a screenshot with the settings in force (<shots>/ab-<n>-a-...),
+//                                then with these flags added (commas for spaces), a second one (-b-), and back. For
+//                                before/after pictures of a lighting change; a test switch (each pair stops the game
+//                                for a few seconds)
 //   -mrb-list-verify on          lazy: check every visible sprite's list against a ranking from scratch each frame
 //                                (counts in MRB_LIGHTS list stats; costs a full ranking, for tests)
 //   -mrb-list-min <score>        with list / list8: a light must give a sprite more than this to be in its list (default
@@ -225,6 +231,49 @@ namespace MrbCompat
             return words.ToArray();
         }
 
+        float nextAb;
+        int abCount;
+        bool abRunning;
+
+        // -mrb-light-ab: see the top.
+        void AbTick()
+        {
+            float every = 0f;
+            string text = Value(settings.words, "-mrb-light-ab");
+            if (text == null || !float.TryParse(text, NumberStyles.Float, Inv, out every) || every <= 0f || abRunning) return;
+            if (scene.IndexOf("Level", StringComparison.OrdinalIgnoreCase) < 0 && scene.IndexOf("Survival", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                nextAb = 0f;
+                return;
+            }
+            float now = Time.realtimeSinceStartup;
+            if (nextAb == 0f) nextAb = now + 20f;
+            if (now < nextAb) return;
+            nextAb = now + every;
+            StartCoroutine(Ab());
+        }
+
+        System.Collections.IEnumerator Ab()
+        {
+            abRunning = true;
+            string flags = (Value(settings.words, "-mrb-light-ab-b") ?? "").Replace(',', ' ');
+            Settings before = settings;
+            float scale = Time.timeScale;
+            Time.timeScale = 0f;
+            string name = "ab-" + (++abCount).ToString("D2") + "-";
+            string where = scene.Replace(' ', '_').Replace('+', '_');
+            for (int i = 0; i < 4; i++) yield return null;
+            DiagShots.Take(name + "a-" + where, "read");
+            for (int i = 0; i < 4; i++) yield return null;
+            Apply(Parse(Merge(before.words, flags)), "ab b");
+            for (int i = 0; i < 6; i++) yield return null;
+            DiagShots.Take(name + "b-" + where, "read");
+            for (int i = 0; i < 4; i++) yield return null;
+            Apply(before, "ab a");
+            Time.timeScale = scale;
+            abRunning = false;
+        }
+
         void Start()
         {
             ReadLive(true);
@@ -282,6 +331,7 @@ namespace MrbCompat
                 FadeLights();
             }
             DiagLights.Tick(lights, Selected);
+            AbTick();
         }
 
         // After the game's Updates (sprites and lights where they'll be drawn): the per-sprite light lists.
