@@ -458,6 +458,15 @@ The earlier workaround flags (`overlay=...+Canvas`) are no longer needed; args.t
 The ~11 s freeze after START (`Characters.Load` reading the fighter synchronously: SergueiPrefab in 10661-11552 ms) is gone too: `Characters.Preload`, called from `PerfLoad.LoaderAwake`, starts `Resources.LoadAsync` of each chosen character's prefab and spawn prefab when the Loading scene starts, and `Load` takes the result (`-mrb-chars-preload off` turns it off).
 Verified on .151 (2026-11-26, menus -> Tutorial with Sergei): the loading screen showed PRESS START, `MRB_CHARACTERS loaded SergueiPrefab in 29 ms (preloaded)`, and the level started at once after START. The Tutorial's load (`MRB_LOAD`) took 30.1 s with the preload in it, with `-mrb-shots 5` stalling about 1.2 s every 5 s.
 
+## Fixed: black score screen after a boss level (found 2026-11-27 by the user on .151, story mode, Level 1-3)
+
+The score screen at the end of a boss, survival or versus level (`GameManager.EndLevel` loads the EndScore scene additively and merges it into the level: `MRB_LIGHTS scene scene=Level 1-3+EndScore`) was black.
+Same cause as the loading screen above: EndLevel fades the level to black first (`FadeInOut.ForceEndScene`, `_Game`'s full-screen Fade at alpha 1), and the score's root canvas (`_ScoreManager/Canvas`, order 1000) is camera-space (`GameScore.Awake` gives it Camera.main). In camera space it draws above the Fade; with `_Game` an overlay (`-mrb-ui-anim ...,overlay`) the Fade covered it.
+The sweeps never saw it: the harness's Start and Next presses go through the score screen in about a second.
+Fix: `PerfUi` converts that canvas to an overlay as well, sorted above every other overlaid canvas (its own 1000 is already above them). Log: `MRB_UI overlay: 1 camera-space canvases drawn as overlay: _ScoreManager/Canvas (order 1000, 1 fitted)`. No cost: the canvas exists only on the score screen, and it is found in the overlay mode's existing scan every 0.25 s. `-mrb-ui-anim hidden,nest` (no overlay) is the fallback, as before.
+Reproduce: `-mrb-level 1-3 -mrb-autoplay -mrb-god -mrb-scene-timeout 15 -mrb-skip off -mrb-score-hold 8 -mrb-shots 1` (docs/diag.md).
+The game's other camera-space canvases (cinematic dialogs, skip prompts) stay camera-space; whether any of them is meant to draw over a black Fade was not checked here.
+
 ## Thread profiler (`-mrb-threads <s>`, PerfThreads.cs + tools/native/clock/prof.c; 2026-11-26)
 
 MRB_PHASES only sees the main thread, and vitacompanion's per-CPU load doesn't say which thread keeps a CPU busy.
