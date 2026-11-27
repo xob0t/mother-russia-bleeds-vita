@@ -496,9 +496,9 @@ partial class MrbRewriter
     // rewired_player.GetButton("Life"), GetButtonDown("Life") and the same for "Berserk" (no GetButtonUp, no
     // read by action id, no read with a computed name: the rewriter finds every Rewired.Player.GetButton*
     // call with one of the two names, wherever it is). After each, the value goes through
-    // TouchZones.Held/Down/Up(value, rewired_player.id, action), which or-s in the zone for Rewired player 1 on
-    // the PS Vita. Hooking the reads, rather than a Rewired custom controller, needs no change to the Input
-    // Manager's data (a custom controller, its maps and an assignment to Player1) and touches nothing else the
+    // TouchZones.Held/Down/Up(value, this, rewired_player.id, action), which or-s in the zone for Rewired's
+    // Player1 (runtime id 0, read from Rewired) on the PS Vita. Hooking the reads, rather than a Rewired custom
+    // controller, needs no change to the Input Manager's data (a custom controller, its maps and an assignment to Player1) and touches nothing else the
     // game reads through Rewired (the menus' navigation, the keyboard remapping screens).
     static readonly Dictionary<string, string> TouchReads = new Dictionary<string, string>
     {
@@ -522,7 +522,7 @@ partial class MrbRewriter
                 Instruction name = call.Previous;
                 var action = name.Operand as string;
                 if (name.OpCode != OpCodes.Ldstr || (action != "Life" && action != "Berserk")) continue;
-                // The receiver: this.<field of type Rewired.Player>, loaded again for its id.
+                // The receiver: this.<field of type Rewired.Player>, loaded again for its id; this goes too (DiagTouch).
                 Instruction load = name.Previous, self = load == null ? null : load.Previous;
                 var field = load == null ? null : load.Operand as FieldReference;
                 if (load == null || self == null || load.OpCode != OpCodes.Ldfld || field == null || field.FieldType.FullName != "Rewired.Player" || self.OpCode != OpCodes.Ldarg_0 || method.IsStatic)
@@ -531,7 +531,7 @@ partial class MrbRewriter
                     continue;
                 }
                 var id = new MethodReference("get_id", module.TypeSystem.Int32, called.DeclaringType) { HasThis = true };
-                InsertAfter(method.Body.GetILProcessor(), call,
+                InsertAfter(method.Body.GetILProcessor(), call, Instruction.Create(OpCodes.Ldarg_0),
                             Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field), Instruction.Create(OpCodes.Callvirt, id),
                             Instruction.Create(OpCodes.Ldstr, action), Instruction.Create(OpCodes.Call, CompatMethod(module, "TouchZones", rule)));
                 Count("touch " + called.Name + "(\"" + action + "\")", 1);

@@ -137,7 +137,15 @@ A finger keeps the zone it started in, so sliding across the middle never presse
 A zone is held while any of its fingers is down, pressed in the first frame it is held, and released in the first frame it isn't.
 The state advances once a frame, at the first read or in its own Update, so all reads in a frame agree.
 The game reads the two actions only in `Player.UpdateHuman`, through four calls: `rewired_player.GetButton("Life")`, `GetButtonDown("Life")` and the same two for Berserk.
-After each call, the value goes through `TouchZones.Held` or `Down(value, rewired_player.id, action)`, which ORs in the zone for Rewired player 1 on the PS Vita, as a second button on the action would.
+After each call, the value goes through `TouchZones.Held` or `Down(value, this, rewired_player.id, action)`, which ORs in the zone for Rewired's Player1 on the PS Vita, as a second button on the action would.
+Player1 is matched by its runtime id, read once from Rewired (`ReInput.players.GetPlayer("Player1").id`, logged as `MRB_TOUCH zones feed Rewired Player1 (id 0)`).
+Rewired numbers its players from 0 at runtime, so Player1 is 0 and Player2 is 1 (`PerfInput` found the same, docs/perf.md).
+Until 2026-11-27 the zones matched id 1, so they fed Player2, whom nobody plays alone: touches logged `MRB_TOUCH Life pressed` but neither healed nor went berserk.
+The first read of each press that the zone makes true is logged (`MRB_TOUCH Life read as pressed by Player1 (GetButtonDown, frame n)`).
+The game injects only when the syringe holds a slot's worth (`drug_quantity >= slot_quantity`), and heals only below full life, as with L2 on the PS4.
+The game also holds injections back where it teaches them: none in the Tutorial and Level 0-1, and in Level 1-1 (before its checkpoint 9) heal only once the camera is past x 3 and Berserk past x 70.
+`-mrb-touch-test` (docs/diag.md) halves the life, fills the syringe and logs the injection.
+On the console (Level 1-2, touches from vitacompanion) a left touch healed 20 to 30 of 40 and used a slot (drug 30 to 20); a right touch turned on `berserk` (drug 20 to 10).
 The pass finds every `Rewired.Player.GetButton*` call with either name, and fails if one of the four is missing.
 A Rewired custom controller fed from the touches would also work, but it needs Input Manager data (a custom controller, its maps, an assignment to Player1).
 It would also reach everything else that reads Rewired, such as the menus.

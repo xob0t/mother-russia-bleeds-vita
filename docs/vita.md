@@ -44,7 +44,7 @@ uv run tools/vita.py crashes --pull
 | `pull [--to dir]` | Copies all of `ux0:data/MRB`, including `shots/`, to `work/vita/pull/<time>`. |
 | `crashes [--pull] [--name N] [--dump FILE]` | Lists the crash dumps in `ux0:data`, newest last. See [Crash dumps](#crash-dumps). |
 | `shot [out.png]` | vitacompanion's system screenshot (default `work/vita/shot.png`). It answers "Error: out of memory." while a Unity game is running, even the cube test, so use it on the home screen only. To see the game, use MrbCompat's own screenshots in `ux0:data/MRB/shots` and `pull`. |
-| `perf`, `do "<chain>"` | vitacompanion's `perf`, or any command chain, for example `do "press cross; wait 100ms; release cross"`. |
+| `perf`, `do "<chain>"` | vitacompanion's `perf`, or any command chain, for example `do "press cross; wait 100ms; release cross"`. `press` also takes `left-stick`/`right-stick <x> <y>` (0-255) and `front-touch`/`rear-touch <slot> <x> <y>` (front: x 0-1919, y 0-1087), released with `release front-touch <slot>`; `help` lists the commands. |
 
 `sync` keeps a record of what it sent in `work/vita/synced-<title>.json`: each file's CRC-32 and size, tied to the console's address.
 A recorded file only counts as present while the console still lists it at the recorded size.
