@@ -122,6 +122,7 @@ Both things are the game's, and the PC copy does the same:
 - **The PC copy, as shipped** (every flag at `game`, `-mrb-level 1-1 -mrb-autoplay -mrb-autoplay-stop 57 -mrb-god -mrb-corpse-trace -mrb-fps 30`, run `work/runs/pcE` in the agent's worktree): the same Freak loops the same two sprites, and its Body goes from y -2.406 to -3.500 in 269 s, the console's curve (-2.406 -> -2.980 in 197 s).
   Shorter PC runs with the PS Vita's physics defaults (`-mrb-max-steps 3 -mrb-fixed-idle 4 -mrb-fixed-cache on -mrb-late-idle 4 -mrb-update-idle 4`) and its other defaults (rig colliders, lookup cache, particle and decor checks, script and UI settings) drift the same (order 240 -> 241 25 s after the body appears, -> 242 about 10 s later, as with the flags at `game`).
   On the PC nobody waits by the body for minutes: the hint says to sample it.
+- **The console, reproduced** (build 20261127-1316-72959840, `-mrb-level 1-1 -mrb-autoplay -mrb-autoplay-stop 57 -mrb-god`, runs `work/perf/runs/cc1-11-pixels` and `cc3-11-shots`): the same Freak appears at 110-112 s, loops `Dying` 835 times and sinks from -2.406 to -3.107 in 218 s (cc1) and to -3.087 in 218 s (cc3), the same curve.
 - Not changed: keeping the body in place would mean zeroing the ground box's vertical velocity of a lying dead enemy in `Character.FixedUpdate`, a change to the game's own behaviour, left to a decision.
 
 ### What the pixel check costs
@@ -129,7 +130,18 @@ Both things are the game's, and the PC copy does the same:
 Until 2026-11-27 each read-back made a 24 KB array (`GetPixels32`, which in 5.3 has no overload that fills an array) and a copy of it, for every still body in every frame: about 100 a second on the console, 29 MB of garbage every 5.5 s, so a 110 ms collection (`MRB_GC cap`) and a 170-200 ms hitch every 5.5 s.
 Now it samples every 3rd pixel with `GetPixel` into three buffers made once per body, at most `-mrb-corpse-pixels-max` (2) bodies a frame, so it makes no garbage of its own.
 On the PC copy at 30 fps by the sampling Freak (11 bodies tracked), the managed heap grew as fast as in a run without the check (a collection every 15-25 s, the game's own), against three collections every 5 s with the old code.
-Each read-back still waits for the GPU: up to two such waits a frame.
+On the console (build 20261127-1316-72959840, Level 1-1 by the sampling Freak, `-mrb-fps-lock off`, from 130 s on, 9 bodies tracked, about one read-back a frame):
+
+| Run | fps median | p10 | ms per frame | `MRB_GC cap` |
+| --- | --: | --: | --: | --- |
+| `cc2-11-off`: no corpse flag | 59.9 | 59.2 | 16.8 | 211, 265, 305 s |
+| `cc3-11-shots`: `-mrb-corpse-trace` (and 2 shots) | 59.6 | 57.4 | 17.2 | |
+| `cc1-11-pixels`: `-mrb-corpse-pixels` | 36.9 | 32.0 | 27.5 | 201, 257, 299 s |
+
+So the garbage is gone (the collections come when the game's own 24 MB is reached, as without the flag; the user's log had one every 5.5 s), and the trace costs nothing measurable.
+What is left is the read-back's wait for the GPU: about 10 ms a frame with one body read a frame, 60 fps down to 37 uncapped.
+Under the 30 FPS LOCK (vsync 2, 33 ms a frame) that may fit in the frame; not measured.
+Reading a corpse only in some frames (3 in a row every n) would cut it further, at the price of catching only some one-frame flickers.
 The trace's own cost is a log line per change; a convulsing body is about 8 lines a second (Body and shadow).
 
 ## A sweep in Vita3K
