@@ -213,6 +213,7 @@ namespace MrbCompat
             DiagShots.Update();
             DiagAutoplay.Update();
             DiagScene.Update();
+            DiagPivot.Update();
             if (quitAfter > 0f && t - started >= quitAfter)
             {
                 quitAfter = -1f;

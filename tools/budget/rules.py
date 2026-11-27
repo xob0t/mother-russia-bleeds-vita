@@ -44,6 +44,7 @@ RGBA16 = 13  # RGBA 4444
 VITA_MAX_TEXTURE = 4096
 MIN_SIZE = 32  # the smallest maxTextureSize Unity offers
 MIN_ART_K = 4  # pixel art scaled up at least this much is stored at one texel per art pixel
+FULL_1X = 512  # 1x-art sprite textures up to this size on a side stay at full size (vita_texture_settings)
 
 # Textures read as data (colour lookup tables, dither and gradient ramps): exact size and colours.
 LOOKUP_DIRS = ('Resources/Instagram/', 'Resources/InstagramFast/', 'Resources/LoFiPalettes/', 'Resources/Misc/',
@@ -268,6 +269,11 @@ def vita_texture_settings(info: TextureInfo, policy: str = 'art', quarter_fx: bo
                                block, texture_bytes(cw, ch, block), f'{k}x pixel art: 1/{k}, padded to POT, compressed')
     prescale = 4 if quarter_fx and info.name in QUARTER_SIZE else 2
     if max(w, h) <= 16:
+        prescale = 1
+    # 1x art (one texel per pixel on the PC: art_scale found no 2x2 blocks) loses real pixels when halved, and the
+    # smaller sprites show it most: the rats, thrown heads, small props. Up to FULL_1X on a side they keep their
+    # size, as DXT like the PC game had them.
+    if info.art_k == 1 and info.sprites and max(w, h) <= FULL_1X:
         prescale = 1
     sw, sh = -(-w // prescale), -(-h // prescale)
     cw, ch = max(4, pot(sw)), max(4, pot(sh))
