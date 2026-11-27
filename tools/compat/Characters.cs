@@ -238,6 +238,7 @@ namespace MrbCompat
         // dropped, so the Single load unloads them.
         public static void Trim(string from, string to)
         {
+            Settle();
             if (!Keep || from != "Menu" || to == "Menu" || to == "Loading") return;
             var chosen = new bool[Prefabs.Length];
             for (int player = 1; player <= 4; player++)
@@ -255,6 +256,27 @@ namespace MrbCompat
                 preloads[i] = preloadSpawns[i] = null;
             }
             if (dropped.Count > 0) Debug.Log("MRB_CHARACTERS dropped " + string.Join(", ", dropped.ToArray()) + " (not chosen) for " + to);
+        }
+
+        // A finished preload's prefab moves to loaded (PerfLoad.Hold, before LoadLevel's Single load). A
+        // ResourceRequest doesn't keep its asset through Resources.UnloadUnusedAssets: a fighter preloaded on the
+        // menu was unloaded by START's Single load, and the level's first read loaded it again synchronously (8.7 s
+        // frozen at PRESS START, 2026-11-27 ex2).
+        public static void Settle()
+        {
+            for (int i = 0; i < Prefabs.Length; i++)
+            {
+                if (preloads[i] != null && preloads[i].isDone)
+                {
+                    if (loaded[i] == null) loaded[i] = preloads[i].asset as GameObject;
+                    preloads[i] = null;
+                }
+                if (preloadSpawns[i] != null && preloadSpawns[i].isDone)
+                {
+                    if (loadedSpawns[i] == null) loadedSpawns[i] = preloadSpawns[i].asset as GameObject;
+                    preloadSpawns[i] = null;
+                }
+            }
         }
 
         static string Names()

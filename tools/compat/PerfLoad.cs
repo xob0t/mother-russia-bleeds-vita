@@ -185,6 +185,7 @@ namespace MrbCompat
             if (resuming)
             {
                 resuming = false;
+                Characters.Settle();
                 return false;
             }
             if (holding)
