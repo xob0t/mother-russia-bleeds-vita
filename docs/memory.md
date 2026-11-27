@@ -82,10 +82,27 @@ The rule, in order:
     - Each sprite is cut out on its own 4x4 grid, because frames in one sheet sit on different grids.
     - The sheet is repacked whenever that gives a smaller power-of-two size.
     - Rects, borders, outlines and `spritePixelsToUnits` are divided by 4. The pivot moves so it stays on the same source texel. Sprites keep their size and place in the world.
-4. **Everything else** (painted art and 2x art) is halved and padded to a power of two with transparent texels on the right and at the top, then compressed: DXT1 if it shipped DXT1 or RGB24, DXT5 otherwise.
+4. **1x art up to 512 px on a side** (a sprite texture in which `art_scale` finds no 2x2 blocks: one texel per pixel on the PC) keeps its size, padded to a power of two and compressed as below, the PC game's own format (`rules.FULL_1X`, 419 textures).
+    - Halving 1x art drops real pixels. `Lab_Rat` (the rats, 452x56) halved and scaled back up missed 3.4% of its drawn pixels by more than 48 levels in a channel; the user saw the rats as "very low-res" on the console (2026-11-27). Of the 1,085 1x textures the rule halved, 492 lose more than 5% of their drawn pixels that way.
+    - Cost: 10-13 MB a scene (the table below has it; the console's free main memory was 139-178 MB in every level of build 28's long run, docs/perf.md). Up to 1024 px would be about 100 MB over the game, too much.
+5. **Everything else** (painted art, 2x art, and 1x art above 512 px) is halved and padded to a power of two with transparent texels on the right and at the top, then compressed: DXT1 if it shipped DXT1 or RGB24, DXT5 otherwise.
     - Sprite rects count from the bottom-left, so they don't move.
     - Optionally (`quarter_fx`), the painted effect sheets in `rules.QUARTER_SIZE` are quartered instead.
-5. A single sprite (`spriteMode 1`) becomes `spriteMode 2` with one sprite at file ID 21300000, the ID Unity gives a single sprite, so references still resolve.
+6. A single sprite (`spriteMode 1`) becomes `spriteMode 2` with one sprite at file ID 21300000, the ID Unity gives a single sprite, so references still resolve.
+
+### Sprite pivots
+
+AssetRipper 2.0.0 writes every single-sprite texture (`spriteMode 1`) of this game with `spritePivot: {x: 0.5, y: 0.5}`.
+A 5.3 Sprite has no `m_Pivot` field (it came in 5.4.2); its pivot is in `m_Offset`, the rect's centre less the pivot in pixels, so pivot = 0.5 + offset / size.
+282 of the export's 1,872 single sprites have another pivot in the game, and every PS Vita build until 2026-11-27 drew them off their place, which the user saw on the console:
+- held weapons: the `*TakenSprite` and `*_Taken` sprites have their pivot at the handle (`BatteTakenSprite` x 0.10: 77 source pixels from the middle);
+- Level 1-1's lab door glass (`Labovitre1`-`3`) and many decor pieces are pivoted at the bottom centre, so they were drawn half their height too low;
+- thrown heads (`*_TETE_Taken`), the characters' pick-up and ground-punched poses, bullets, the rope descents.
+
+Sprite sheets (`spriteMode 2`) keep their pivots in the export: all 12,033 sheet sprites land where the game puts them (checked in world units against the game's data, offset and texture rect).
+`uv run tools/pipeline/sprite_pivots.py` reads the pivots from the installed game with UnityPy and writes `tools/pipeline/sprite_pivots.json` (a sprite named as its texture, rect at the origin, matched by name and size; 2 of them told apart by their pixels). `--check` compares the table with a fresh scan.
+The project stage sets those pivots in the .metas before the texture rule (alignment 9, `spritePivot`), and the transform keeps the pivot on the same source texel (rule 3).
+`-mrb-pivot-test` (docs/diag.md) photographs a held weapon, the 1-1 glass and a rat the same way on the PC copy and on the console.
 
 Why uncompressed for the 4x art: at 1/4 it costs the same memory as DXT5 at 1/2 (`art` and `hlfdxt` in the table below), and it is exact.
 
@@ -169,59 +186,60 @@ All figures are MB. "Other" is the serialized size of every other object, a lowe
 
 | # | Scene | What it is | Textures | PC textures | Vita textures | PC audio | Vita audio | Other | Vita total |
 |---|---|---|--:|--:|--:|--:|--:|--:|--:|
-| - | persistent | GlobalObject, Soundbank, PlayerUI, ... | 398 | 53.5 | 25.2 | 186.4 | 36.1 | 3.6 | 64.9 |
-| 0 | Menu | main menu | 485 | 111.7 | 51.4 | 206.6 | 36.1 | 8.1 | 95.6 |
-| 1 | Tutorial | tutorial | 844 | 318.4 | 142.9 | 187.8 | 36.3 | 8.8 | 188.1 |
-| 2 | Level 0-1 | prologue arena (fight club) | 1007 | 377.8 | 131.7 | 189.9 | 38.4 | 9.7 | 179.8 |
-| 3 | Level 1-Intro | chapter 1 intro (cutscene) | 751 | 225.7 | 98.6 | 188.1 | 37.4 | 7.9 | 144.0 |
-| 4 | Level 1-1 | chapter 1 stage 1 | 1012 | 326.3 | 137.0 | 188.1 | 36.4 | 9.7 | 183.1 |
-| 5 | Level 1-2 | chapter 1 stage 2 | 1013 | 380.4 | 146.8 | 187.8 | 36.3 | 9.6 | 192.8 |
-| 6 | Level 1-3 | chapter 1 boss | 858 | 303.3 | 140.8 | 190.3 | 36.8 | 9.0 | 186.6 |
-| 7 | Level 2-1 | chapter 2 stage 1 | 1110 | 445.7 | 158.3 | 187.8 | 37.3 | 10.3 | 205.9 |
-| 8 | Level 2-2 | chapter 2 stage 2 | 1157 | 463.2 | 153.2 | 187.8 | 36.3 | 10.7 | 200.2 |
-| 9 | Level 2-3 | chapter 2 bosses | 870 | 296.7 | 129.9 | 187.8 | 37.1 | 8.8 | 175.8 |
-| 10 | Level 3-1 | chapter 3 stage 1 | 1163 | 462.0 | 147.9 | 187.8 | 36.3 | 10.8 | 195.0 |
-| 11 | Level 3-2 | chapter 3 stage 2 | 990 | 412.2 | 131.8 | 191.1 | 37.0 | 9.5 | 178.3 |
-| 12 | Level 3-3 | chapter 3 stage 3 | 1055 | 380.9 | 142.3 | 187.8 | 36.3 | 10.2 | 188.8 |
-| 13 | Level 3-4 | chapter 3 boss (pool) | 1015 | 360.7 | 148.1 | 189.7 | 36.7 | 9.8 | 194.5 |
-| 14 | Level 4-1 | chapter 4 stage 1 | 911 | 352.3 | 119.1 | 193.2 | 37.4 | 9.1 | 165.6 |
-| 15 | Level 4-2 | chapter 4 stage 2 | 1030 | 370.4 | 148.7 | 188.0 | 36.4 | 9.8 | 194.9 |
-| 16 | Level 4-3 | chapter 4 stage 3 | 1057 | 396.8 | 161.9 | 190.3 | 38.0 | 10.2 | 210.1 |
-| 17 | Level 4-4 | chapter 4 boss (train) | 960 | 328.5 | 133.4 | 189.9 | 36.7 | 9.6 | 179.7 |
-| 18 | Level 5-1 | chapter 5 stage 1 | 828 | 336.6 | 109.2 | 188.0 | 36.4 | 8.5 | 154.0 |
-| 19 | Level 5-2 | chapter 5 stage 2 | 1078 | 518.6 | 145.1 | 188.6 | 36.5 | 10.0 | 191.6 |
-| 20 | Level 5-3 | chapter 5 stage 3 | 885 | 316.4 | 122.9 | 189.6 | 36.7 | 9.2 | 168.8 |
-| 21 | Level 5-4 | chapter 5 stage 4 | 1010 | 482.0 | 138.0 | 189.2 | 36.6 | 9.6 | 184.2 |
-| 22 | Level 5-5 | chapter 5 boss (butcher) | 920 | 340.7 | 135.2 | 192.7 | 37.3 | 9.5 | 182.0 |
-| 23 | Level 6-1 | chapter 6 stage 1 | 1138 | 421.5 | 161.8 | 187.8 | 36.3 | 10.8 | 208.9 |
-| 24 | Level 6-2 | chapter 6 stage 2 | 1086 | 367.6 | 151.7 | 187.8 | 36.3 | 10.6 | 198.7 |
-| 25 | Level 6-3 | chapter 6 boss (tyrant) | 920 | 322.9 | 133.4 | 188.1 | 36.4 | 9.2 | 178.9 |
-| 26 | Level 7-1 | chapter 7 stage 1 | 988 | 421.4 | 137.1 | 188.5 | 37.1 | 9.6 | 183.9 |
-| 27 | Level 7-2 | chapter 7 stage 2 | 815 | 249.7 | 104.3 | 188.4 | 36.4 | 8.4 | 149.2 |
-| 28 | Level 7-3 | chapter 7 arena + boss | 1002 | 366.6 | 155.3 | 193.8 | 37.5 | 10.6 | 203.5 |
-| 29 | Level 7-4 | chapter 7 ending (cutscene) | 762 | 248.9 | 102.9 | 190.4 | 36.8 | 8.4 | 148.1 |
-| 30 | Level 8-1 | chapter 8 stage 1 | 1137 | 441.5 | 153.2 | 194.8 | 37.0 | 10.9 | 201.1 |
-| 31 | Level 8-2 | chapter 8 stage 2 | 1068 | 436.9 | 149.3 | 189.8 | 36.7 | 10.4 | 196.4 |
-| 32 | Level 8-3 | chapter 8 stage 3 | 1029 | 412.6 | 137.9 | 187.8 | 36.3 | 9.9 | 184.1 |
-| 33 | Level 8-4 | chapter 8 stage 4 | 1152 | 460.3 | 154.2 | 189.5 | 36.7 | 11.1 | 202.0 |
-| 34 | Level 8-5 | chapter 8 Nekro room | 856 | 335.9 | 141.9 | 216.5 | 36.6 | 10.0 | 188.5 |
-| 35 | Level 8-6 | ending (cutscene) | 758 | 226.9 | 98.9 | 208.0 | 36.3 | 8.0 | 143.2 |
-| 36 | Survival 0 | survival arena 0 | 993 | 311.6 | 126.6 | 187.8 | 37.2 | 9.6 | 173.3 |
-| 37 | Survival 1 | survival arena 1 | 1054 | 357.8 | 141.4 | 187.8 | 36.3 | 10.4 | 188.2 |
-| 38 | Survival 2 | survival arena 2 | 1021 | 425.1 | 139.5 | 187.8 | 36.3 | 9.9 | 185.7 |
-| 39 | Survival 3 | survival arena 3 | 1005 | 425.7 | 126.9 | 187.8 | 36.3 | 9.8 | 173.0 |
-| 40 | Survival 4 | survival arena 4 | 1063 | 402.5 | 164.2 | 190.3 | 38.0 | 10.2 | 212.4 |
-| 41 | Survival 5 | survival arena 5 | 1039 | 495.6 | 140.3 | 187.8 | 36.3 | 10.0 | 186.6 |
-| 42 | Survival 6 | survival arena 6 | 997 | 353.8 | 136.4 | 220.4 | 36.3 | 9.8 | 182.4 |
-| 43 | Survival 7 | survival arena 7 | 960 | 302.5 | 122.5 | 187.8 | 36.3 | 9.6 | 168.4 |
-| 44 | Survival 8 | survival arena 8 | 987 | 392.2 | 132.6 | 187.8 | 36.3 | 9.5 | 178.5 |
-| 45 | Survival 9 | survival arena 9 | 813 | 257.3 | 106.0 | 187.8 | 36.3 | 8.8 | 151.2 |
-| 46 | EndScore | score screen (additive) | 472 | 120.6 | 42.8 | 187.1 | 36.5 | 3.9 | 83.2 |
-| 47 | Credits | credits | 426 | 74.2 | 30.1 | 206.7 | 36.1 | 3.8 | 70.0 |
-| 48 | Loading | loading screen (stays, merged) | 425 | 73.2 | 29.6 | 186.5 | 36.1 | 3.8 | 69.5 |
+| - | persistent | GlobalObject, Soundbank, PlayerUI, ... | 398 | 53.5 | 30.8 | 186.4 | 36.1 | 3.6 | 70.5 |
+| 0 | Menu | main menu | 485 | 111.7 | 57.7 | 206.6 | 36.1 | 8.1 | 101.8 |
+| 1 | Tutorial | tutorial | 844 | 318.4 | 153.5 | 187.8 | 36.3 | 8.8 | 198.7 |
+| 2 | Level 0-1 | prologue arena (fight club) | 1007 | 377.8 | 143.1 | 189.9 | 38.4 | 9.7 | 191.2 |
+| 3 | Level 1-Intro | chapter 1 intro (cutscene) | 751 | 225.7 | 108.6 | 188.1 | 37.4 | 7.9 | 153.9 |
+| 4 | Level 1-1 | chapter 1 stage 1 | 1012 | 326.3 | 149.3 | 188.1 | 36.4 | 9.7 | 195.4 |
+| 5 | Level 1-2 | chapter 1 stage 2 | 1013 | 380.4 | 159.0 | 187.8 | 36.3 | 9.6 | 204.9 |
+| 6 | Level 1-3 | chapter 1 boss | 858 | 303.3 | 151.6 | 190.3 | 36.8 | 9.0 | 197.4 |
+| 7 | Level 2-1 | chapter 2 stage 1 | 1110 | 445.7 | 171.4 | 187.8 | 37.3 | 10.3 | 219.0 |
+| 8 | Level 2-2 | chapter 2 stage 2 | 1157 | 463.2 | 166.4 | 187.8 | 36.3 | 10.7 | 213.4 |
+| 9 | Level 2-3 | chapter 2 bosses | 870 | 296.7 | 140.5 | 187.8 | 37.1 | 8.8 | 186.4 |
+| 10 | Level 3-1 | chapter 3 stage 1 | 1163 | 462.0 | 160.6 | 187.8 | 36.3 | 10.8 | 207.7 |
+| 11 | Level 3-2 | chapter 3 stage 2 | 990 | 412.2 | 143.2 | 191.1 | 37.0 | 9.5 | 189.8 |
+| 12 | Level 3-3 | chapter 3 stage 3 | 1055 | 380.9 | 153.8 | 187.8 | 36.3 | 10.2 | 200.3 |
+| 13 | Level 3-4 | chapter 3 boss (pool) | 1015 | 360.7 | 158.8 | 189.7 | 36.7 | 9.8 | 205.3 |
+| 14 | Level 4-1 | chapter 4 stage 1 | 911 | 352.3 | 130.2 | 193.2 | 37.4 | 9.1 | 176.8 |
+| 15 | Level 4-2 | chapter 4 stage 2 | 1030 | 370.4 | 160.4 | 188.0 | 36.4 | 9.8 | 206.6 |
+| 16 | Level 4-3 | chapter 4 stage 3 | 1057 | 396.8 | 174.2 | 190.3 | 38.0 | 10.2 | 222.4 |
+| 17 | Level 4-4 | chapter 4 boss (train) | 960 | 328.5 | 145.2 | 189.9 | 36.7 | 9.6 | 191.5 |
+| 18 | Level 5-1 | chapter 5 stage 1 | 828 | 336.6 | 120.2 | 188.0 | 36.4 | 8.5 | 165.0 |
+| 19 | Level 5-2 | chapter 5 stage 2 | 1078 | 518.6 | 158.5 | 188.6 | 36.5 | 10.0 | 205.0 |
+| 20 | Level 5-3 | chapter 5 stage 3 | 885 | 316.4 | 135.2 | 189.6 | 36.7 | 9.2 | 181.1 |
+| 21 | Level 5-4 | chapter 5 stage 4 | 1010 | 482.0 | 152.1 | 189.2 | 36.6 | 9.6 | 198.3 |
+| 22 | Level 5-5 | chapter 5 boss (butcher) | 920 | 340.7 | 147.7 | 192.7 | 37.3 | 9.5 | 194.4 |
+| 23 | Level 6-1 | chapter 6 stage 1 | 1138 | 421.5 | 175.2 | 187.8 | 36.3 | 10.8 | 222.3 |
+| 24 | Level 6-2 | chapter 6 stage 2 | 1086 | 367.6 | 164.4 | 187.8 | 36.3 | 10.6 | 211.4 |
+| 25 | Level 6-3 | chapter 6 boss (tyrant) | 920 | 322.9 | 144.8 | 188.1 | 36.4 | 9.2 | 190.4 |
+| 26 | Level 7-1 | chapter 7 stage 1 | 988 | 421.4 | 148.7 | 188.5 | 37.1 | 9.6 | 195.4 |
+| 27 | Level 7-2 | chapter 7 stage 2 | 815 | 249.7 | 114.3 | 188.4 | 36.4 | 8.4 | 159.2 |
+| 28 | Level 7-3 | chapter 7 arena + boss | 1002 | 366.6 | 166.9 | 193.8 | 37.5 | 10.6 | 215.0 |
+| 29 | Level 7-4 | chapter 7 ending (cutscene) | 762 | 248.9 | 113.0 | 190.4 | 36.8 | 8.4 | 158.1 |
+| 30 | Level 8-1 | chapter 8 stage 1 | 1137 | 441.5 | 165.7 | 194.8 | 37.0 | 10.9 | 213.6 |
+| 31 | Level 8-2 | chapter 8 stage 2 | 1068 | 436.9 | 161.7 | 189.8 | 36.7 | 10.4 | 208.8 |
+| 32 | Level 8-3 | chapter 8 stage 3 | 1029 | 412.6 | 150.9 | 187.8 | 36.3 | 9.9 | 197.1 |
+| 33 | Level 8-4 | chapter 8 stage 4 | 1152 | 460.3 | 167.1 | 189.5 | 36.7 | 11.1 | 215.0 |
+| 34 | Level 8-5 | chapter 8 Nekro room | 856 | 335.9 | 152.3 | 216.5 | 36.6 | 10.0 | 198.9 |
+| 35 | Level 8-6 | ending (cutscene) | 758 | 226.9 | 108.9 | 208.0 | 36.3 | 8.0 | 153.2 |
+| 36 | Survival 0 | survival arena 0 | 993 | 311.6 | 137.9 | 187.8 | 37.2 | 9.6 | 184.6 |
+| 37 | Survival 1 | survival arena 1 | 1054 | 357.8 | 153.6 | 187.8 | 36.3 | 10.4 | 200.3 |
+| 38 | Survival 2 | survival arena 2 | 1021 | 425.1 | 152.0 | 187.8 | 36.3 | 9.9 | 198.2 |
+| 39 | Survival 3 | survival arena 3 | 1005 | 425.7 | 138.4 | 187.8 | 36.3 | 9.8 | 184.5 |
+| 40 | Survival 4 | survival arena 4 | 1063 | 402.5 | 176.5 | 190.3 | 38.0 | 10.2 | 224.7 |
+| 41 | Survival 5 | survival arena 5 | 1039 | 495.6 | 154.6 | 187.8 | 36.3 | 10.0 | 200.9 |
+| 42 | Survival 6 | survival arena 6 | 997 | 353.8 | 149.0 | 220.4 | 36.3 | 9.8 | 195.1 |
+| 43 | Survival 7 | survival arena 7 | 960 | 302.5 | 134.1 | 187.8 | 36.3 | 9.6 | 179.9 |
+| 44 | Survival 8 | survival arena 8 | 987 | 392.2 | 144.9 | 187.8 | 36.3 | 9.5 | 190.8 |
+| 45 | Survival 9 | survival arena 9 | 813 | 257.3 | 116.2 | 187.8 | 36.3 | 8.8 | 161.3 |
+| 46 | EndScore | score screen (additive) | 472 | 120.6 | 49.6 | 187.1 | 36.5 | 3.9 | 90.0 |
+| 47 | Credits | credits | 426 | 74.2 | 36.9 | 206.7 | 36.1 | 3.8 | 76.8 |
+| 48 | Loading | loading screen (stays, merged) | 425 | 73.2 | 36.4 | 186.5 | 36.1 | 3.8 | 76.3 |
 
 Every scene fits the 250 MB.
-The heaviest are Survival 4 (212 MB), Level 4-3 (210), Level 6-1 (209), Level 2-1 (206), Level 7-3 (204) and Level 8-4 (202).
+The heaviest are Survival 4 (225 MB), Level 4-3 (222), Level 6-1 (222), Level 2-1 (219), Level 7-3 (215) and Level 8-4 (215).
+The 1x rule (rule 4, 2026-11-27) added 10-13 MB to every scene (Survival 4 was 212 MB before it).
 
 Their biggest textures:
 
@@ -230,13 +248,13 @@ Their biggest textures:
 - Level 2-1: `MurReflets`, 8 MB.
 - Level 7-3: the bear boss's painted sheets, `Ours_*`, 4 MB each.
 
-Textures alone come to 99-164 MB a level, so 20-85 MB of them sit in main memory once CDRAM is full.
+Textures alone come to 109-176 MB a level, so 30-95 MB of them sit in main memory once CDRAM is full.
 
 ### If a level doesn't fit on the console
 
 In order of cost to the picture:
 
-1. `--quarter-fx`, the painted effect sheets at 1/4: `Explosion`, `Explosion2`, `Molotov`, `TonneauxFeu`, `TasFlammes`, `TasDechets`, `ChuteDechets`, `Table_Destruction`, `BossMachine1_Reflets` and `Anime_PluieVitres`. That takes 6 MB off Levels 4-3, 6-1 and Survival 4. Survival 4 becomes the worst at 206 MB.
+1. `--quarter-fx`, the painted effect sheets at 1/4: `Explosion`, `Explosion2`, `Molotov`, `TonneauxFeu`, `TasFlammes`, `TasDechets`, `ChuteDechets`, `Table_Destruction`, `BossMachine1_Reflets` and `Anime_PluieVitres`. That takes 6 MB off Levels 4-3, 6-1 and Survival 4. Level 2-1 becomes the worst at 219 MB.
 2. Mono sound effects. `forceToMono` on the Soundbank's clips takes 36 MB down to 18 MB in every scene.
 3. GlobalObject keeps all 16 controller screens (`EcranControls_*`: Xbox and PS4 in 8 languages) (7 MB on the Vita) and the menu backgrounds (3.5 MB) loaded in every level. The PS4 ones for the chosen language are enough.
 4. Pixel art as DXT5 at 1/4 (`art-dxt`) saves 18-59 MB a level, at the cost of the DXT errors measured above.

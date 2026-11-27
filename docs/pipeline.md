@@ -45,6 +45,7 @@ The export is mirrored into `work/mrb-5.3.6p5-vita`, and the generated files (th
 - **Textures** follow the memory-budget agent's rules (`tools/budget/rules.py`, `sheet.py`; docs/memory.md), applied by `tools/pipeline/textures.py`.
   - Per texture: `rules.TextureInfo` → `rules.vita_texture_settings` → `sheet.transform_texture` if the plan changes the image → `sheet.apply_settings` on the .meta.
   - Pixel art goes to one texel per art pixel and is repacked. Painted art is halved. Both are padded to power-of-two sides so the importer gives them DXT.
+  - Before the rule, the 282 single sprites whose pivot the export lost get the game's (`tools/pipeline/sprite_pivots.json`, docs/memory.md). The pivot is part of a transformed image's cache key.
   - The facts behind `TextureInfo` (the art-scale test, about 20 minutes for all images) are cached in `work/budget-texinfo.json`, keyed by the image's size and date and the .meta's hash. A miss is seeded from the budget agent's `work/budget/artscale.json` when the sizes match.
   - Transformed images are cached in `work/budget-textures`.
   - Two worker processes at below-normal priority.
