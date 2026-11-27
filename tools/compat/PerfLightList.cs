@@ -62,7 +62,8 @@ namespace MrbCompat
             public bool visible;  // last frame
             public readonly Candidate[] picked = new Candidate[8];  // the chosen lights' records
             public float[] written;  // the values last set (vals' layout), null before the first write
-            public readonly List<Candidate> reach = new List<Candidate>();  // lazy: every light that scored over the floor then
+            public readonly List<Candidate> reach = new List<Candidate>();
+            public bool stale;  // -mrb-list-slice: lights that reach it moved since its last ranking  // lazy: every light that scored over the floor then
         }
 
         static readonly List<Candidate> candidates = new List<Candidate>();
@@ -92,6 +93,14 @@ namespace MrbCompat
         // in live's order: any other light scored at most the floor then and hasn't changed, so the ranking is the
         // full one's. lazy-full ranks over every light (to compare).
         public static bool Incremental = true;
+        // -mrb-list-slice <n> (lazy): a sprite whose list changes only because lights moved (not itself, not the set of
+        // lights) is ranked and written on every n-th frame, its turn by its index; in between it is marked stale, and its
+        // turn ranks it over every light (the frames it skipped moved lights too). 1: every frame, exact.
+        public static int Slice = 1;
+        // -mrb-list-refresh <s>: how often the scene's sprites are searched for new lit ones (FindObjectsOfType, 7.5-8.5
+        // ms on the console); 1 s by default. A new lit sprite is lit by Unity's 8 lights per vertex until found.
+        public static float Refresh = 1f;
+        static int sliceFrame;
         static readonly List<Candidate> union = new List<Candidate>();
         static int unionStamp;
         static readonly HashSet<int> unlit = new HashSet<int>();
@@ -555,7 +564,7 @@ namespace MrbCompat
             }
             if (now >= nextRefresh)
             {
-                nextRefresh = now + 1f;
+                nextRefresh = now + Refresh;
                 part.Reset();
                 part.Start();
                 RefreshTargets(litShaders, tileSize, lazy);
@@ -657,6 +666,7 @@ namespace MrbCompat
 
         static void UpdateLazy(float now, int perSprite, float floor, float relative, float valuesHz)
         {
+            sliceFrame++;
             bool values = valuesHz <= 0f || now >= nextValues;
             if (values && valuesHz > 0f) nextValues = now + 1f / valuesHz;
             movedSum += moved.Count;
@@ -677,6 +687,15 @@ namespace MrbCompat
                             !Same(target.bounds.extents, bounds.extents);
                 bool rank = full;
                 target.visible = true;
+                // -mrb-list-slice: off its turn, a sprite already stale needs no checks; on its turn a stale one is ranked
+                // over every light.
+                bool turn = Slice <= 1 || (sliceFrame + i) % Slice == 0;
+                if (!full && !turn && target.stale) continue;
+                if (!full && turn && target.stale)
+                {
+                    full = true;
+                    rank = true;
+                }
                 Box box = new Box(bounds, layer);
                 for (int m = 0; !rank && m < moved.Count; m++)
                 {
@@ -690,6 +709,12 @@ namespace MrbCompat
                     Candidate c = pendingValues[m];
                     if (Chosen(target, c) || Score(c, ref box) > floor) rank = true;
                 }
+                if (rank && !full && !turn)
+                {
+                    target.stale = true;
+                    continue;
+                }
+                if (rank) target.stale = false;
                 int found;
                 long start = System.Diagnostics.Stopwatch.GetTimestamp();
                 if (rank && (full || !Incremental))

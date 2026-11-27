@@ -38,11 +38,15 @@ using UnityEngine;
 //                                (Time.timeScale 0), a screenshot with the settings in force (<shots>/ab-<n>-a-...),
 //                                then with these flags added (commas for spaces), a second one (-b-), and back. For
 //                                before/after pictures of a lighting change; a test switch (each pair stops the game
-//                                for a few seconds)
+//                                for a few seconds). Several variants separated by |: one shot each (-b1-, -b2-)
 //   -mrb-light-alt <s> -mrb-light-alt-b <flag,value,...>
 //                                in a level, every s seconds between the settings in force (a) and those with these
 //                                flags added (b, commas for spaces), logging MRB_LIGHTS alt a|b: an A/B over the same
-//                                stretch of a level (tools/perf_alt.py groups the heartbeats). For timing runs
+//                                stretch of a level (tools/perf_alt.py groups the heartbeats). For timing runs. Several
+//                                variants separated by | go a, b1, a, b2, ... (alt b1, alt b2)
+//   -mrb-list-slice <n>          lazy: a sprite whose list changes only because lights moved is updated on every n-th frame
+//                                (round robin) rather than each frame; default 1. Moving pools lag by up to n - 1 frames
+//   -mrb-list-refresh <s>        how often the scene is searched for new lit sprites (1 s; the search takes 7.5-8.5 ms)
 //   -mrb-list-verify on          lazy: check every visible sprite's list against a ranking from scratch each frame
 //                                (counts in MRB_LIGHTS list stats; costs a full ranking, for tests)
 //   -mrb-list-min <score>        with list / list8: a light must give a sprite more than this to be in its list (default
@@ -131,6 +135,8 @@ namespace MrbCompat
             public string listUpdate = "lazy";
             public float listValuesHz = 15f, listMin, listRel;
             public bool listVerify;
+            public int listSlice = 1;
+            public float listRefresh = 1f;
             public string listSkip = "on";
             public float shadowDistance = -1f;
             public string[] words = new string[0];  // all of them, for DiagLights
@@ -141,7 +147,7 @@ namespace MrbCompat
                        (scenes != null ? " scenes=" + string.Join(",", scenes) : "") + (names != null ? " names=" + string.Join(",", names) : "") +
                        " types=" + string.Join(",", types) + (cullMask != 0 ? " cull=" + cullText : "") + " min=" + min.ToString(Inv) + " baked=" + baked + " scene_lit=" + (sceneLit.Length > 0 ? sceneLit : "-") + " tiles=" + tiles.ToString(Inv) +
                        " list_update=" + listUpdate + " list_skip=" + listSkip + " list_values_hz=" + listValuesHz.ToString(Inv) +
-                       (listVerify ? " list_verify=on" : "") + (listMin > 0f ? " list_min=" + listMin.ToString(Inv) : "") + (listRel > 0f ? " list_rel=" + listRel.ToString(Inv) : "") +
+                       (listSlice > 1 ? " list_slice=" + listSlice : "") + (listRefresh != 1f ? " list_refresh=" + listRefresh.ToString(Inv) : "") + (listVerify ? " list_verify=on" : "") + (listMin > 0f ? " list_min=" + listMin.ToString(Inv) : "") + (listRel > 0f ? " list_rel=" + listRel.ToString(Inv) : "") +
                        (shadowDistance >= 0f ? " shadow_distance=" + shadowDistance.ToString(Inv) : "");
             }
         }
@@ -191,6 +197,8 @@ namespace MrbCompat
             if ((v = Value(words, "-mrb-list-update")) != null) s.listUpdate = v.ToLowerInvariant() == "game" ? "game" : v.ToLowerInvariant() == "lazy-full" ? "lazy-full" : "lazy";
             if ((v = Value(words, "-mrb-list-values-hz")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listValuesHz = f;
             if ((v = Value(words, "-mrb-list-skip")) != null) s.listSkip = v.ToLowerInvariant() == "game" ? "game" : "on";
+            if ((v = Value(words, "-mrb-list-refresh")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listRefresh = Math.Max(0.1f, f);
+            if ((v = Value(words, "-mrb-list-slice")) != null && int.TryParse(v, NumberStyles.Integer, Inv, out n)) s.listSlice = Math.Max(1, n);
             if ((v = Value(words, "-mrb-list-verify")) != null) s.listVerify = v.ToLowerInvariant() == "on";
             if ((v = Value(words, "-mrb-list-min")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listMin = f;
             if ((v = Value(words, "-mrb-list-rel")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listRel = f;
@@ -241,6 +249,7 @@ namespace MrbCompat
         int abCount;
         bool abRunning;
         Settings altBase;  // -mrb-light-alt's a while b is in force
+        int altVariant = -1;
         float nextAlt;
 
         // -mrb-light-alt: see the top.
@@ -261,8 +270,11 @@ namespace MrbCompat
             nextAlt = now + every;
             if (altBase == null)
             {
+                // the next variant: -mrb-light-alt-b holds one, or several separated by |
+                string[] variants = (Value(settings.words, "-mrb-light-alt-b") ?? "").Split('|');
+                altVariant = (altVariant + 1) % variants.Length;
                 altBase = settings;
-                Apply(Parse(Merge(altBase.words, (Value(altBase.words, "-mrb-light-alt-b") ?? "").Replace(',', ' '))), "alt b");
+                Apply(Parse(Merge(altBase.words, variants[altVariant].Replace(',', ' '))), variants.Length > 1 ? "alt b" + (altVariant + 1) : "alt b");
             }
             else
             {
@@ -293,7 +305,7 @@ namespace MrbCompat
         System.Collections.IEnumerator Ab()
         {
             abRunning = true;
-            string flags = (Value(settings.words, "-mrb-light-ab-b") ?? "").Replace(',', ' ');
+            string[] variants = (Value(settings.words, "-mrb-light-ab-b") ?? "").Split('|');
             Settings before = settings;
             float scale = Time.timeScale;
             Time.timeScale = 0f;
@@ -301,12 +313,15 @@ namespace MrbCompat
             string where = scene.Replace(' ', '_').Replace('+', '_');
             for (int i = 0; i < 4; i++) yield return null;
             DiagShots.Take(name + "a-" + where, "read");
-            for (int i = 0; i < 4; i++) yield return null;
-            Apply(Parse(Merge(before.words, flags)), "ab b");
-            for (int i = 0; i < 6; i++) yield return null;
-            DiagShots.Take(name + "b-" + where, "read");
-            for (int i = 0; i < 4; i++) yield return null;
-            Apply(before, "ab a");
+            for (int v = 0; v < variants.Length; v++)
+            {
+                for (int i = 0; i < 4; i++) yield return null;
+                Apply(Parse(Merge(before.words, variants[v].Replace(',', ' '))), "ab b");
+                for (int i = 0; i < 6; i++) yield return null;
+                DiagShots.Take(name + (variants.Length > 1 ? "b" + (v + 1) : "b") + "-" + where, "read");
+                for (int i = 0; i < 4; i++) yield return null;
+                Apply(before, "ab a");
+            }
             Time.timeScale = scale;
             abRunning = false;
         }
@@ -386,6 +401,8 @@ namespace MrbCompat
                 PerfLightList.Verify = settings.listVerify;
                 PerfLightList.Skip = settings.listSkip != "game";
                 PerfLightList.Incremental = settings.listUpdate != "lazy-full";
+                PerfLightList.Slice = settings.listSlice;
+                PerfLightList.Refresh = settings.listRefresh;
                 PerfLightList.Tick(lights, litShaders, lit == "list8" ? 8 : 4, settings.tiles, settings.listUpdate != "game",
                     Mathf.Max(1e-4f, settings.listMin), settings.listRel, settings.listValuesHz);
             }
