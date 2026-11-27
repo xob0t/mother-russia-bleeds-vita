@@ -514,3 +514,187 @@ Runs `work/sp/flow*.log` (`work/sp/flow.sh`: title START, STORY, Tutorial, join,
 - **8.5 s frozen title screen.** `-mrb-load-resident boot` started its six loads on the menu's second frame; something there loads synchronously and waited for PlayerUI (8.5-8.9 s of the 12 s). `-mrb-load-resident-delay 5` (now the default) starts them 5 s later: no menu frame over 100 ms while they load, START and STORY pressed meanwhile (`t5` against `t0`).
 - **Menu to Tutorial** (`flow2`, before the delay default): request to awake 14.5 s (20.9 s in the first run, with the 9 s wait and screenshots). The loading screen still draws only a few frames: 0.9 s for the Single load, then frames of 6.8, 3.1, 1.3, 0.8 and 0.7 s while Unity integrates the level (no script in them), then 1.2 s after the awake. Those are the engine's; less to load (textures) is what shortens them.
 - PlayerUI alone takes 8.5-8.9 s to load in the background: a lead for the HUD's textures.
+
+## Sweep and ranking toward 60 fps (2026-11-27, console .151)
+
+Measurement only, no code change.
+Every run is uncapped (`-mrb-fps-lock off`: the save on .151 has the 30 FPS LOCK on), at the defaults as shipped, ARM 444 / GPU 222 / crossbar 166, with `-mrb-autoplay -mrb-god -mrb-heartbeat 2 -mrb-phases -mrb-threads 5` and no screenshots.
+The build each run measured was read on the console at the start of the run's lock hold (`work/perf/sw-1127/which_build.py` compares the console's global-metadata.dat with each VPK's); no run straddles an install:
+- `sw1127-a`: 20261127-0432-edc14e01;
+- `sw1127-b`, `ab1127-32`, `ab1127-22`, `st1127-11-load`: 20261127-0514-f4b1c9b8 (installed by the flicker agent at 05:14);
+- `ab1127-32b`, `ab1127-52`, `ab1127-22hz`, `st1127-sw2`, `ab1127-31`, `ab1127-85`, `ab1127-85g`: 20261127-0539-14ccd93c (installed between 06:32 and 06:33).
+
+f4b1c9b8 and 14ccd93c only add flag-gated diagnostics to edc14e01 (DiagCorpses: `-mrb-corpse-trace`, `-mrb-burst`).
+Level 3-2, measured on all three builds, agrees within 1 fps.
+Scripts and logs are in `work/perf/sw-1127/`: `analyze.py` gives each scene's distribution and its slow beats, `segments.py` the medians of the live-switched windows. The runs are in `work/perf/runs/<name>`.
+
+### Per level
+
+`sw1127-a` (`-mrb-sweep 75`: Tutorial, 1-1, 2-1, 3-2, 4-3, 5-2) and `sw1127-b` (5-5, 6-1, 7-1, 8-1, 8-5, 2-2, 3-1), both with `-mrb-load-trace`.
+The columns:
+- fps: the median (p10) of the 2-s beats from 4 s after the start;
+- missed vsyncs: 1 - frames / (60 x play time);
+- p95: MRB_SWEEP's frame-time p95 (1 ms steps);
+- main: Unity_main_thread's share of CPU 0 (MRB_THREADS, median of the 5-s windows);
+- the phases: ms, medians of the beats.
+
+| Scene | build 28 | 2026-11-26 | **now** fps (p10) | missed vsyncs | p95 ms | main % | fixed+physics | update | late | prerender | render | limited by |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| Tutorial | 59.4 | - | **59.9** (59.7) | 6% | 22 | 62 | 1.1 | 2.7 | 1.6 | 7.3 | 2.1 | - |
+| Level 1-1 | 46.3 | 59.5 (45.7) | **59.0** (47.7) | 7% | 31 | 84 | 1.4 | 4.2 | 1.9 | 4.7 | 2.7 | CPU in fights |
+| Level 2-1 | 40.4 | - | **59.8** (58.9) | 2% | 28 | 80 | 2.0 | 4.1 | 2.0 | 4.3 | 1.7 | - |
+| Level 2-2 | 12.5 (long28, shots) | - | **22.2** (17.5) | 59% | 68 | 98 | 14.5 | 9.1 | 6.5 | 2.6 | 4.0 | CPU: crowd |
+| Level 3-1 | 24.5 (long28, shots) | - | **40.1** (35.3) | 31% | 39 | 72 | 2.5 | 3.9 | 4.8 | 1.5 | 8.1 | snow |
+| Level 3-2 | 42.8 | 54.2 (45.5) | **53.4** (52.2) | 12% | 29 | 72 | 1.6 | 4.1 | 2.7 | 1.2 | 6.9 | snow |
+| Level 4-3 | 48.5 | 59.4 (34.9) | **59.5** (58.5) | 2% | 27 | 82 | 1.8 | 3.4 | 1.8 | 4.9 | 2.5 | - |
+| Level 5-2 (list8) | 38.5 | - | **45.2** (42.6) | 24% | 36 | 82 | 1.7 | 4.5 | 4.6 | 4.1 | 4.4 | list8 lighting |
+| Level 5-5 (30 Hz) | 18.0 | - | **27.6** (24.6) | 42% | 50 | 97 | 13.0 | 6.1 | 6.0 | 1.6 | 4.0 | CPU: 35 characters |
+| Level 6-1 | 40.6 | - | **55.4** (51.9) | 9% | 33 | 77 | 1.7 | 3.4 | 2.4 | 4.8 | 3.4 | not split |
+| Level 7-1 | 47.7 | - | **59.4** (57.0) | 3% | 26 | 78 | 1.8 | 2.8 | 2.1 | 5.2 | 2.6 | - |
+| Level 8-1 (list8) | 40.6 | - | **45.4** (43.9) | 24% | 36 | 76 | 1.8 | 4.2 | 3.3 | 6.7 | 3.2 | list8 (waiting, not computing) |
+| Level 8-5 | 33.8 | - | **37.9** (33.9) | 35% | 49 | 85 | 2.7 | 6.3 | 2.6 | 5.7 | 5.7 | GPU (pixels) |
+| Menu | - | 54.4 | **54.5** | - | - | 52 | 0.5 | 1.2 | 0.0 | 12.4 | 0.9 | uGUI |
+
+- **Better since build 28.** Every level gained 5-19 fps. 2-1, 4-3, 7-1, 1-1 and the Tutorial now hold 60 most of the time: 90% of 2-1's beats are at 58 fps or more, 92% of 4-3's, 77% of 7-1's and 62% of 1-1's.
+- **Against the 2026-11-26 unlocked sweep** (same flags, 60 s scenes), 1-1, 3-2 and 4-3 are within 1 fps. Their p10 is higher now (4-3: 58.5 against 34.9), which comes from the bot's path more than from the build.
+- **Worse: nothing in play.** One thing is new in the sweeps: after a load from the menu, each level's first frame takes 6.2-8.0 s (MRB_SWEEP `ms_max`; see Loads below). It falls in the scene's first beat, which the medians above skip.
+- **"over_16.7" doesn't count missed frames.** The Tutorial, at a steady 60.0 fps, still counts 29 frames a beat over 17.7 ms. The wall-clock time between two Updates jitters around 16.7 ms while the display queue lets the main thread run ahead, and a short frame follows each long one. The honest figure is missed vsyncs (the frame count against 60 a second), and the table uses it.
+- **Where the time goes in the 60-fps scenes.** The main thread uses 78-84% of CPU 0, 13-14 ms of the 16.7:
+  - update 2.8-4.2 ms (Character.LateUpdate 0.6-0.8, AnimatedSprite.Update 0.1-0.4, Rewired 0.17);
+  - late 1.6-2.1;
+  - prerender 4.3-5.2 (uGUI, renderer and particle updates);
+  - render 1.7-2.7;
+  - fixed + physics 1.1-2.0.
+- **The other threads.** `UnityGfxDeviceWorker` takes 14-21% of CPU 1. `FMOD mixer thread` takes 48-55% of CPU 2: the mixer fix holds in fights, and the mixer never limits the frame. `Worker Thread` takes 3-5%, 16-20% in the snow scenes.
+- **GC.** One collection per level at its start (120-135 ms, behind the load), none in play (`gc=0` in every MRB_SWEEP).
+- **The dips in fights are CPU.** 1-1's beats at 45-58 fps, against its 60-fps beats: Character.LateUpdate 1.07 against 0.66 ms, Character.FixedUpdate 0.53 against 0.33, Enemy.Update 0.28 against 0.17, frame 19.0 against 16.7. What grows is the cost per character; 2-2 and 5-5 are the same thing at 14 and 35 characters.
+
+### A/B runs
+
+**Snow (3-1, 3-2).** Switched live through lights.txt (`ab1127-32`, `ab1127-32b`, `ab1127-31`). fps is the median of the window; render and late in ms; gfx worker and worker are `UnityGfxDeviceWorker` and `Worker Thread`, in % of a CPU:
+
+| Run | setting | fps | render | late | gfx worker | worker | ParticleCheck.LateUpdate |
+|---|---|--:|--:|--:|--:|--:|--:|
+| 3-2 | default (4 windows) | 53.2-53.8 | 6.9-7.2 | 2.6-2.7 | 33 | 16 | 1.09-1.11 |
+| 3-2 | the 4 snow renderers hidden (`-mrb-gpu-hide Snow`) | **59.4** | 2.1 | 2.8 | 17 | 8 | 1.05 |
+| 3-2 | snow emission 0 (`-mrb-gpu-particles 0 -mrb-gpu-particle-names Snow`) | **59.9** | 2.1 | 1.7 | 17 | 3 | gone |
+| 3-2 | snow drawn with an unlit material (`-mrb-gpu-overdraw 0 -mrb-gpu-overdraw-only Snow`) | 56.7 | 5.8 | 3.0 | 34 | 16 | 1.08 |
+| 3-2 | snow emission halved (`-mrb-gpu-particles 0.5`, Snow) | 55.7 | 5.9 | 2.8 | 32 | 15 | 1.00 |
+| 3-2 | ARM 333 instead of 444 (perf.txt) | 44.2 | 7.3 | 3.8 | 36 | 16 | 1.61 |
+| 3-1 | default (2 windows) | 43.4-45.7 | 8.1-8.2 | 4.3-4.5 | 35-36 | 0-19 | 2.37-2.50 |
+| 3-1 | the 4 snow renderers hidden | **55.9** | 3.0 | 5.0 | 17 | 14 | 2.25 |
+
+- Drawing the snow costs about 5 ms of `render` in both levels: 3-2 goes from 53 to 59 fps without it, 3-1 from 44 to 56. 3-2 has 2 x 1000 + 2 x 200 live flakes in Sprites/Diffuse, 3-1 2 x 2000 + 2 x 320.
+- Those 5 ms don't scale with the CPU clock (7.2 ms at 444 MHz, 7.3 at 333, while the other phases grow). The main thread waits there for the render thread, which drops from 33% to 17% of CPU 1 without the snow. Of the 5 ms, the lit material is about 1.3 and half the flakes about 1.2.
+- ParticleCheck.LateUpdate also runs on the snow systems: with snow emission 0 it drops out of 3-2's top methods and `late` falls by 1.0 ms. The snow emits all the time, so `-mrb-particle-check skip` never skips those systems, and each flake in its first second gets the game's two Linecasts every frame. That is about 200 new flakes a second in 3-2 and 880 in 3-1, where ParticleCheck takes 2.4 ms.
+
+**List8 lighting against onepass in 5-2** (`ab1127-52`; `-mrb-scene-lit - -mrb-lit onepass` switched live, twice each way):
+
+| Window | fps | frame | late | prerender | render | main % |
+|---|--:|--:|--:|--:|--:|--:|
+| list8 (the default for 5-2) | 44.4 / 34.7 | 22.5 / 28.9 | 4.7 / 7.4 | 4.5 / 5.2 | 4.4 / 4.5 | 82 / 89 |
+| onepass | **55.5 / 55.1** | 18.0 / 18.2 | 2.3 / 2.6 | 2.0 / 2.1 | 4.3 / 3.8 | 93 / 94 |
+
+- list8 costs 11-20 fps in 5-2; the second window is in a part of the level with more lights in range. Of that, 2.4-4.8 ms is `late` (its per-sprite light ranking) and 2.5-3 ms is `prerender` (the main thread waiting for the render thread or the GPU).
+- 8-1 also runs list8: 45 fps, prerender 6.7 ms, and the main thread at 76%, so it is waiting, not computing.
+- With onepass, 5-2 is bound by the main thread (93-94%), with RotatingSpot.Update at 0.9-1.1 ms.
+
+**Fixed rate in 2-2** (`ab1127-22` switched live; `ab1127-22hz` with `-mrb-fixed-hz-scenes 5-5,2-2` from the start). The bot moves through the level, so only the first minute (the crowd at the start: 8-10 characters and 10-29 weapons) compares across launches:
+
+| 2-2, first 56 s | fps | frame | fixed | physics | update | late | main % |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| 50 Hz (default) | 28.8 | 34.6 | 7.0 | 2.7 | 7.1 | 5.5 | 95 |
+| 30 Hz | 33.0 | 30.3 | 4.7 | 2.3 | 6.1 | 4.4 | 94 |
+
+- 30 Hz is worth 4 fps there. 2-2 stays CPU-bound, with the main thread at 94-98% in every window. The costs:
+  - Character.LateUpdate: 0.24 ms per character per frame (2.2 ms for 9);
+  - Weapon.FixedUpdate: 0.08 ms per weapon per step (1.2-2.3 ms for the 15-29 weapons lying about);
+  - Enemy.Update: 1.0-1.5 ms;
+  - Character.FixedUpdate: 1.7-2.6 ms.
+- The game's Weapon.FixedUpdate (work/decomp/acs/Weapon.cs) runs UpdateBoxes, CheckBottom and one or two Linecasts (each calling `LayerMask.NameToLayer`) every step, for every weapon on the ground, at rest or not.
+
+**8-5 is GPU-bound** (`ab1127-85`, `ab1127-85g`, switched live):
+
+| 8-5 window | fps | frame | prerender | render | main % |
+|---|--:|--:|--:|--:|--:|
+| default (5 windows) | 33.3-39.0 | 25.7-30.1 | 5.1-9.7 | 5.7-5.8 | 73-87 |
+| ARM 333 | 32.7 | 30.6 | 6.1 | 6.8 | 86 |
+| GPU 166 instead of 222 | **24.6** | 40.8 | 14.2 | 6.1 | 69 |
+| rendering at 720x405 (`-mrb-gpu-res 0.75`) | **43.2** | 23.2 | 2.1 | 7.0 | 90 |
+| the rain hidden (`-mrb-gpu-hide Rain`) | 33.2 | 30.2 | 9.5 | 5.5 | 75 |
+
+- The frame follows the GPU clock and the pixel count, not the ARM clock. 8-5, an unzoomed scene (camera size 6.75), is limited by the GPU's per-pixel work, and the rain isn't it.
+- On .151 the GPU clock does move (`MRB_CLOCK reset: 444/222/222/166 -> 444/166/222/166`), unlike `-mrb-gpu-mhz 111` on .139.
+
+### Loads (`-mrb-load-trace`, harness launches)
+
+| Load | request to play (MRB_START s=) | async (frames of 0.75 s at most) | activation | after the awake |
+|---|--:|--:|--:|--:|
+| first load after boot (Tutorial, 5-5, `-mrb-level` 1-1 and 2-1) | 29.4-32.5 s | 17-20 s, with frames of 6.5-11.2 s | 6.7-9.9 s | 1.3-1.5 s |
+| menu to a level, later loads (11 levels) | 16.0-19.7 s | 6.0-10.3 s | 0.7-2.6 s | 5.0-6.3 s: one frame of 4.2-5.6 s, then 1.6-2.2 s waiting for the fighter |
+| level to level in story (Tutorial -> 0-1) | 7.6 s | 4.4 s | 1.6 s | 0.6 s |
+| a level back to the menu | 5.2-5.5 s | 3.6-4.1 s | 0.1 s | 0.1 s |
+
+**The 4.2-5.6 s frame after each later load** shows in all 11 later loads as `gap ms=5200 after=late before=canvases`.
+- It is the main thread blocked on Unity's PersistentManager lock. Stall sample `st1127-sw2` (dump `work/vita/dumps/psp2core-1795752446-0x000f173e53-eboot.bin.psp2dmp`, read with `perf_stack.py --build work/perf/sw-1127/build-14ccd93c`): `PlayerLoop` -> `UI::Canvas::UpdateCanvasRectTransform` -> `PPtr<Camera>::operator Camera*` -> `ReadObjectFromPersistentManager` -> `PersistentManager::ReadObject` -> `Mutex::Lock`. The render thread is idle (`GfxDeviceWorker::RunCommand`, waiting for commands).
+- The lock is held by the background load still running at that point: the fighter's preload (`Characters.Preload`), queued behind the level's LoadSceneAsync. Right after the frame, the log shows `loaded SergueiPrefab in 2089 ms (preload still running: waited)`.
+- Going back to the menu drops the fighter (`MRB_CHARACTERS released 1 prefabs`), so every menu-to-level load reads it again. A level-to-level load keeps it and takes 7.6 s in all.
+- The harness skips PRESS START, so it pays this after the awake. A player who presses START quickly pays it with a frozen screen.
+
+**The first load after boot** overlaps `-mrb-load-resident boot`'s background loads in these runs, because the harness launches the level 1.5 s after the menu appears.
+- The resident loads log `PlayerUI 18283-19874 ms`, against 8.5-8.9 s with nothing else loading (the 2026-11-27 title runs).
+- The level's own load shows frames of 6.5-8.6 s (`after=camera before=frame_end`, `after=late before=canvases`), 2.9 s from `GameManager.Awake` to `PlayerGUI.Awake`, and 2.0-2.5 s from `PlayerInput.Awake` to `ParticleCheck.Awake`.
+- A player who stays at the title for more than about 15 s (the 5 s delay plus PlayerUI's 9 s) doesn't hit the overlap. The menu-to-Tutorial flow (`work/sp/flow.sh`) wasn't re-run.
+
+### Ranked targets
+
+Ranked by the expected fps gain where the frame is short of 60, against effort and risk.
+
+**1. Snow in 3-1 and 3-2.**
+- Gain: +6 fps in 3-2 (to 59), +12 or more in 3-1. Effort low, risk low.
+- Evidence: the snow A/B above. Render goes from 7.2 to 2.1 ms without the snow; ParticleCheck spends 1.1 ms (3-2) and 2.4 ms (3-1) on the snow systems.
+- Cause: four always-emitting lit particle systems of 1000-2000 flakes each. They cost about 5 ms of render-thread work that the main thread waits for, plus the game's ParticleCheck Linecasts on every new flake.
+- Plan:
+  - In `PerfParticles` (rewriter HookParticleCheck), run ParticleCheck on looping systems that never stop emitting one frame in 4. A new flake is then checked about 15 times in its first second instead of 60, and one behind a wall shows for at most 3 more frames.
+  - In `PerfGpu`, add a scene-scoped snow setting that cuts the flake count; `-mrb-gpu-particles 0.5 -mrb-gpu-particle-names Snow` is already the A/B.
+  - Separately, a visual call for the lighting agent: the snow on an unlit material (+3.5 fps on its own).
+  - Then find out why 1000 small flakes cost the render thread about 1.2 ms a system, with a stall sample in 3-2 (`-mrb-stall-from render`), which this session didn't take.
+- A/B: `-mrb-particle-check skip|game` plus the new mode; the flake count live through lights.txt.
+
+**2. list8 lighting in 5-2 and 8-1.**
+- Gain: +11-20 fps in 5-2, probably similar in 8-1. Effort low as a setting change (a visual trade), medium to make list8 itself cheaper.
+- Evidence: `ab1127-52`.
+- Cause: list8's per-sprite light ranking in LateUpdate (2.4-4.8 ms), and the GPU or render-thread cost of up to 8 lights per sprite (prerender +2.5-3 ms; 8-1's main thread at 76%).
+- Plan, for the lighting agent: rank lights every few frames, or only for sprites whose light set can change (most decor is static), and cap the lights per sprite at 4 where 8 isn't visibly different. Or use onepass in 8-1 if its look holds.
+- A/B: lights.txt `-mrb-scene-lit -` live against the default, per scene, in 5-2 and 8-1.
+
+**3. Crowds: script cost per character and per weapon.**
+- Gain: 2-2 runs at 22 fps, 5-5 at 28, and these costs cause 1-1's dips. Effort medium, risk medium.
+- Evidence: in 2-2 the main thread is at 94-98%. Character.LateUpdate costs 0.24 ms per character per frame, and Weapon.FixedUpdate 0.08 ms per weapon per step with 15-29 weapons on the ground. In 5-5, fixed + physics take 13 ms with 35 characters.
+- Plan:
+  - (a) Add 2-2 to `-mrb-fixed-hz-scenes`: +4 fps measured, and 2-2 runs under 30 fps, which is the physics agent's condition for 30 Hz.
+  - (b) A rest gate for Weapon.FixedUpdate in the rewriter, like the physics agent's idle gate for characters. A weapon with no owner that is grounded, not bouncing and hasn't moved since its last full step runs its checks only every 4th step; the layer masks are cached.
+  - (c) A stall sample in Character.LateUpdate, to see where its 0.24 ms per character go. `-mrb-stall-from update` stops before LateUpdate, so this needs a `late` mode in PerfStall.
+- A/B: perf.txt `-mrb-fixed-hz-scenes`, and the new gate's flag live.
+
+**4. 8-5 is GPU-bound.**
+- Gain: +4-8 fps by rendering fewer pixels. Effort low, visual risk.
+- Evidence: `ab1127-85g`. GPU 166 gives 24.6 fps and 720x405 gives 43.2; ARM 333 changes nothing.
+- Plan, for the GPU agent:
+  - Try `-mrb-gpu-res pixel` (0.625, point-sampled: one texel per art pixel in the unzoomed scenes) for 8-5, and check the other unzoomed scenes (2-3, 6-3, 7-3, 8-3, Survival 6-8) the same way.
+  - Then bisect what fills 8-5 (`-mrb-gpu-overdraw 5`, `-mrb-gpu-hide Background`/`Parallax`, the lights), for a fix that keeps the full resolution.
+- A/B: lights.txt `-mrb-gpu-res pixel` live.
+
+**5. The fighter reload on every menu-to-level load.**
+- Gain: 4-7 s off each later load; no fps change. Effort low, risk low.
+- Evidence: the stall sample above, and the `after` frames of the 11 loads.
+- Plan: in `Characters`, keep the last chosen fighter's prefab (and spawn prefab) when going back to the menu, and release it only when another fighter is chosen or memory runs short. Start `Preload` at the character selection instead of after LoadSceneAsync.
+- A/B: a flag `-mrb-chars-keep on|off`, over a two-scene sweep (`-mrb-sweep 15 -mrb-sweep-list 2-1,1-1 -mrb-load-trace`), comparing the second load's `after_ms`.
+
+Not ranked higher:
+- the Menu's 12.4 ms of prerender (54.5 fps, but only in the menus);
+- Rewired (0.17 ms);
+- the audio thread, which never limits the frame;
+- 6-1 (55 fps; not split in this session).
+
+At the end of the session the console was left with the game closed, args.txt empty, lights.txt and perf.txt removed (perf.py does this) and the device lock released.
