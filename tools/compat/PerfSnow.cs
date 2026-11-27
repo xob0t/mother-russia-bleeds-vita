@@ -14,7 +14,7 @@ using UnityEngine;
 // density everywhere. Unity then culls the tiles off screen. The systems start again then, prewarmed as the game
 // starts them, in the scene's first frames.
 // Flags, from Platform.Args and again from ux0:data/MRB/lights.txt every 2 s (PerfLights.LiveFile, its flags win):
-//   -mrb-snow tiles<w>|game     tiles4: the PS Vita's default; game: the game's systems as they are
+//   -mrb-snow tiles<w>|game     tiles8: the PS Vita's default; game: the game's systems as they are
 //   -mrb-particle-check <mode>  (lights.txt only) PerfParticles' mode, switched live
 //   -mrb-snow-log <s>           an MRB_SNOW line every s seconds: the tiles drawn and the flakes in them
 // Off the PS Vita nothing runs unless -mrb-snow is given (the PC copy, for testing).
@@ -24,7 +24,7 @@ namespace MrbCompat
     {
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         static PerfSnow instance;
-        public const float DefaultWidth = 4f;
+        public const float DefaultWidth = 8f;
         const string TileMark = " (MrbTile ";
 
         // From a RuntimeInitializeOnLoadMethod on the PS Vita, and from PerfGpu.Install (GameManager.Awake and
