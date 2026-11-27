@@ -23,6 +23,7 @@ using UnityEngine;
 //   sends every ParticleSystem.Play()/Play(bool)/Emit(int)/Emit(EmitParams,int) of the game through Played/Emitted).
 //   -mrb-particle-check skip|late|game   skip: the PS Vita's default; late: the counts read in LateUpdate, as up to
 //                                        2026-11-27 (each one waits for the particle jobs); game: every frame
+//                                        (also from lights.txt, read by PerfSnow, to switch it live)
 //   -mrb-particle-log <s>                an MRB_PARTICLES line every s seconds: the checks run and skipped, and the
 //                                        particles the full passes copied (a full system counts as growing)
 namespace MrbCompat
@@ -47,11 +48,31 @@ namespace MrbCompat
 
         static void Init()
         {
-            string word = Platform.Value("-mrb-particle-check") ?? (Platform.Vita ? "skip" : "game");
-            mode = word == "skip" ? 1 : word == "late" ? 2 : 0;
+            SetMode(Platform.Value("-mrb-particle-check"));
             float s;
             string v = Platform.Value("-mrb-particle-log");
             logEvery = v != null && float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out s) && s > 0f ? s : 0f;
+        }
+
+        static int Mode(string word)
+        {
+            if (word == null) word = Platform.Vita ? "skip" : "game";
+            return word == "skip" ? 1 : word == "late" ? 2 : 0;
+        }
+
+        static void SetMode(string word)
+        {
+            mode = Mode(word);
+        }
+
+        // From PerfSnow's reading of lights.txt (the live file): its -mrb-particle-check, or args.txt's again.
+        public static void Live(string word, string why)
+        {
+            if (mode < 0) Init();
+            int next = Mode(word);
+            if (next == mode) return;
+            mode = next;
+            Debug.Log("MRB_PARTICLES " + why + " mode=" + (mode == 1 ? "skip" : mode == 2 ? "late" : "game"));
         }
 
         public static bool Skip(Component check, ParticleSystem system)
@@ -139,13 +160,13 @@ namespace MrbCompat
                 Transform up = system.transform.parent;
                 states[id] = state = new State { system = system, max = system.maxParticles, created = Time.frameCount, parent = up != null ? up.GetComponent<ParticleSystem>() : null };
                 sampled.Add(state);
-                if (mode == 1 && sampler == null)
-                {
-                    GameObject holder = new GameObject("MrbParticleSampler");
-                    holder.hideFlags = HideFlags.HideAndDontSave;
-                    Object.DontDestroyOnLoad(holder);
-                    sampler = holder.AddComponent<Sampler>();
-                }
+            }
+            if (mode == 1 && sampler == null)
+            {
+                GameObject holder = new GameObject("MrbParticleSampler");
+                holder.hideFlags = HideFlags.HideAndDontSave;
+                Object.DontDestroyOnLoad(holder);
+                sampler = holder.AddComponent<Sampler>();
             }
             float now = Time.time;
             bool busy = false;

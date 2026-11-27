@@ -15,6 +15,7 @@ using UnityEngine;
 // starts them, in the scene's first frames.
 // Flags, from Platform.Args and again from ux0:data/MRB/lights.txt every 2 s (PerfLights.LiveFile, its flags win):
 //   -mrb-snow tiles<w>|game     tiles4: the PS Vita's default; game: the game's systems as they are
+//   -mrb-particle-check <mode>  (lights.txt only) PerfParticles' mode, switched live
 //   -mrb-snow-log <s>           an MRB_SNOW line every s seconds: the tiles drawn and the flakes in them
 // Off the PS Vita nothing runs unless -mrb-snow is given (the PC copy, for testing).
 namespace MrbCompat
@@ -139,6 +140,7 @@ namespace MrbCompat
                 List<string> words = new List<string>(Platform.Args);
                 words.AddRange(text.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries));
                 SetWidth(ParseWidth(words.ToArray()), why);
+                if (!first) PerfParticles.Live(Last(words.ToArray(), "-mrb-particle-check"), why);  // its A/B, live
             }
             catch (Exception exception)
             {
