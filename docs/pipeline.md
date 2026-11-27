@@ -23,7 +23,7 @@ AssetRipper 2.0.0 runs headless, driven through its web API as in Butcher's pipe
 - Native sprite sheets.
 - PNG textures.
 
-`mrb-rip.txt` holds a hash of the game's data files (names, sizes, dates), AssetRipper's executable and the settings. A rerun with the same hash does nothing. The export takes about 75 s and comes to 1.2 GB (9282 assets).
+`mrb-rip.txt` holds a hash of the game's data files (names, sizes, dates), AssetRipper's executable and the settings. A rerun with the same hash does nothing. The hash leaves out `output_log.txt`, which the game rewrites on every PC run, so a run through `tools/run_player.py` no longer forces a re-export (and with it a full editor reimport). The export takes about 75 s and comes to 1.2 GB (9282 assets).
 
 ## project
 

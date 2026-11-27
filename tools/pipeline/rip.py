@@ -41,11 +41,16 @@ STAMP = 'mrb-rip.txt'
 STARTUP_POLLS, POLL_SECONDS = 120, 0.5
 REQUEST_SECONDS = 4 * 3600
 EXPORT_COUNT = r'^ExportProgress : \((\d+)/(\d+)\) (?:Exporting )?'
+# Files the game itself writes into its Data folder at runtime, not game data. Unity 5.3's player rewrites
+# output_log.txt on every PC run (tools/run_player.py); hashing it would re-export after every run, and the
+# re-export's new file dates force a full editor reimport. (Saves and crash dumps go next to the exe, and
+# PlayerPrefs to the registry, so they are outside the hashed folder.)
+STAMP_IGNORE = {'output_log.txt'}
 
 
 def stamp_of(game: Path):
     data = game_data(game)
-    files = sorted(p for p in data.rglob('*') if p.is_file())
+    files = sorted(p for p in data.rglob('*') if p.is_file() and p.relative_to(data).as_posix() not in STAMP_IGNORE)
     lines = [f'{p.relative_to(data).as_posix()} {p.stat().st_size} {p.stat().st_mtime_ns}' for p in files]
     lines.append(f'{ASSETRIPPER.name} {ASSETRIPPER.stat().st_size} {ASSETRIPPER.stat().st_mtime_ns}')
     lines.append(repr(sorted(RIP_SETTINGS.items())))
