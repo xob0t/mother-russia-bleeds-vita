@@ -14,11 +14,14 @@ import struct
 import sys
 from pathlib import Path
 
+import paths
+
 from . import progress
 from .common import (
     CECIL,
     CSC,
     HERE,
+    LOCAL_WORK,
     MANAGED_PATCHED,
     PROJECT,
     RENAMED,
@@ -26,7 +29,6 @@ from .common import (
     SHADER_NAME,
     SHADERS,
     TOOLS,
-    WORK,
     expect,
     folder_meta,
     game_data,
@@ -104,7 +106,7 @@ RENAMES = assembly_names.RENAMED
 PLUGINS = assembly_names.WRITTEN  # by their original names
 DROPPED = assembly_names.DROPPED  # Assembly-UnityScript, Rewired_Windows_Lib, XInputDotNetPure, Sony*, AssetRipper's facades
 REWRITE = TOOLS / 'rewrite.py'  # the code agent's CLI: rewrite.py <Managed dir> <out dir>
-RENAMER = WORK / 'bin' / 'RenameAssemblies.exe'
+RENAMER = LOCAL_WORK / 'bin' / 'RenameAssemblies.exe'  # compiled from this checkout's RenameAssemblies.cs
 # A 5.3 PluginImporter .meta for a DLL the export doesn't have (MrbCompat): every platform, as the export's.
 PLUGIN_META = """fileFormatVersion: 2
 guid: {guid}
@@ -141,6 +143,14 @@ def compile_renamer():
     stamp.write_text(digest)
 
 
+def check_reused_code():
+    """--reuse-code in a worktree: work/managed is the worktree's own (tools/paths.py), there only once this
+    worktree's project stage has rewritten the code. The main checkout's is never borrowed, and in the main checkout
+    nothing changes."""
+    if paths.IN_WORKTREE and not MANAGED_PATCHED.is_dir():
+        sys.exit(f'--reuse-code: no {MANAGED_PATCHED} in this worktree yet; run the project stage without --reuse-code')
+
+
 def plugin_dlls(game: Path, reuse_code=False):
     """{original name: DLL to use}: tools/rewrite.py's output when it exists, else the renamed originals.
     tools/rewrite.py writes into work/managed.new, which replaces work/managed only when it succeeds, so a failed
@@ -148,6 +158,7 @@ def plugin_dlls(game: Path, reuse_code=False):
     managed = game_data(game) / 'Managed'
     if REWRITE.exists():
         if reuse_code:
+            check_reused_code()
             log(f'Code: reusing the last tools/rewrite.py output in {MANAGED_PATCHED} (--reuse-code)')
         else:
             fresh = MANAGED_PATCHED.with_name(MANAGED_PATCHED.name + '.new')
@@ -379,9 +390,36 @@ def mixer_overlay(exported: Path):
 GPU_SHADER_FILE_ID = 4800000  # a .shader asset's main object in a material's m_Shader
 
 
+def current_shaders(game: Path):
+    """In a worktree, translate its tools/shaders into its own work/shaders when that is missing or stale: the stamp
+    (translate.py's .mrb-source.json) holds the hash of the sources it was made from, and a partial run (shader
+    names given) doesn't count. About 5-10 s. The main checkout uses its work/shaders as it is, the shader agent's
+    last published translation, exactly as before worktrees."""
+    if not paths.IN_WORKTREE:
+        return
+    sys.path.insert(0, str(TOOLS / 'shaders'))
+    import translate
+
+    record = paths.read_stamp(SHADERS / paths.STAMP)
+    if record and record.get('digest') == translate.source_digest() and not record.get('names'):
+        return
+    why = 'from other sources' if record else 'missing or unstamped'
+    log(f'Shaders: {SHADERS} is {why}; translating this worktree\'s tools/shaders')
+    fresh = SHADERS.with_name(SHADERS.name + '.new')
+    if fresh.exists():
+        shutil.rmtree(fresh)
+    data = game_data(game)
+    run('Translating the shaders (tools/shaders/translate.py)',
+        ['uv', 'run', TOOLS / 'shaders' / 'translate.py', '--game', data, '--out', fresh], 'translate')
+    if SHADERS.exists():
+        shutil.rmtree(SHADERS)
+    fresh.rename(SHADERS)
+
+
 def shader_overlay(exported: Path, game: Path):
     """work/shaders/*.shader (the shader agent's translations) over the AssetRipper placeholders they translate;
     each placeholder's .meta (its GUID, which the materials reference) stays."""
+    current_shaders(game)
     index_path = SHADERS / 'index.json'
     if not index_path.exists():
         log('Shaders: work/shaders/index.json not there yet; AssetRipper placeholders stay')
@@ -718,6 +756,11 @@ def assemble(game: Path, project: Path = PROJECT, reuse_code=False):
         cleared = character_assets.add_to(exported, overlay, excluded)
         log(f'Characters: 8 prefabs to Resources/MrbPlayers, {cleared} scenes cleared')
     overlay.update(editor_scripts())
+    # Which checkout's sources the project holds, written before the first change to it: a stage that fails or is
+    # killed from here on leaves "complete": false naming this checkout, which the build stage refuses in every
+    # checkout, instead of the last owner's record over a half-synchronized project.
+    inputs = {'overlay files': len(overlay), **paths.stamp()}
+    write_inputs(project, {**inputs, 'complete': False})
     log(f'Synchronizing {project}')
     with progress.step(f'Synchronizing {project.name}') as step:
         for part in ('Assets', 'ProjectSettings'):
@@ -735,5 +778,14 @@ def assemble(game: Path, project: Path = PROJECT, reuse_code=False):
 
     written = prompt_assets.apply(project, exported)
     log(f'Prompts: {len(written)} textures redrawn with PS Vita glyphs')
-    (project / INPUTS).write_text(json.dumps({'overlay files': len(overlay)}, indent=1), encoding='utf-8')
+    # The project now holds this checkout's sources; the build stage builds it only for this checkout.
+    write_inputs(project, {**inputs, 'complete': True})
     log(f'Project ready: {project}')
+
+
+def write_inputs(project: Path, record: dict):
+    """Replace the project's record at once (a reader never sees half a file)."""
+    project.mkdir(parents=True, exist_ok=True)
+    fresh = project / (INPUTS + '.new')
+    fresh.write_text(json.dumps(record, indent=1), encoding='utf-8')
+    os.replace(fresh, project / INPUTS)

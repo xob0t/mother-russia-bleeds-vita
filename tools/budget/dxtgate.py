@@ -32,11 +32,13 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-ROOT = Path(__file__).resolve().parents[2]
-PROJECT = ROOT / 'work' / 'mrb-5.3.6p5-vita' / 'Assets'
-EXPORT = ROOT / 'work' / 'rip-5.3.6p5' / 'ExportedProject' / 'Assets'
-DEFAULT_ENCODER = ROOT / 'work' / 'scratch' / 'dxtgate' / 'bc3-stb.dll'
-CACHE = ROOT / 'work' / 'budget' / 'dxtgate.json'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/: paths.py
+import paths
+
+PROJECT = paths.WORK / 'mrb-5.3.6p5-vita' / 'Assets'
+EXPORT = paths.WORK / 'rip-5.3.6p5' / 'ExportedProject' / 'Assets'
+DEFAULT_ENCODER = paths.WORK / 'scratch' / 'dxtgate' / 'bc3-stb.dll'
+CACHE = paths.WORK / 'budget' / 'dxtgate.json'
 MB = 2**20
 GATES = {  # name: (max mae, max amae, max off24)
     'hld': (6.0, 1.0, 1.0),
@@ -219,7 +221,7 @@ def main():
         print(f'  {gate:18} {len(ok):5} pass ({len(ok) / n:.0%})')
 
     rows = level_table(results, passed)
-    out = ROOT / 'work' / 'budget' / 'dxtgate.csv'
+    out = paths.WORK / 'budget' / 'dxtgate.csv'
     with out.open('w', encoding='utf-8') as f:
         f.write(','.join(rows[0]) + '\n')
         for r in rows:

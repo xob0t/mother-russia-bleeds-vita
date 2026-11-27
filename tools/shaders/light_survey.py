@@ -9,11 +9,14 @@ layer and by shader. docs/lighting.md quotes it.
 
 import argparse
 import re
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-PROJECT = ROOT / 'work' / 'rip-5.3.6p5' / 'ExportedProject'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/: paths.py
+import paths
+
+PROJECT = paths.WORK / 'rip-5.3.6p5' / 'ExportedProject'
 TYPES = {0: 'spot', 1: 'directional', 2: 'point', 3: 'area'}
 MODES = {0: 'auto', 1: 'important', 2: 'not-important'}
 DOC = re.compile(r'^--- !u!(\d+) &(-?\d+)( stripped)?\s*$', re.M)

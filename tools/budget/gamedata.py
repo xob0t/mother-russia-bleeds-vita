@@ -14,8 +14,10 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-WORK = ROOT / 'work' / 'budget'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/: paths.py
+import paths
+
+WORK = paths.WORK / 'budget'
 DEFAULT_GAME = Path(r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds')
 DATA_NAME = 'Mother Russia Bleeds_Data'
 SCENES = 49

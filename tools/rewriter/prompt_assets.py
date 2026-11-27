@@ -35,8 +35,10 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-ROOT = Path(__file__).resolve().parents[2]
-EXPORTED = ROOT / 'work' / 'rip-5.3.6p5' / 'ExportedProject'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import paths
+
+EXPORTED = paths.WORK / 'rip-5.3.6p5' / 'ExportedProject'
 TEXTURES = Path('Assets') / 'Texture2D'
 
 PALETTE = {

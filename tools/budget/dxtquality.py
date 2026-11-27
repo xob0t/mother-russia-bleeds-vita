@@ -18,8 +18,10 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-ROOT = Path(__file__).resolve().parents[2]
-EXPORT = ROOT / 'work' / 'rip-5.3.6p5' / 'ExportedProject' / 'Assets'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/: paths.py
+import paths
+
+EXPORT = paths.WORK / 'rip-5.3.6p5' / 'ExportedProject' / 'Assets'
 
 
 def dxt5_roundtrip(a):
@@ -46,7 +48,7 @@ def errors(ref, test):
 
 def main():
     count = int(sys.argv[1]) if len(sys.argv) > 1 else 80
-    scanned = json.loads((ROOT / 'work' / 'budget' / 'artscale.json').read_text())
+    scanned = json.loads(paths.local_or_shared('budget', 'artscale.json').read_text())
     art = sorted(p for p, v in scanned.items() if v[0] == 4 and p.startswith('Texture2D/'))
     random.seed(1)
     pick = random.sample(art, min(count, len(art)))

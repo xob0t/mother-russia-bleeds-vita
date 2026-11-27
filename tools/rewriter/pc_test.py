@@ -25,6 +25,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import assembly_names  # noqa: E402
+import paths  # noqa: E402
 import rewrite  # noqa: E402
 
 # A SaveData that SaveData(SerializationInfo, StreamingContext) reads: each value it lacks is logged and left at
@@ -106,7 +107,7 @@ def main():
     rewriter = rewrite.BIN / 'MrbRewriter.exe'
     rewrite.compile_compat(compat)
     rewrite.compile_rewriter(rewriter)
-    out = rewrite.ROOT / 'work' / 'pc-test-out'
+    out = paths.LOCAL_WORK / 'pc-test-out'  # this checkout's patched DLLs
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)

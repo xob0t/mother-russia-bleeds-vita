@@ -10,6 +10,8 @@ Options:
 - `--reuse-code` makes `project` take `work/managed` as it is, without running `tools/rewrite.py`. Use it while the code agents' sources don't compile.
 - `--game DIR` (or `MRB_GAME`) points at another game folder.
 
+From a git worktree, `work/`, `builds/` and `tools/external/` are the main checkout's, and the sources are the worktree's (docs/workflow.md). Run builds through `uv run tools/lock.py run vita-build ...`.
+
 The game folder is only ever read. Outputs go to `work/` and `builds/`, and the logs to `work/logs/`: `assetripper.log`, `build-vita.log` (the editor's), and `tools/*.log`.
 
 Code: `tools/pipeline.py` (command line), `tools/pipeline/` (`rip.py`, `project.py`, `build.py`, `common.py`, `progress.py`, `RenameAssemblies.cs`), `tools/unity/` (`MrbBuild.cs` is the build entry point; `MrbDiag.cs` is a diagnostic that lists HideFlags).

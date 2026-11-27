@@ -8,16 +8,19 @@ import sys
 import time
 from pathlib import Path
 
+import paths
 from rich.text import Text
 
 from . import progress
 
-ROOT = Path(__file__).resolve().parents[2]
+# Sources from this checkout; work/, builds/ and tools/external/ from the main checkout (tools/paths.py).
+ROOT = paths.CHECKOUT
 TOOLS = ROOT / 'tools'
 HERE = Path(__file__).resolve().parent
-EXTERNAL = TOOLS / 'external'
-WORK = ROOT / 'work'
-BUILDS = ROOT / 'builds'
+EXTERNAL = paths.EXTERNAL
+WORK = paths.WORK
+BUILDS = paths.BUILDS
+LOCAL_WORK = paths.LOCAL_WORK  # what this checkout derives from its own sources (WORK in the main checkout)
 ARTIFACTS = WORK / 'logs'
 
 VERSION = '5.3.6p5'  # the game's own Unity; the port keeps it (PLAN.md, route B)
@@ -32,9 +35,10 @@ CSC = Path(os.environ['WINDIR']) / 'Microsoft.NET' / 'Framework64' / 'v4.0.30319
 
 RIP = WORK / f'rip-{VERSION}'
 PROJECT = WORK / f'mrb-{VERSION}-vita'
-MANAGED_PATCHED = WORK / 'managed'  # tools/rewrite.py's output (the code agent's patched DLLs)
-RENAMED = WORK / 'managed-renamed'  # the game DLLs as project plugins (rename stage)
-SHADERS = WORK / 'shaders'  # the shader agent's translated .shader files
+# This checkout's own, so a worktree's project stage never replaces the main checkout's (tools/paths.py).
+MANAGED_PATCHED = LOCAL_WORK / 'managed'  # tools/rewrite.py's output (the code agent's patched DLLs)
+RENAMED = LOCAL_WORK / 'managed-renamed'  # the game DLLs as project plugins (rename stage)
+SHADERS = LOCAL_WORK / 'shaders'  # the shader agent's translated .shader files
 BUILD = BUILDS / 'mrb-vita'
 VPK = BUILDS / 'mrb-vita.vpk'
 

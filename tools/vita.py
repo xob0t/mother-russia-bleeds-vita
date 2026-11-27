@@ -55,6 +55,7 @@ import zlib
 from pathlib import Path
 
 import lock
+import paths
 
 # What a VPK leaves out of a build folder, and the LiveArea art that replaces Unity's placeholders.
 from package_vpk import SKIP_DIRS, SKIP_FILES, SKIP_SUFFIXES, artwork
@@ -63,8 +64,9 @@ ROOT = Path(__file__).resolve().parents[1]
 TITLE = 'MRBV00001'
 DATA = 'ux0:/data/MRB'  # MrbCompat's folder: args.txt, log.txt, shots/, the saves (tools/compat/Platform.cs)
 ARGS = f'{DATA}/args.txt'
-BUILD = ROOT / 'builds' / 'mrb-vita'
-OUT = ROOT / 'work' / 'vita'  # sync records, pulls, crash dumps, screenshots, thin VPKs
+BUILD = paths.BUILDS / 'mrb-vita'
+# The console's state, shared by every checkout: sync records, pulls, crash dumps, screenshots, thin VPKs.
+OUT = paths.WORK / 'vita'
 FTP_PORT, COMMAND_PORT = 1337, 1338
 DEFAULT_HOST = '192.168.1.151'  # this port's console; 192.168.1.139 is katana's
 KNOWN_HOSTS = (DEFAULT_HOST,)
@@ -553,9 +555,38 @@ def send_files(title, entries, record, what):
             connection.quit()
 
 
-def sync(build: Path, title):
+def check_owner(target: Path, any_build):
+    """builds/ is shared by every checkout (docs/workflow.md): between your build and your sync another tree's
+    build may have started or replaced it. The record beside the build folder or VPK (paths.record_of) says whose
+    build it is and whether it finished. Refused unless --any-build: what paths.check_record finds (an unreadable
+    record, a build still running, failed or killed, a folder replaced since its record, a VPK whose sha256 isn't
+    its record's), and a build from another checkout. One from this checkout at another commit than its HEAD now
+    gets a warning. No record (a build or VPK from before the records) is sent as before."""
+    record, problems = paths.check_record(target)
+    for problem in problems:
+        if not any_build:
+            sys.exit(f'{problem}. Wait for it or build again (docs/workflow.md), '
+                     'or pass --any-build to send it anyway')
+        log(f'{problem}: sending it anyway (--any-build)')
+    what = target.name if target.is_file() else target
+    if not record or 'checkout' not in record:
+        return
+    built = f'{what} was built from {record["checkout"]} at {record.get("commit")} ({record.get("built", "?")})'
+    if not paths.from_here(record):
+        if any_build:
+            log(f'{built}, not from {paths.CHECKOUT}: sending it anyway (--any-build)')
+            return
+        sys.exit(f'{built}, not from this checkout ({paths.CHECKOUT}): another tree built it after you, or you never '
+                 'built. Build again (docs/workflow.md), or pass --any-build to send it anyway')
+    now = paths.head()
+    if now and record.get('commit') and now != record['commit']:
+        log(f'warning: {built}; this checkout is at {now} now')
+
+
+def sync(build: Path, title, any_build=False):
     if not any(build.glob('*.self')):
         sys.exit(f'No PS Vita build in {build}')
+    check_owner(build, any_build)  # the build stage's record, builds/mrb-vita.json
     cache = {}
     with contextlib.suppress(OSError, ValueError):
         cache = json.loads(HASH_CACHE.read_text())
@@ -645,9 +676,10 @@ def stream_install(vpk: Path):
         sys.exit(f'Installation failed: {reply or "no reply"}')
 
 
-def install(vpk: Path, thin_mb, full):
+def install(vpk: Path, thin_mb, full, any_build=False):
     if not vpk.is_file():
         sys.exit(f'No VPK at {vpk}')
+    check_owner(vpk, any_build)  # the package stage's record beside it, with the VPK's sha256
     title = vpk_title(vpk)
     thin = not full and vpk.stat().st_size > thin_mb << 20
     how = ', installing thin (Media/ over FTP)' if thin else ''
@@ -802,7 +834,7 @@ def crashes(pull_one, name, build):
 
 
 def parse_core(dump: Path):
-    parser = ROOT / 'tools' / 'external' / 'vita-parse-core'
+    parser = paths.EXTERNAL / 'vita-parse-core'
     if not (parser / 'core.py').exists():
         sys.exit(f'No vita-parse-core in {parser}')
     sys.path.insert(0, str(parser))
@@ -914,6 +946,9 @@ def main():
                         help=f'how long to wait for the vita-device lock (default {LOCK_WAIT_SECONDS})')
     parser.add_argument('--thin-mb', type=int, default=THIN_MB, help='install: a VPK over this goes thin')
     parser.add_argument('--full', action='store_true', help='install: stream the whole VPK however big')
+    parser.add_argument('--any-build', action='store_true',
+                        help='sync, install: send a build the records refuse (another checkout\'s, unfinished, '
+                             'replaced, unreadable)')
     parser.add_argument('--any', action='store_true', help='quit: quit whatever app runs')
     parser.add_argument('--show', action='store_true', help='args: print args.txt, change nothing')
     parser.add_argument('--prev', action='store_true', help="log: the run before's log")
@@ -947,9 +982,9 @@ def dispatch(args, rest):
     if args.command == 'status':
         status()
     elif args.command == 'install':
-        install(Path(rest[0]), args.thin_mb, args.full)
+        install(Path(rest[0]), args.thin_mb, args.full, args.any_build)
     elif args.command == 'sync':
-        sync(args.build, args.title)
+        sync(args.build, args.title, args.any_build)
     elif args.command == 'launch':
         launch(args.title)
     elif args.command == 'quit':

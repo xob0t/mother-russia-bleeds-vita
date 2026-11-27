@@ -1,7 +1,7 @@
 """Stages build and package: the 5.3.6p5 editor builds the PS Vita IL2CPP player (tools/unity/MrbBuild.cs) into
 builds/mrb-vita, and tools/package_vpk.py turns it into builds/mrb-vita.vpk."""
 
-import hashlib
+import json
 import os
 import re
 import shutil
@@ -10,9 +10,11 @@ import sys
 import time
 from pathlib import Path
 
+import paths
+
 from . import progress
-from .common import ARTIFACTS, BUILD, PROJECT, TITLE_ID, TOOLS, UNITY, VPK, editor_running_on, log
-from .project import EDITOR_SCRIPTS
+from .common import ARTIFACTS, BUILD, LOCAL_WORK, PROJECT, TITLE_ID, TOOLS, UNITY, VPK, editor_running_on, log
+from .project import EDITOR_SCRIPTS, INPUTS
 
 BUILD_LOG = ARTIFACTS / 'build-vita.log'
 IL2CPP_ARGS = '--enable-array-bounds-check'
@@ -25,6 +27,24 @@ ERROR_LINE = re.compile(
 )
 
 
+def check_project_owner(project: Path):
+    """Build only a project the project stage last assembled from this checkout. The project is shared by the main
+    checkout and its worktrees (docs/workflow.md): after another tree's project stage it holds that tree's DLLs,
+    shaders and overlay. A project stage that failed or was killed part way ("complete": false) leaves a mix of two
+    trees: refused in every checkout, the main one included. A project from before the stamps builds in the main
+    checkout, as before."""
+    owner = paths.read_stamp(project / INPUTS)
+    if owner and owner.get('complete') is False:
+        sys.exit(f'{project} is half assembled: the project stage of {owner.get("checkout")} at {owner.get("commit")} '
+                 'stopped before it finished. Run the project stage (uv run tools/pipeline.py all)')
+    mine = paths.from_here(owner)
+    if mine or (mine is None and not paths.IN_WORKTREE):
+        return
+    made = f'from {owner["checkout"]} at {owner.get("commit")}' if mine is False else 'with no record of its checkout'
+    sys.exit(f'{project} was assembled {made}, not from {paths.CHECKOUT}: run the project stage first '
+             '(uv run tools/pipeline.py all)')
+
+
 def build(project: Path = PROJECT, output: Path = BUILD, development=False, scenes=None):
     if not UNITY.exists():
         sys.exit(f'No Unity editor at {UNITY}')
@@ -32,6 +52,34 @@ def build(project: Path = PROJECT, output: Path = BUILD, development=False, scen
         sys.exit(f'No project at {project}; run the project stage first')
     if editor_running_on(project):
         sys.exit(f'A Unity editor has {project} open; close it first')
+    check_project_owner(project)
+    # Whose build the folder is, and that it isn't finished, before anything in it changes: a sync or a package
+    # during the build, or after it failed or was killed, refuses it (vita.py check_owner). A killed build stays
+    # "building", which refuses it the same way.
+    owner = build_stamp(project)
+    record = paths.record_of(output)
+    write_record(record, {**owner, 'state': 'building'})
+    try:
+        build_player(project, output, development, scenes)
+    except BaseException:
+        write_record(record, {**owner, 'state': 'failed', 'ended': time.strftime('%Y-%m-%d %H:%M:%S')})
+        raise
+    # The folder's inode: a folder another tool rebuilt or replaced later (one without records, a manual build)
+    # gets a new one, and sync and package refuse it (paths.check_record).
+    write_record(record, {**owner, 'state': 'built', 'built': time.strftime('%Y-%m-%d %H:%M:%S'),
+                          'inode': output.stat().st_ino})
+    log(f'Build of {owner["checkout"]} at {owner["commit"]}: {record}')
+
+
+def write_record(path: Path, record: dict):
+    """Replace the record at once (a reader never sees half a file)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fresh = path.with_name(path.name + '.new')
+    fresh.write_text(json.dumps(record, indent=1), encoding='utf-8')
+    os.replace(fresh, path)
+
+
+def build_player(project: Path, output: Path, development, scenes):
     # The build script as this run has it, even if only build reruns (the .meta files stay as project wrote them).
     for source in (TOOLS / 'unity').glob('*.cs'):
         target = project / EDITOR_SCRIPTS / source.name
@@ -94,6 +142,16 @@ def build(project: Path = PROJECT, output: Path = BUILD, development=False, scen
     native_plugins(output)
 
 
+def build_stamp(project: Path):
+    """Whose build this is, for package and vita.py sync and install (builds/ is shared by every checkout): the
+    checkout and commit the project was assembled from (check_project_owner made sure that is this checkout), else
+    this checkout's. It goes in builds/mrb-vita.json (paths.record_of), outside the folder Unity wipes and never in
+    the app."""
+    owner = paths.read_stamp(project / INPUTS) or {}
+    record = {key: owner[key] for key in ('checkout', 'commit') if key in owner} or paths.stamp()
+    return {**record, 'started': time.strftime('%Y-%m-%d %H:%M:%S')}
+
+
 # The perf work's native plugins (docs/perf.md): MrbClock (tools/native/clock), which the player loads from
 # Media/Plugins for MrbCompat's [DllImport("MrbClock")], with its bootstrap module. Copied in after the editor's
 # build, as huntdown-vita does, so the editor never has to know the plugin.
@@ -106,7 +164,7 @@ def native_plugins(output: Path):
     for name, files in NATIVE_PLUGINS.items():
         subprocess.run([sys.executable, str(TOOLS / 'native' / name / 'build.py')], check=True)
         for file in files:
-            shutil.copy2(TOOLS.parent / 'work' / 'native' / name / file, folder / file)
+            shutil.copy2(LOCAL_WORK / 'native' / name / file, folder / file)  # this checkout's build.py output
     log(f'Native plugins in {folder}: {", ".join(f for files in NATIVE_PLUGINS.values() for f in files)}')
 
 
@@ -118,22 +176,42 @@ def native_plugins(output: Path):
 VERSIONS_KEPT = 6
 
 
-def package(build_dir: Path = BUILD, vpk: Path = VPK):
+def package(build_dir: Path = BUILD, vpk: Path = VPK, any_build=False):
     if not any(build_dir.glob('*.self')):
         sys.exit(f'No PS Vita build in {build_dir}; run the build stage first')
+    # Refused unless --any-build: a build still running, failed or killed, a record that can't be read, a folder
+    # replaced since its record (paths.check_record). One from before the records (no builds/mrb-vita.json) is
+    # packaged as before.
+    owner, problems = paths.check_record(build_dir)
+    if problems and not any_build:
+        sys.exit('; '.join(problems) + '. Build again, or pass --any-build to package it anyway')
     fresh = vpk.with_name(vpk.stem + '.new.vpk')
     fresh.unlink(missing_ok=True)
     result = subprocess.run([sys.executable, str(TOOLS / 'package_vpk.py'), str(build_dir), str(fresh)], check=False)
     if result.returncode:
         sys.exit(result.returncode)
+    # Hashed before it takes the name: from the rename on, the record beside the name either describes this file
+    # or names another sha256, which install refuses.
+    sha256 = paths.file_sha256(fresh)
     os.replace(fresh, vpk)
-    digest = hashlib.sha256()
-    with vpk.open('rb') as file:
-        for block in iter(lambda: file.read(1 << 20), b''):
-            digest.update(block)
-    versioned = vpk.with_name(f'{vpk.stem}-{time.strftime("%Y%m%d-%H%M")}-{digest.hexdigest()[:8]}.vpk')
+    versioned = vpk.with_name(f'{vpk.stem}-{time.strftime("%Y%m%d-%H%M")}-{sha256[:8]}.vpk')
     versioned.unlink(missing_ok=True)
     os.link(vpk, versioned)
+    # Whose build the VPK holds, beside each name (vita.py install reads it): the build's record, which names the
+    # checkout that built it, not this one that packages it. A build packaged past its problems (--any-build) is
+    # recorded "unverified", which install refuses in its turn unless --any-build.
+    record = {key: value for key, value in (owner or {}).items() if key != 'inode'}
+    if problems:
+        record.update(state='unverified', problems=problems)
+    for packaged in (vpk, versioned):
+        sidecar = paths.record_of(packaged)
+        if record:
+            write_record(sidecar, {**record, 'sha256': sha256})
+        else:
+            sidecar.unlink(missing_ok=True)
     for old in sorted(vpk.parent.glob(f'{vpk.stem}-*-*-*.vpk'))[:-VERSIONS_KEPT]:
         old.unlink()
-    log(f'VPK: {vpk} (sha256 {digest.hexdigest()}), versioned copy {versioned.name}')
+        old.with_name(old.name + '.json').unlink(missing_ok=True)
+    built = f'built from {owner.get("checkout")} at {owner.get("commit")}' if owner else 'build without a record'
+    log(f'VPK: {vpk} (sha256 {sha256}), versioned copy {versioned.name}, {built}'
+        + (f', packaged past: {"; ".join(problems)}' if problems else ''))

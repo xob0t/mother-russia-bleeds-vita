@@ -22,8 +22,10 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
-OUT = ROOT / 'work' / 'native' / 'clock'
+sys.path.insert(0, str(HERE.parents[1]))
+import paths  # noqa: E402
+
+OUT = paths.LOCAL_WORK / 'native' / 'clock'  # built from this checkout's sources (tools/paths.py)
 SDK = Path(os.environ.get('SCE_PSP2_SDK_DIR') or r'C:\vitasdk\sdk')
 BIN = SDK / 'host_tools' / 'build' / 'bin'
 MODULES = Path(os.environ['LOCALAPPDATA']) / 'Unity' / 'Editors' / '5.3.6p5' / 'Editor' / 'Data' / 'PlaybackEngines' / 'PSP2Player' / 'Data' / 'Modules'
