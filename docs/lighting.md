@@ -58,6 +58,13 @@ Off the PS Vita PerfLights does nothing.
 | `-mrb-lit vertex` | The same pass with every light per vertex. |
 | `-mrb-lit list`, `list8` | One pass with the point and spot lights chosen by MrbCompat per sprite, 4 or 8 per pixel; for rooms of many lights. See "Rooms with many lights". |
 | `-mrb-light-tiles <units>` | With `list`/`list8`: lit sprites larger than this are drawn as tiles of at most this size, each with its own lights. Default 0 (off); 6 to try. |
+| `-mrb-list-update lazy\|lazy-full\|game` | With `list`/`list8`: when a sprite's list is ranked and written again. `lazy` (default) and `lazy-full`: see "Cheaper lists"; `game`: the first version. |
+| `-mrb-list-skip on\|game` | With `list`/`list8`: `on` (default) lays each list out by kind and place, and the shader skips a group of 4 lights where none reaches the pixel and the cone for a group of point lights; `game`: rank order, the full math everywhere. |
+| `-mrb-list-values-hz <hz>` | `lazy`: how often a light's new colour, intensity or range is passed on (15, as before; 0 every frame). |
+| `-mrb-list-verify on` | `lazy`: every visible sprite's list checked each frame against a ranking from scratch; counts in `MRB_LIGHTS list stats` (a test switch: it costs a full ranking). |
+| `-mrb-list-min <score>`, `-mrb-list-rel <fraction>` | Experiments, off by default: a floor on a light's score, and lights after the 4th only above this fraction of the first's score. |
+| `-mrb-light-alt <s> -mrb-light-alt-b <flag,value,...>` | In a level, every s seconds between the settings in force and these flags added (commas for spaces), logging `MRB_LIGHTS alt a\|b`: an A/B over the same stretch of a level. `tools/perf_alt.py` groups the heartbeats. |
+| `-mrb-light-ab <s> -mrb-light-ab-b <flag,value,...>` | Every s seconds in a level, time stopped (`Time.timeScale` 0) and two screenshots of the same moment, `ab-<n>-a-<scene>.png` with the settings in force and `ab-<n>-b-...` with these flags added. |
 | `-mrb-scene-lit <scene=mode,...>` | Another `-mrb-lit` in scenes whose name contains `scene`. Default on the PS Vita `5-2=list8,7-3=list8,8-1=list8`; `-` for none. It wins over `-mrb-lit`, so `-mrb-lit game -mrb-scene-lit -` is the game's look everywhere. |
 | `-mrb-pixel-lights <n>` | `QualitySettings.pixelLightCount`. |
 | `-mrb-light-mode game\|auto\|vertex\|pixel` | Point and spot lights' render mode: `auto` turns Important into Auto, `vertex` forces vertex lighting. |
@@ -204,7 +211,7 @@ So the left half of 5-2 went dark.
 - Every frame, for each visible lit sprite, each point and spot light is scored by what it gives at the sprite's bounds: the distance curve at the bounds' nearest point, times the spot cone at the best of that point, the bounds' centre and where the spot's axis meets the sprite's plane, times its intensity, if its culling mask has the sprite's layer.
   The best 4 (`list`) or 8 (`list8`) go into the sprite's MaterialPropertyBlock, already laid out one light per lane in view space with the cone and distance constants worked out, so the pixel shader reads them as they are.
   The two brightest directional lights for the sprite's layer go in too (evaluated per vertex); Unity's own lights give only the ambient.
-- What it costs on the CPU (the ranking, sprites x lights, and the property block writes) happens only when needed: positions are world space relative to an origin written with the list (the sprite's position then), so the camera's moves change nothing; a sprite is ranked again when it moved, when a light moved, turned or came and went, and every 0.25 s otherwise; between rankings, a sprite whose chosen lights changed colour, intensity or range gets the new values at most 15 times a second, and a ranking that picks the same unchanged lights writes nothing.
+- What it costs on the CPU (the ranking, sprites x lights, and the property block writes) happens only when needed (this is the first version, `-mrb-list-update game`; the default since 2026-11-27 is `lazy`, see "Cheaper lists" below): positions are world space relative to an origin written with the list (the sprite's position then), so the camera's moves change nothing; a sprite is ranked again when it moved, when a light moved, turned or came and went, and every 0.25 s otherwise; between rankings, a sprite whose chosen lights changed colour, intensity or range gets the new values at most 15 times a second, and a ranking that picks the same unchanged lights writes nothing.
   `MRB_LIGHTS list stats: N sprites, M lights, ranked R/s, written W/s, last frame T ms` every 10 s shows it (the repro with a swaying camera: 22 sprites, ranked 83/s, written 0/s, 0.3-0.6 ms in Vita3K).
   Until build 28 the lists were in view space, so every camera move (scrolling, shake) rewrote every sprite every frame, and a flickering light (Level 2-2's eight fires: `BlinkingLight` with a random intensity and range every frame) re-ranked all of them every frame.
 - `-mrb-light-tiles 6` (off by default, see below): a lit sprite larger than 6 units is drawn as tiles of at most 6 units (`PerfSpriteTiles.cs`: children made with `Sprite.Create` over sub-rectangles of the same texture, so every texel lands where it did; the sprite itself stops drawing).
@@ -217,14 +224,65 @@ Cost per pixel (psp2shaderperf; with Pixel-Tint's colour replacement in brackets
 | Mode | Fragment | Vertex |
 | --- | --- | --- |
 | onepass, 4 lights | 39 (56) | 227 |
-| list, 4 lights | 51 (68) | 29 |
-| list8, 8 lights | 97 (114) | 29 |
+| list, 4 lights | 51 (68); with `-mrb-list-skip on` 57 at most, see "Cheaper lists" | 133 |
+| list8, 8 lights | 97 (114); with `-mrb-list-skip on` 108 at most, about 80 for two groups of point lights, about 38 where neither group reaches the pixel | 133 |
 | game, under 4 spots | 139 (381), 5 draws | |
 | game in 5-2 (10-24 lights per sprite) | 11 + 32 per light, one draw per light | |
 
 On the CPU, `list`/`list8` score every light against every visible lit sprite (or tile) whose bounds or lights changed, and write its property block: in 5-2, about 100 sprites and tiles against 92 lights, mostly skipped while nothing moves.
 The console has to tell what that costs; `MRB_PHASES` shows it in `late` (PerfLights.LateUpdate).
 A variant `onepass8` (lights 4-7 per pixel from Unity's uniforms) cost 149 cycles, because psp2cgc gathers the uniforms per pixel; it was dropped.
+(The vertex program is 133 cycles in `vita_perf.py`, before and after the 2026-11-27 changes; the 29 here earlier was stale. It runs for 4 vertices a sprite.)
+
+### Cheaper lists (2026-11-27, console .151)
+
+Why `list8` was slow in 5-2: its 24 spots (`RotatingSpot`, moved along a curve every frame) changed the single sum over every light's position that the first version compared, so every visible lit sprite was ranked and its property block rewritten every frame (`ranked` equal to `written`, 500-900/s).
+Under IL2CPP on the console each ranking was some 2.5 us a light, and each write some 75 us.
+
+What changed, each with its flag (`game` gives the first version back):
+
+- **`-mrb-list-update lazy`** (default). Each light is a record compared with its last frame on its own: geometry (position, direction, cone, mask) and values (colour, intensity, range).
+  - A sprite is ranked from scratch when it moved (its bounds), changed layer, came back into view, or the set of lights changed.
+  - It is ranked again over the lights that reached it at its last ranking, plus those that changed since, when a light that changed this frame reaches it now or is one of its lights. A light that doesn't reach it scored at most the floor then and hasn't changed, so the result is the full ranking's, in the same order.
+  - A light whose values alone changed counts at most `-mrb-list-values-hz` times a second (15, as before).
+  - A write sets only the values that differ from the last one, and nothing when none does.
+  - The scoring and the lanes are plain float arithmetic. IL2CPP calls each Vector3, Vector4 and Mathf operation as a method.
+  - Sprites found unlit are rechecked a fifth at a time each second, instead of all of them (2 engine calls each).
+  - `lazy-full` ranks over every light instead of the reach lists, to compare.
+- **`-mrb-list-skip on`** (default; shader and CPU).
+  - Each list is laid out by kind and place: spots first, then along x or y, whichever the lights spread over more. So the first group of 4 holds the spots and one side, and the second the rest.
+  - Empty lanes sit 200 units away.
+  - `MrbLit.cginc` skips a group where none of its 4 distance fades is above 0 at the pixel. Those lights add exactly 0 there, since the fade multiplies everything they give.
+  - A group without a spot skips the cone math (`_MrbSpots`). The cone is 1 for point lights.
+  - The diffuse term is now `max(N.L, 0)` instead of `saturate`: a cosine can't pass 1 but by rounding.
+  - `game` keeps rank order and evaluates everything (`_MrbReachFloor` -60000, `_MrbSpots` 1, 1).
+
+The lists are the same: `-mrb-list-verify on` ranked every visible sprite from scratch each frame and compared. 0 lists differed and 0 values differed, over 28 000 checks in 5-2 (build 5c80c7c, `l8a-52`), and over 111 657 with the reach lists and float scoring (build 0a4f8dc, `l8s1-52same`, `-mrb-list-values-hz 0`).
+And the picture is the same: `-mrb-light-ab` screenshots of the same frozen moment, new against the first version (`-mrb-list-update game -mrb-list-skip game`), differ by at most 1/255 in 10 pairs in 5-2 (`docs/img/list8/52-new-vs-old.jpg`).
+
+**Console, build 0a4f8dc** (`mrb-vita-20261127-1427-c35c33ac.vpk`, ARM 444 / GPU 222, the bot, uncapped). `-mrb-light-alt 6` switched between the two settings every 6 s over the whole level, so both see the same stretches. fps is the median (p10) of the 2-s beats, missed is 1 - mean fps / 60, and the phases are medians in ms:
+
+| Level | Setting | fps | missed | frame | late | prerender |
+| --- | --- | --: | --: | --: | --: | --: |
+| 8-1 (`l8g-81alt`) | new (lazy, skip) | **57.0** (46.5) | 11% | 17.6 | 2.94 | 4.23 |
+| 8-1 | first version (`-mrb-list-update game -mrb-list-skip game`) | 46.0 (36.5) | 26% | 21.8 | 3.48 | 6.80 |
+| 8-1 (`l8h-81one`) | new | 52.6 (43.9) | 15% | 19.0 | 3.24 | 4.36 |
+| 8-1 | onepass | 51.8 (40.1) | 13% | 19.3 | 2.19 | 5.76 |
+| 5-2 (`l8e-52alt`) | new | 33.5 (29.7) | 37% | 29.9 | 6.08 | 6.52 |
+| 5-2 | first version | 33.4 (30.0) | 40% | 30.0 | 6.38 | 8.05 |
+| 5-2 (`l8f-52one`) | new | 33.7 (29.2) | 35% | 29.7 | 5.85 | 5.60 |
+| 5-2 | onepass | 57.4 (49.1) | 7% | 17.4 | 2.15 | 2.95 |
+| 5-2 (`l8i-52list`) | new | 32.5 (29.9) | 35% | 30.8 | 6.23 | 5.60 |
+| 5-2 | `list` (4 lights) | 47.2 (39.4) | 19% | 21.2 | 5.62 | 2.33 |
+
+- **8-1** gains 11 fps, the median over neighbouring windows. onepass gives the same picture there: 11 same-moment pairs differ by at most 2/255, but for one where an enemy's animation frame moved between the two shots (`l8s2-81one`, `docs/img/list8/81-list8-vs-onepass.jpg`). Most of it is GPU: its 24 point lights skip the cone, and groups beyond reach are skipped. `list8` now costs what onepass does there (+1.9 fps for onepass over neighbouring windows, within the noise), so 8-1 keeps `list8` and its look.
+- **5-2** saves 1.5 ms of GPU wait and 0.3 ms of `late`, but past its light opening the frame is about 30 ms either way. With vsync that is 2 vsyncs, and the gain doesn't show. The 45 fps of the 2026-11-27 sweep was its first 75 s.
+  - Two cheaper settings, both a visible change, so neither is a default; `-mrb-scene-lit 5-2=<mode>,7-3=list8,8-1=list8` picks one.
+    - onepass runs 57 fps there (+19 over neighbouring windows). It is much darker: in 13 same-moment pairs (`l8s4-52one`) the mean brightness falls from about 42 to 31 out of 255 in the room's lit stretches, and two thirds of the pixels change by more than 8/255 (`docs/img/list8/52-list8-vs-onepass.jpg`; "What onepass changes, level by level" above).
+    - `list` (4 lights) runs 47 fps (+8 over neighbouring windows): the GPU wait goes, the CPU cost stays. It is dimmer between the pools: 1-3 levels darker on average, 8-18% of the pixels off by more than 8/255 in most pairs (`l8s3-52list`, `docs/img/list8/52-list8-vs-list.jpg`).
+  - What keeps `list8` at 30 ms: every sprite that a moving spot reaches is ranked and written again every frame (700-800 a second). Ranking, writing and reading the 94 lights are each about 0.8 ms, and the per-sprite checks about 1 ms more. The GPU's 8 lights per pixel cost about 2.7 ms over onepass.
+  - Getting there with the same look would need the moving spots' data out of the per-sprite blocks, for example in a per-frame table that the vertex program reads. Not done here.
+- **The sprite scan.** `FindObjectsOfType<SpriteRenderer>` takes 7.5-8.5 ms once a second in both levels and both versions (`refresh max ... (find ...)` in the stats line): one long frame a second. Finding new lit sprites another way (from the game's `Instantiate` and `SetActive` calls) is the next step.
 
 **Look** (Vita3K, the repro's 5-2-like room: a screen-wide wall with 10 Important point-light pairs and 5 spots; `work/lighttest/shots/compare/list-spots52.png`: game, onepass / list8, list, all with tiles 6):
 
