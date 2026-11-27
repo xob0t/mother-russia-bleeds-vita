@@ -10,7 +10,7 @@ The game ships its code as ordinary .NET assemblies, so nothing has to be decomp
 
 - The game runs on the console. In Vita3K sweeps all 45 playable scenes load and play.
 - Fixed lately: the black score screen after a boss level, sprites drawn off their place (held weapons, Level 1-1's glass door), and the rats and other small 1x art, which are now kept at full resolution.
-- A corpse flicker seen on the console turned out to be the game's own: Level 1-1's sampling Freak does the same on PC.
+- A dying Freak in Level 1-1 flickered on the console and not on PC. One of its frames had lost its pivot, the same fault as the held weapons, so that fix should cover it too; it hasn't been rechecked on the console yet. The body sliding down the screen as it dies is the game's own and happens on PC too.
 - The options menu has a 30 FPS LOCK row where FULLSCREEN was.
 - Of the 13 scenes measured, the Tutorial, 1-1, 2-1, 4-3 and 7-1 hold 60 fps most of the time. Work in progress: the snow in 3-1 and 3-2 (40 and 53 fps), the 8-light lighting in 5-2 and 8-1 (45), the crowds in 2-2 and 5-5 (22 and 28), 8-5, whose GPU limits it (38), and a 6-8 s freeze on the first frame of a level loaded from the menu.
 
