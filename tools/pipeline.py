@@ -43,7 +43,7 @@ def stage_build(args):
 def stage_package(args):
     from pipeline import build
 
-    build.package()
+    build.package(any_build=args.any_build)
 
 
 STAGES = {'rip': stage_rip, 'project': stage_project, 'build': stage_build, 'package': stage_package}
@@ -56,6 +56,7 @@ def main():
     parser.add_argument('--development', action='store_true', help='a development player (Debug.Log reaches the log)')
     parser.add_argument('--force-rip', action='store_true', help='export again even if the cached export is current')
     parser.add_argument('--reuse-code', action='store_true', help="project: use work/managed as it is, without tools/rewrite.py")
+    parser.add_argument('--any-build', action='store_true', help='package: a build still running, failed or killed')
     parser.add_argument('--scenes', type=int, default=None, help='build only the first N scenes (a test build)')
     args = parser.parse_args()
     stages = list(STAGES) if args.stage == 'all' else [args.stage]

@@ -45,16 +45,11 @@ def _native(text: str, base: Path) -> Path:
     return (path if path.is_absolute() else base / path).resolve()
 
 
-def _main_checkout():
-    """The main checkout of CHECKOUT's repository, read from git's own files without running git (git missing from
-    PATH, "dubious ownership" or a timeout must not make a worktree look like the main checkout).
-
-    CHECKOUT/.git a directory: CHECKOUT is the main checkout. A file ("gitdir: <dir>"): <dir> without a commondir
-    file is a main checkout's separate git dir (--separate-git-dir), so CHECKOUT is the main checkout; <dir> with
-    one is a linked worktree's, and commondir names the repository's .git, whose parent is the main checkout."""
-    dotgit = CHECKOUT / '.git'
+def _git_dir(checkout: Path) -> Path:
+    """The checkout's git dir: its .git directory, or the directory its .git file names ("gitdir: <dir>")."""
+    dotgit = checkout / '.git'
     if dotgit.is_dir():
-        return CHECKOUT
+        return dotgit.resolve()
     try:
         text = dotgit.read_text(encoding='utf-8')
     except OSError as error:
@@ -62,13 +57,31 @@ def _main_checkout():
     found = re.match(r'gitdir:\s*(.+)', text.strip())
     if not found:
         raise SharedRootError(f'{dotgit} has no "gitdir:" line')
-    gitdir = _native(found[1], CHECKOUT)
+    gitdir = _native(found[1], checkout)
+    if not gitdir.is_dir():
+        raise SharedRootError(f'{dotgit} points at {gitdir}, which does not exist')
+    return gitdir
+
+
+def _common_dir(checkout: Path) -> Path:
+    """The repository's common git dir (what `git rev-parse --git-common-dir` gives): a linked worktree's git dir
+    names it in its commondir file; a main checkout's git dir is the common dir itself."""
+    gitdir = _git_dir(checkout)
     commondir = gitdir / 'commondir'
-    if not commondir.is_file():
-        if not gitdir.is_dir():
-            raise SharedRootError(f'{dotgit} points at {gitdir}, which does not exist')
+    return _native(commondir.read_text(encoding='utf-8'), gitdir) if commondir.is_file() else gitdir
+
+
+def _main_checkout():
+    """The main checkout of CHECKOUT's repository, read from git's own files without running git (git missing from
+    PATH, "dubious ownership" or a timeout must not make a worktree look like the main checkout).
+
+    CHECKOUT/.git a directory: CHECKOUT is the main checkout. A file ("gitdir: <dir>"): <dir> without a commondir
+    file is a main checkout's separate git dir (--separate-git-dir), so CHECKOUT is the main checkout; <dir> with
+    one is a linked worktree's, and commondir names the repository's .git, whose parent is the main checkout."""
+    gitdir = _git_dir(CHECKOUT)
+    common = _common_dir(CHECKOUT)
+    if common == gitdir:
         return CHECKOUT
-    common = _native(commondir.read_text(encoding='utf-8'), gitdir)
     main = common.parent
     if common.name != '.git' or not common.is_dir() or not main.is_dir():
         # A bare repository's or a separate git dir's worktree: git itself lists the git dir as the main tree.
@@ -77,13 +90,29 @@ def _main_checkout():
 
 
 def _override(value: str):
-    """MRB_SHARED_ROOT: an absolute path to an existing checkout (with .git or work/), quotes allowed around it."""
+    """MRB_SHARED_ROOT: an absolute path (quotes allowed around it) to a checkout of this repository: it has
+    tools/paths.py, and, when CHECKOUT's repository can be read, its git dir is that repository's common git dir
+    (<root>/.git, or the separate git dir its .git file names). A typo pointing at another folder or repository
+    would split the locks."""
     text = value.strip().strip('"\'')
     if not (Path(text).is_absolute() or re.match(r'^/(?:cygdrive/)?[a-zA-Z](/|$)', text)):
         raise SharedRootError(f'MRB_SHARED_ROOT={value!r} is not an absolute path')
     path = _native(text, CHECKOUT)
-    if not path.is_dir() or not ((path / '.git').exists() or (path / 'work').is_dir()):
-        raise SharedRootError(f'MRB_SHARED_ROOT={value!r} is not a checkout (no such folder, or no .git or work in it)')
+    if not path.is_dir() or not (path / 'tools' / 'paths.py').is_file():
+        raise SharedRootError(f'MRB_SHARED_ROOT={value!r} is not a checkout of this repository (no tools/paths.py)')
+    try:
+        common = _common_dir(CHECKOUT)
+    except (SharedRootError, OSError):
+        return path  # this checkout's repository can't be read (the case the override is for): nothing to compare
+    try:
+        theirs = _git_dir(path)
+    except SharedRootError:
+        theirs = None
+    if theirs != common:
+        raise SharedRootError(
+            f'MRB_SHARED_ROOT={value!r} is not the main checkout of {CHECKOUT}: its git dir is '
+            f"{theirs or 'missing'}, the repository's is {common}"
+        )
     return path
 
 
@@ -93,6 +122,27 @@ WORK = SHARED / 'work'
 BUILDS = SHARED / 'builds'
 EXTERNAL = SHARED / 'tools' / 'external'
 LOCAL_WORK = CHECKOUT / 'work'
+
+
+def record_of(path: Path) -> Path:
+    """The record beside a build folder or a VPK of whose build it is: builds/mrb-vita.json, builds/<vpk>.json.
+    Beside it, not in it: Unity wipes the build folder, and nothing in it may reach the app."""
+    return path.with_name(path.name + '.json')
+
+
+def unfinished(record, what):
+    """Why a build's record makes it unfit to send or package (still building, failed, killed), or None. No record
+    (a build from before the records) is fine, as before."""
+    if not record:
+        return None
+    state = record.get('state', 'built')
+    if state == 'built':
+        return None
+    started = record.get('started', '?')
+    return (
+        f'{what} is {state!r}: a build from {record.get("checkout")} at {record.get("commit")} started {started} '
+        'and has not finished (still running, failed or killed)'
+    )
 
 
 def local_or_shared(*parts):

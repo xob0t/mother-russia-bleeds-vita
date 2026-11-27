@@ -756,6 +756,11 @@ def assemble(game: Path, project: Path = PROJECT, reuse_code=False):
         cleared = character_assets.add_to(exported, overlay, excluded)
         log(f'Characters: 8 prefabs to Resources/MrbPlayers, {cleared} scenes cleared')
     overlay.update(editor_scripts())
+    # Which checkout's sources the project holds, written before the first change to it: a stage that fails or is
+    # killed from here on leaves "complete": false naming this checkout, which the build stage refuses in every
+    # checkout, instead of the last owner's record over a half-synchronized project.
+    inputs = {'overlay files': len(overlay), **paths.stamp()}
+    write_inputs(project, {**inputs, 'complete': False})
     log(f'Synchronizing {project}')
     with progress.step(f'Synchronizing {project.name}') as step:
         for part in ('Assets', 'ProjectSettings'):
@@ -773,7 +778,14 @@ def assemble(game: Path, project: Path = PROJECT, reuse_code=False):
 
     written = prompt_assets.apply(project, exported)
     log(f'Prompts: {len(written)} textures redrawn with PS Vita glyphs')
-    # Which checkout's sources the project now holds; the build stage builds it only for that checkout.
-    inputs = {'overlay files': len(overlay), **paths.stamp()}
-    (project / INPUTS).write_text(json.dumps(inputs, indent=1), encoding='utf-8')
+    # The project now holds this checkout's sources; the build stage builds it only for this checkout.
+    write_inputs(project, {**inputs, 'complete': True})
     log(f'Project ready: {project}')
+
+
+def write_inputs(project: Path, record: dict):
+    """Replace the project's record at once (a reader never sees half a file)."""
+    project.mkdir(parents=True, exist_ok=True)
+    fresh = project / (INPUTS + '.new')
+    fresh.write_text(json.dumps(record, indent=1), encoding='utf-8')
+    os.replace(fresh, project / INPUTS)

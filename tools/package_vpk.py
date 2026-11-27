@@ -12,8 +12,7 @@ import zipfile
 from pathlib import Path
 
 SKIP_DIRS = {'SymbolFiles'}
-# .mrb-source.json: the build stage's record of whose build it is (tools/paths.py STAMP), not part of the app.
-SKIP_FILES = {'configuration.psp2path', 'ScriptLayoutHashes.txt', '.mrb-source.json'}
+SKIP_FILES = {'configuration.psp2path', 'ScriptLayoutHashes.txt'}
 SKIP_SUFFIXES = {'.self', '.bat'}
 VPK_DATE = (2024, 1, 1, 0, 0, 0)
 # The build's sce_sys images and the livearea.py output that replaces each.

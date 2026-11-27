@@ -31,8 +31,13 @@ ERROR_LINE = re.compile(
 def check_project_owner(project: Path):
     """Build only a project the project stage last assembled from this checkout. The project is shared by the main
     checkout and its worktrees (docs/workflow.md): after another tree's project stage it holds that tree's DLLs,
-    shaders and overlay. A project from before the stamps builds in the main checkout, as before."""
+    shaders and overlay. A project stage that failed or was killed part way ("complete": false) leaves a mix of two
+    trees: refused in every checkout, the main one included. A project from before the stamps builds in the main
+    checkout, as before."""
     owner = paths.read_stamp(project / INPUTS)
+    if owner and owner.get('complete') is False:
+        sys.exit(f'{project} is half assembled: the project stage of {owner.get("checkout")} at {owner.get("commit")} '
+                 'stopped before it finished. Run the project stage (uv run tools/pipeline.py all)')
     mine = paths.from_here(owner)
     if mine or (mine is None and not paths.IN_WORKTREE):
         return
@@ -49,6 +54,30 @@ def build(project: Path = PROJECT, output: Path = BUILD, development=False, scen
     if editor_running_on(project):
         sys.exit(f'A Unity editor has {project} open; close it first')
     check_project_owner(project)
+    # Whose build the folder is, and that it isn't finished, before anything in it changes: a sync or a package
+    # during the build, or after it failed or was killed, refuses it (vita.py check_owner). A killed build stays
+    # "building", which refuses it the same way.
+    owner = build_stamp(project)
+    record = paths.record_of(output)
+    write_record(record, {**owner, 'state': 'building'})
+    try:
+        build_player(project, output, development, scenes)
+    except BaseException:
+        write_record(record, {**owner, 'state': 'failed', 'ended': time.strftime('%Y-%m-%d %H:%M:%S')})
+        raise
+    write_record(record, {**owner, 'state': 'built', 'built': time.strftime('%Y-%m-%d %H:%M:%S')})
+    log(f'Build of {owner["checkout"]} at {owner["commit"]}: {record}')
+
+
+def write_record(path: Path, record: dict):
+    """Replace the record at once (a reader never sees half a file)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fresh = path.with_name(path.name + '.new')
+    fresh.write_text(json.dumps(record, indent=1), encoding='utf-8')
+    os.replace(fresh, path)
+
+
+def build_player(project: Path, output: Path, development, scenes):
     # The build script as this run has it, even if only build reruns (the .meta files stay as project wrote them).
     for source in (TOOLS / 'unity').glob('*.cs'):
         target = project / EDITOR_SCRIPTS / source.name
@@ -109,18 +138,16 @@ def build(project: Path = PROJECT, output: Path = BUILD, development=False, scen
     log('IL2CPP safety checks: ' + ', '.join(f'{flag} {"on" if on else "MISSING"}' for flag, on in checks.items()))
     log(f'Player: {player} ({sum(p.stat().st_size for p in output.rglob("*") if p.is_file()) / 2**20:.0f} MB)')
     native_plugins(output)
-    owner = build_stamp(project)
-    (output / paths.STAMP).write_text(json.dumps(owner, indent=1), encoding='utf-8')
-    log(f'Build of {owner["checkout"]} at {owner["commit"]} ({output / paths.STAMP})')
 
 
 def build_stamp(project: Path):
-    """Whose build this is, for vita.py sync and install (builds/ is shared by every checkout): the checkout and
-    commit the project was assembled from (check_project_owner made sure that is this checkout), else this
-    checkout's. package_vpk.py and vita.py leave the file out of the app."""
+    """Whose build this is, for package and vita.py sync and install (builds/ is shared by every checkout): the
+    checkout and commit the project was assembled from (check_project_owner made sure that is this checkout), else
+    this checkout's. It goes in builds/mrb-vita.json (paths.record_of), outside the folder Unity wipes and never in
+    the app."""
     owner = paths.read_stamp(project / INPUTS) or {}
     record = {key: owner[key] for key in ('checkout', 'commit') if key in owner} or paths.stamp()
-    return {**record, 'built': time.strftime('%Y-%m-%d %H:%M:%S')}
+    return {**record, 'started': time.strftime('%Y-%m-%d %H:%M:%S')}
 
 
 # The perf work's native plugins (docs/perf.md): MrbClock (tools/native/clock), which the player loads from
@@ -147,9 +174,15 @@ def native_plugins(output: Path):
 VERSIONS_KEPT = 6
 
 
-def package(build_dir: Path = BUILD, vpk: Path = VPK):
+def package(build_dir: Path = BUILD, vpk: Path = VPK, any_build=False):
     if not any(build_dir.glob('*.self')):
         sys.exit(f'No PS Vita build in {build_dir}; run the build stage first')
+    # A build still running, failed or killed is refused (--any-build packages it anyway); one from before the
+    # records (no builds/mrb-vita.json) is packaged as before.
+    owner = paths.read_stamp(paths.record_of(build_dir))
+    problem = paths.unfinished(owner, build_dir)
+    if problem and not any_build:
+        sys.exit(f'{problem}; build again, or pass --any-build to package it anyway')
     fresh = vpk.with_name(vpk.stem + '.new.vpk')
     fresh.unlink(missing_ok=True)
     result = subprocess.run([sys.executable, str(TOOLS / 'package_vpk.py'), str(build_dir), str(fresh)], check=False)
@@ -163,11 +196,10 @@ def package(build_dir: Path = BUILD, vpk: Path = VPK):
     versioned = vpk.with_name(f'{vpk.stem}-{time.strftime("%Y%m%d-%H%M")}-{digest.hexdigest()[:8]}.vpk')
     versioned.unlink(missing_ok=True)
     os.link(vpk, versioned)
-    # Whose build the VPK holds, beside each name (vita.py install reads it): the build's stamp, which names the
+    # Whose build the VPK holds, beside each name (vita.py install reads it): the build's record, which names the
     # checkout that built it, not this one that packages it.
-    owner = paths.read_stamp(build_dir / paths.STAMP)
     for packaged in (vpk, versioned):
-        sidecar = packaged.with_name(packaged.name + '.json')
+        sidecar = paths.record_of(packaged)
         if owner:
             sidecar.write_text(json.dumps({**owner, 'sha256': digest.hexdigest()}, indent=1), encoding='utf-8')
         else:
