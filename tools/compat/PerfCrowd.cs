@@ -21,6 +21,8 @@ using UnityEngine;
 //                               they cost; breaks the look and the UI. Use with -mrb-crowd-alt.
 //   -mrb-crowd-hz <hz>|game     measurement: the fixed step at hz in every scene (PerfPhysicsStep.ForceHz), for an A/B of
 //                               the step count under load.
+//   -mrb-crowd-ab <s> -mrb-crowd-ab-b <variants>  every s seconds the same moment photographed with the settings in force
+//                               and with each variant (time stopped), for the visual options.
 //   -mrb-crowd-profile <s>      measurement: every s seconds MRB_CROWD_PROF, the engine calls made from the game's
 //                               character, weapon and AI code and the physics callbacks, by caller and callee
 //                               (PerfCrowdProfile.cs).
@@ -40,7 +42,7 @@ namespace MrbCompat
     public class PerfCrowd : MonoBehaviour
     {
         static bool installed;
-        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-cast-reuse", "-mrb-crowd-sleep", "-mrb-crowd-ko", "-mrb-crowd-hz", "-mrb-crowd-profile", "-mrb-crowd-alt" };
+        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-cast-reuse", "-mrb-crowd-sleep", "-mrb-crowd-ko", "-mrb-crowd-hz", "-mrb-crowd-ab", "-mrb-crowd-profile", "-mrb-crowd-alt" };
 
         // The settings; null = not given (start: the PS Vita default).
         sealed class Settings
@@ -58,7 +60,7 @@ namespace MrbCompat
         }
 
         static Settings current = new Settings();
-        static float altEvery, sleepEvery;
+        static float altEvery, sleepEvery, abEvery;
         static string lastLine;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -76,6 +78,7 @@ namespace MrbCompat
                 Apply(current, "settings");
                 altEvery = DiagFlags.Number("-mrb-crowd-alt", 0f);
                 sleepEvery = DiagFlags.Number("-mrb-crowd-sleep", 0f);
+                abEvery = DiagFlags.Number("-mrb-crowd-ab", 0f);
                 float profile = DiagFlags.Number("-mrb-crowd-profile", 0f);
                 if (profile > 0f) PerfCrowdProfile.Start(profile);
                 var host = new GameObject("MrbPerfCrowd");
@@ -152,6 +155,7 @@ namespace MrbCompat
             }
             frames++;
             Alternate();
+            AbTick();
             PerfCrowdKo.Frame();
             if (sleepEvery > 0f && Time.realtimeSinceStartup >= nextSleep)
             {
@@ -221,6 +225,51 @@ namespace MrbCompat
         float altNext;
         int altStep, altVariant;
         string altScene;
+
+        // -mrb-crowd-ab <s> -mrb-crowd-ab-b <variant|variant...>: every s seconds in a level (from 20 s in), time stopped and
+        // the same moment photographed with the settings in force (<shots>/crowd-ab-<n>-a-<scene>) and with each variant
+        // (-b<k>-), as PerfLights' -mrb-light-ab does for the lighting. For the visual options (-mrb-crowd-ko shadows).
+        float nextAb;
+        bool abRunning;
+        int abCount;
+
+        void AbTick()
+        {
+            if (abEvery <= 0f || abRunning) return;
+            string scene = Scene();
+            if (!scene.StartsWith("Level_") && !scene.StartsWith("Survival_")) { nextAb = 0f; return; }
+            float now = Time.realtimeSinceStartup;
+            if (nextAb == 0f) nextAb = now + 20f;
+            if (now < nextAb) return;
+            nextAb = now + abEvery;
+            StartCoroutine(Ab(scene));
+        }
+
+        System.Collections.IEnumerator Ab(string scene)
+        {
+            abRunning = true;
+            string[] variants = (Platform.Value("-mrb-crowd-ab-b") ?? "").Split('|');
+            Settings before = current;
+            float scale = Time.timeScale;
+            Time.timeScale = 0f;
+            string name = "crowd-ab-" + (++abCount).ToString("D2") + "-";
+            for (int i = 0; i < 4; i++) yield return null;
+            DiagShots.Take(name + "a-" + scene, "read");
+            for (int v = 0; v < variants.Length; v++)
+            {
+                for (int i = 0; i < 4; i++) yield return null;
+                Settings b = Read(variants[v].Replace(',', ' ').Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries), before, false);
+                Set(b);
+                PerfCrowdKo.Frame();
+                for (int i = 0; i < 6; i++) yield return null;
+                DiagShots.Take(name + (variants.Length > 1 ? "b" + (v + 1) : "b") + "-" + scene, "read");
+                for (int i = 0; i < 4; i++) yield return null;
+                Set(before);
+            }
+            Time.timeScale = scale;
+            abRunning = false;
+            Debug.Log("MRB_CROWD ab " + name + " " + variants.Length + " variants");
+        }
 
         void Alternate()
         {
