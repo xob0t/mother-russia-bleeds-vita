@@ -79,6 +79,15 @@ namespace MrbCompat
         // -mrb-spawn-log: every object the hooks see, logged (MRB_SPAWN; a test).
         static int logState;
 
+        public static bool Logging
+        {
+            get
+            {
+                if (logState == 0) logState = System.Array.IndexOf(Platform.Args, "-mrb-spawn-log") >= 0 ? 1 : 2;
+                return logState == 1;
+            }
+        }
+
         static void LogMade(string how, Object o)
         {
             if (logState == 0) logState = System.Array.IndexOf(Platform.Args, "-mrb-spawn-log") >= 0 ? 1 : 2;
