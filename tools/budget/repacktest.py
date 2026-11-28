@@ -14,8 +14,11 @@ keeps its in-place place within its 4x4 blocks (so its blocks hold the same texe
 sprite boxes, there is at least sheet.GUTTER transparent
 texel between any two, and every texel outside the sprites is transparent.
 
-Writes work/budget/repacktest.json and prints the summary. Read-only on everything else. Runs at below-normal
-priority; transforms the cache doesn't hold are made with the project stage's 2 workers.
+Writes work/budget/repacktest.json and prints the summary. It runs the project stage's texture rule
+(textures.texture_overlay), which writes any transform the shared cache lacks into work/budget-textures (and texture
+facts into its INFO_CACHE), as a project stage would; nothing else is written. Runs at below-normal priority, the
+missing transforms with the project stage's 2 workers. With --builds it also unpacks each VPK's data to
+work/sprite-audit/vpk/<name> (sprite_audit.py's place).
 """
 
 from __future__ import annotations
