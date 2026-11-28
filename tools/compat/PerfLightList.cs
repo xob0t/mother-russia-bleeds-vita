@@ -333,10 +333,8 @@ namespace MrbCompat
             pendingCursor = 0;
             PruneTargets();
             foreach (Target target in targets) known.Add(target.renderer.GetInstanceID());
-            // Every SpriteRenderer Unity has loaded, inactive ones and those kept over loads too; prefabs and other assets
-            // have no valid scene.
-            foreach (SpriteRenderer renderer in Resources.FindObjectsOfTypeAll<SpriteRenderer>())
-                if (renderer != null && PerfFind.InLoadedScene(renderer.gameObject)) Consider(renderer, litShaders, tileSize, tiles);
+            // Every SpriteRenderer of the scenes, inactive ones and those kept over loads too (PerfFind.SceneComponents).
+            foreach (Component c in PerfFind.SceneComponents(typeof(SpriteRenderer))) Consider((SpriteRenderer)c, litShaders, tileSize, tiles);
             found.Clear();
             collects++;
             collectMaxMs = System.Math.Max(collectMaxMs, Ms(start));

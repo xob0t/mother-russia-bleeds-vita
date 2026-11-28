@@ -250,12 +250,36 @@ namespace MrbCompat
 
         static bool probed;
 
-        // A scene object, not an asset or a prefab: in a loaded scene, or in the scene Unity 5.3 keeps
-        // DontDestroyOnLoad objects in.
-        public static bool InLoadedScene(GameObject go)
+        // Every component of a type in the scenes, inactive ones included, and in the objects kept over loads.
+        // Resources.FindObjectsOfTypeAll gives the scenes' objects and the assets (prefabs); a scene object has a valid
+        // scene. But in Unity 5.3 a DontDestroyOnLoad object has none either (scene '', IsValid false: `_Global` and
+        // `_Soundbank` after the first load, in Vita3K, `-mrb-scans check`), like an asset. Those come from
+        // FindObjectsOfType instead (the active ones, which leaves out assets), and from the hierarchies under their
+        // roots (their inactive children). The roots seen are kept for every type.
+        static readonly HashSet<Transform> keptRoots = new HashSet<Transform>();
+        static readonly List<Component> sceneComponents = new List<Component>();
+        static readonly HashSet<int> sceneIds = new HashSet<int>();
+
+        public static List<Component> SceneComponents(Type type)
         {
-            UnityEngine.SceneManagement.Scene scene = go.scene;
-            return scene.IsValid() || scene.name == "DontDestroyOnLoad";
+            sceneComponents.Clear();
+            sceneIds.Clear();
+            foreach (Object o in Resources.FindObjectsOfTypeAll(type))
+            {
+                Component c = o as Component;
+                if (c != null && c.gameObject.scene.IsValid() && sceneIds.Add(c.GetInstanceID())) sceneComponents.Add(c);
+            }
+            foreach (Object o in Object.FindObjectsOfType(type))
+            {
+                Component c = o as Component;
+                if (c == null || c.gameObject.scene.IsValid()) continue;
+                keptRoots.Add(c.transform.root);
+            }
+            keptRoots.RemoveWhere(t => t == null);
+            foreach (Transform root in keptRoots)
+                foreach (Component c in root.GetComponentsInChildren(type, true))
+                    if (sceneIds.Add(c.GetInstanceID())) sceneComponents.Add(c);
+            return sceneComponents;
         }
 
         void Keep(Component c)
@@ -284,12 +308,7 @@ namespace MrbCompat
             long start = PerfCost.Start();
             items.Clear();
             ids.Clear();
-            foreach (Object o in Resources.FindObjectsOfTypeAll(type))
-            {
-                Component c = o as Component;
-                if (c == null || !InLoadedScene(c.gameObject)) continue;  // assets and prefabs
-                Keep(c);
-            }
+            foreach (Component c in SceneComponents(type)) Keep(c);
             Collects++;
             if (Checking && !probed)
             {
