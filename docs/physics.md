@@ -115,6 +115,11 @@ In lb21-5-5 the frame's non-script parts also grow with the fixed steps: at 15 s
 ### `-mrb-fixed-cache`
 
 `PerfPhysicsCrowd.FindChild(parent, name)`: a child found is used while it exists; a name not found is looked up again after a second (the game never creates "Impact1" at run time: it is part of the prefab or absent).
+Since 2026-11-28 (the crowds work, docs/perf.md) the call right after one for the same parent and name, in the same frame, gets the same answer without the tables: Character.FixedUpdate asks `FindChild("Impact1") != null && FindChild("Impact1").gameObject.activeSelf`, and the tables cost 10 us a call on the console.
+
+### The crowd flags beside these (docs/perf.md, Crowds)
+
+`-mrb-cast-reuse` answers Character.FixedUpdate's two security linecasts from the last cast while the character hasn't moved. Its bound is in fixed time (n-1 steps since the last real cast), not in calls, because the idle gate here (`-mrb-fixed-idle`) runs an idle character's FixedUpdate one step in n: counted in calls, 3 reused answers would have covered about 12 steps. With the bound, an idle character whose full step comes every 4th step casts again at each full step. A level whose wall colliders can move or switch gets no reuse; what the scan can't see is found at most n-1 steps late.
 
 ### `-mrb-idle-sleep`
 
