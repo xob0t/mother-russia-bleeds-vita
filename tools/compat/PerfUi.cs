@@ -341,9 +341,11 @@ namespace MrbCompat
             PerfCost.Stop("scan Canvas (PerfUi)", scan);
             loaderCanvases.Clear();
             long part = PerfCost.Start();
+            int roots = 0;
             foreach (Canvas c in allCanvases)
             {
                 if (!c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera) continue;
+                roots++;
                 if (PerfFind.Enabled && UnderLoader(c.transform)) loaderCanvases.Add(c);
                 if (!OverlayNamed(c.name))
                 {
@@ -357,6 +359,12 @@ namespace MrbCompat
                 changed++;
             }
             PerfCost.Stop("PerfUi canvases", part);
+            if (PerfCost.On && (allCanvases.Count != lastCanvasCount || roots != lastRootCount))
+            {
+                lastCanvasCount = allCanvases.Count;
+                lastRootCount = roots;
+                Debug.Log("MRB_UI canvases: " + allCanvases.Count + " active, " + roots + " root camera-space");
+            }
             part = PerfCost.Start();
             changed += LoaderOverlay(names);
             PerfCost.Stop("PerfUi loader", part);
@@ -377,6 +385,7 @@ namespace MrbCompat
         // -mrb-scans cached: the root camera-space canvases under an object named _Loader, from the canvas registry's
         // pass above, instead of GameObject.Find("_Loader") (a search of every active object by name) 4 times a second.
         readonly List<Canvas> loaderCanvases = new List<Canvas>();
+        int lastCanvasCount = -1, lastRootCount = -1;
 
         static bool UnderLoader(Transform t)
         {
@@ -398,7 +407,7 @@ namespace MrbCompat
             foreach (Canvas c in canvases)
             {
                 if (!c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera) continue;
-                if (c.worldCamera != null && c.worldCamera != Camera.main) continue;
+                if (c.worldCamera != null && c.worldCamera != PerfCache.MainCamera()) continue;
                 OverlayAbove(c, "_Loader/", names);
                 changed++;
             }
@@ -413,9 +422,26 @@ namespace MrbCompat
         // was black on the console. It becomes an overlay too, kept above every other overlaid canvas.
         static bool IsScore(Canvas c)
         {
-            if (c.worldCamera != null && c.worldCamera != Camera.main) return false;
+            if (c.worldCamera != null && c.worldCamera != PerfCache.MainCamera()) return false;
             Transform parent = c.transform.parent;
-            return parent != null && parent.GetComponent("GameScore") != null;
+            return parent != null && HasGameScore(c, parent);
+        }
+
+        // -mrb-scans cached: whether a canvas's parent carries GameScore, kept per canvas while its parent stays the same
+        // (GetComponent by a type's name, for every camera-space root canvas 4 times a second, was most of PerfUi's
+        // overlay pass in 7-3).
+        static readonly Dictionary<int, KeyValuePair<int, bool>> scoreParents = new Dictionary<int, KeyValuePair<int, bool>>();
+
+        static bool HasGameScore(Canvas c, Transform parent)
+        {
+            if (!PerfFind.Enabled) return parent.GetComponent("GameScore") != null;
+            int id = c.GetInstanceID(), parentId = parent.GetInstanceID();
+            KeyValuePair<int, bool> known;
+            if (scoreParents.TryGetValue(id, out known) && known.Key == parentId) return known.Value;
+            bool has = parent.GetComponent("GameScore") != null;
+            if (scoreParents.Count > 4096) scoreParents.Clear();
+            scoreParents[id] = new KeyValuePair<int, bool>(parentId, has);
+            return has;
         }
 
         // A camera-space canvas the game draws above the level's fade, made an overlay sorted above every other
