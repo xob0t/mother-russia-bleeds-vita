@@ -169,7 +169,9 @@ namespace MrbCompat
                 int k;
                 layerCounts.TryGetValue(layer, out k);
                 layerCounts[layer] = k + 1;
-                top.Add(new KeyValuePair<string, double>(r.name.Replace(' ', '_') + "[" + shader.Replace(' ', '_') + (pr != null ? ",particles" : "") + "/" + layer + "]", area));
+                SpriteRenderer spriteR = r as SpriteRenderer;
+                string verts = spriteR != null && spriteR.sprite != null ? ",v" + spriteR.sprite.vertices.Length + ",t" + spriteR.sprite.texture.width + "x" + spriteR.sprite.texture.height : "";
+                top.Add(new KeyValuePair<string, double>(r.name.Replace(' ', '_') + "[" + shader.Replace(' ', '_') + (pr != null ? ",particles" : "") + verts + "/" + layer + "]", area));
             }
             int uiCount = 0;
             double uiFill = 0;
