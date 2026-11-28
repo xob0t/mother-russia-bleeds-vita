@@ -33,7 +33,16 @@ namespace MrbCompat
             host.AddComponent<PerfPhysics>();
         }
 
+        static readonly int costUpdate = PerfCost.Id("PerfPhysics.Update");
+
         void Update()
+        {
+            long costStart = PerfCost.Start();
+            try { UpdateTimed(); }
+            finally { PerfCost.Stop(costUpdate, costStart); }
+        }
+
+        void UpdateTimed()
         {
             if (Time.unscaledTime < next) return;
             next = Time.unscaledTime + 0.5f;

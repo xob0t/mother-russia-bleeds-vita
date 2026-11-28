@@ -237,13 +237,31 @@ namespace MrbCompat
             return i >= 0 && i + 1 < words.Length ? words[i + 1] : null;
         }
 
+        static readonly int costFixedUpdate = PerfCost.Id("PerfPhysicsStep.FixedUpdate");
+
         void FixedUpdate()
+        {
+            long costStart = PerfCost.Start();
+            try { FixedUpdateTimed(); }
+            finally { PerfCost.Stop(costFixedUpdate, costStart); }
+        }
+
+        void FixedUpdateTimed()
         {
             steps++;
             stepsThisFrame++;
         }
 
+        static readonly int costUpdate = PerfCost.Id("PerfPhysicsStep.Update");
+
         void Update()
+        {
+            long costStart = PerfCost.Start();
+            try { UpdateTimed(); }
+            finally { PerfCost.Stop(costUpdate, costStart); }
+        }
+
+        void UpdateTimed()
         {
             Live();
             frames++;

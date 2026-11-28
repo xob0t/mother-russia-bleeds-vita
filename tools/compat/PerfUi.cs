@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -104,12 +105,25 @@ namespace MrbCompat
             Debug.Log("MRB_UI live (perf.txt): anim modes " + words[i + 1]);
         }
 
+        static readonly int costUpdate = PerfCost.Id("PerfUi.Update");
+
         void Update()
+        {
+            long costStart = PerfCost.Start();
+            try { UpdateTimed(); }
+            finally { PerfCost.Stop(costUpdate, costStart); }
+        }
+
+        void UpdateTimed()
         {
             Live();
             if (SceneManager.GetActiveScene().name == "Menu") return;
+            long part = PerfCost.Start();
             Layouts();
+            PerfCost.Stop("PerfUi layouts", part);
+            part = PerfCost.Start();
             Overlays();
+            PerfCost.Stop("PerfUi overlays", part);
             if (rate > 1 && Time.frameCount % rate == 0)
             {
                 float dt = Time.deltaTime * rate;
@@ -120,8 +134,22 @@ namespace MrbCompat
             if (Time.unscaledTime < next) return;
             next = Time.unscaledTime + 0.25f;
             animators.Clear();
-            foreach (Animator a in FindObjectsOfType<Animator>())
-                if (a.transform is RectTransform && a.GetComponentInParent<Canvas>() != null) animators.Add(a);
+            long scan = PerfCost.Start();
+            if (PerfFind.Enabled)
+            {
+                // the registry holds inactive ones too; FindObjectsOfType gave only those on active GameObjects
+                List<Component> all = (animatorFind ?? (animatorFind = new PerfFind(typeof(Animator)))).All();
+                for (int i = 0; i < all.Count; i++)
+                {
+                    Animator a = all[i] as Animator;
+                    if (a != null && a.gameObject.activeInHierarchy && a.transform is RectTransform && a.GetComponentInParent<Canvas>() != null) animators.Add(a);
+                }
+            }
+            else
+                foreach (Animator a in FindObjectsOfType<Animator>())
+                    if (a.transform is RectTransform && a.GetComponentInParent<Canvas>() != null) animators.Add(a);
+            PerfCost.Stop("scan Animator (PerfUi)", scan);
+            long loop = PerfCost.Start();
             int count = 0, nestedNow = 0;
             hiddenNow.Clear();
             foreach (Animator a in animators)
@@ -141,10 +169,11 @@ namespace MrbCompat
                 else if (!stop && !a.enabled && stoppedByUs.Remove(id)) a.enabled = true;
                 if (nest && !hide && nested.Add(a.GetInstanceID()) && a.GetComponent<Canvas>() == null)
                 {
-                    a.gameObject.AddComponent<Canvas>();
+                    PerfSpawn.Added(a.gameObject.AddComponent<Canvas>());  // (the registries hear of it like the game's)
                     nestedNow++;
                 }
             }
+            PerfCost.Stop("PerfUi animators", loop);
             string line = SceneManager.GetActiveScene().name + ": " + count + " UI animators active, " + hiddenNow.Count + " paused as hidden" +
                           (rate > 1 ? ", the rest stepped every " + rate + " frames" : "");
             if (line != lastLine || nestedNow > 0)
@@ -237,7 +266,11 @@ namespace MrbCompat
         static bool OverlayNamed(string name)
         {
             foreach (string n in overlayNames)
-                if (n.EndsWith("*") ? name.StartsWith(n.Substring(0, n.Length - 1)) : name == n) return true;
+                // Ordinal: the culture-aware EndsWith and StartsWith took 0.2-0.3 ms a canvas under IL2CPP (Vita3K), most of
+                // the overlay pass in 7-3. Canvas names are ASCII, so the answer is the same.
+                if (n.Length > 0 && n[n.Length - 1] == '*'
+                        ? name.StartsWith(n.Substring(0, n.Length - 1), StringComparison.Ordinal)
+                        : name == n) return true;
             return false;
         }
         float nextOverlay;
@@ -271,6 +304,11 @@ namespace MrbCompat
             if (letterbox != null && letterbox.enabled != needed) letterbox.enabled = needed;
         }
 
+        // -mrb-scans cached (PerfSpawn.cs): the scene's Animators and Canvases from registries, not FindObjectsOfType
+        // every 0.25 s.
+        static PerfFind animatorFind, canvasFind;
+        readonly List<Canvas> canvasList = new List<Canvas>();
+
         void Overlays()
         {
             if (!overlay && overlaid.Count == 0 && letterbox == null) return;
@@ -292,12 +330,41 @@ namespace MrbCompat
             int changed = 0;
             var names = new List<string>();
             var scores = new List<Canvas>();
-            foreach (Canvas c in FindObjectsOfType<Canvas>())
+            long scan = PerfCost.Start();
+            List<Canvas> allCanvases = canvasList;
+            allCanvases.Clear();
+            if (PerfFind.Enabled)
             {
-                if (!c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera) continue;
-                if (!OverlayNamed(c.name))
+                List<Component> all = (canvasFind ?? (canvasFind = new PerfFind(typeof(Canvas)))).All();
+                for (int i = 0; i < all.Count; i++)
                 {
+                    Canvas c = all[i] as Canvas;
+                    if (c != null && c.gameObject.activeInHierarchy) allCanvases.Add(c);
+                }
+            }
+            else allCanvases.AddRange(FindObjectsOfType<Canvas>());
+            PerfCost.Stop("scan Canvas (PerfUi)", scan);
+            loaderCanvases.Clear();
+            long part = PerfCost.Start();
+            int roots = 0;
+            foreach (Canvas c in allCanvases)
+            {
+                long step = PerfCost.Start();
+                bool candidate = c.isRootCanvas && c.renderMode == RenderMode.ScreenSpaceCamera;
+                PerfCost.Stop(costCanvasRoot, step);
+                if (!candidate) continue;
+                roots++;
+                step = PerfCost.Start();
+                if (PerfFind.Enabled && UnderLoader(c.transform)) loaderCanvases.Add(c);
+                PerfCost.Stop(costCanvasLoader, step);
+                step = PerfCost.Start();
+                bool named = OverlayNamed(c.name);
+                PerfCost.Stop(costCanvasNamed, step);
+                if (!named)
+                {
+                    step = PerfCost.Start();
                     if (IsScore(c)) scores.Add(c);
+                    PerfCost.Stop(costCanvasScore, step);
                     continue;
                 }
                 c.renderMode = RenderMode.ScreenSpaceOverlay;
@@ -306,7 +373,16 @@ namespace MrbCompat
                 overlaid[c.GetInstanceID()] = c;
                 changed++;
             }
+            PerfCost.Stop("PerfUi canvases", part);
+            if (PerfCost.On && (allCanvases.Count != lastCanvasCount || roots != lastRootCount))
+            {
+                lastCanvasCount = allCanvases.Count;
+                lastRootCount = roots;
+                Debug.Log("MRB_UI canvases: " + allCanvases.Count + " active, " + roots + " root camera-space");
+            }
+            part = PerfCost.Start();
             changed += LoaderOverlay(names);
+            PerfCost.Stop("PerfUi loader", part);
             foreach (Canvas c in scores)
             {
                 OverlayAbove(c, c.transform.parent.name + "/", names);
@@ -321,15 +397,42 @@ namespace MrbCompat
         // the menus showed a black screen while it waited (docs/perf.md). It becomes an overlay sorted above every other
         // overlaid canvas once its camera is Camera.main (or gone), not before: until then LoadingCamera draws it with
         // the CRT filter. GameLoader destroys _Loader with it when START is pressed.
+        // -mrb-scans cached: the root camera-space canvases under an object named _Loader, from the canvas registry's
+        // pass above, instead of GameObject.Find("_Loader") (a search of every active object by name) 4 times a second.
+        readonly List<Canvas> loaderCanvases = new List<Canvas>();
+        int lastCanvasCount = -1, lastRootCount = -1;
+        static readonly int costCanvasRoot = PerfCost.Id("PerfUi canvas root test"), costCanvasLoader = PerfCost.Id("PerfUi canvas loader test"),
+            costCanvasNamed = PerfCost.Id("PerfUi canvas name test"), costCanvasScore = PerfCost.Id("PerfUi canvas score test");
+
+        // Kept per canvas while its parent stays the same (each name read is a new string, and the GC is held).
+        static readonly Dictionary<int, KeyValuePair<int, bool>> loaderParents = new Dictionary<int, KeyValuePair<int, bool>>();
+
+        static bool UnderLoader(Transform canvas)
+        {
+            int id = canvas.GetInstanceID(), parentId = canvas.parent != null ? canvas.parent.GetInstanceID() : 0;
+            KeyValuePair<int, bool> known;
+            if (loaderParents.TryGetValue(id, out known) && known.Key == parentId) return known.Value;
+            bool under = false;
+            for (Transform t = canvas; t != null && !under; t = t.parent) under = t.name == "_Loader";
+            if (loaderParents.Count > 4096) loaderParents.Clear();
+            loaderParents[id] = new KeyValuePair<int, bool>(parentId, under);
+            return under;
+        }
+
         int LoaderOverlay(List<string> names)
         {
-            GameObject loader = GameObject.Find("_Loader");
-            if (loader == null) return 0;
+            IEnumerable<Canvas> canvases = loaderCanvases;
+            if (!PerfFind.Enabled)
+            {
+                GameObject loader = GameObject.Find("_Loader");
+                if (loader == null) return 0;
+                canvases = loader.GetComponentsInChildren<Canvas>();
+            }
             int changed = 0;
-            foreach (Canvas c in loader.GetComponentsInChildren<Canvas>())
+            foreach (Canvas c in canvases)
             {
                 if (!c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera) continue;
-                if (c.worldCamera != null && c.worldCamera != Camera.main) continue;
+                if (c.worldCamera != null && c.worldCamera != PerfCache.MainCamera()) continue;
                 OverlayAbove(c, "_Loader/", names);
                 changed++;
             }
@@ -344,9 +447,26 @@ namespace MrbCompat
         // was black on the console. It becomes an overlay too, kept above every other overlaid canvas.
         static bool IsScore(Canvas c)
         {
-            if (c.worldCamera != null && c.worldCamera != Camera.main) return false;
+            if (c.worldCamera != null && c.worldCamera != PerfCache.MainCamera()) return false;
             Transform parent = c.transform.parent;
-            return parent != null && parent.GetComponent("GameScore") != null;
+            return parent != null && HasGameScore(c, parent);
+        }
+
+        // -mrb-scans cached: whether a canvas's parent carries GameScore, kept per canvas while its parent stays the same
+        // (GetComponent by a type's name, for every camera-space root canvas 4 times a second, was most of PerfUi's
+        // overlay pass in 7-3).
+        static readonly Dictionary<int, KeyValuePair<int, bool>> scoreParents = new Dictionary<int, KeyValuePair<int, bool>>();
+
+        static bool HasGameScore(Canvas c, Transform parent)
+        {
+            if (!PerfFind.Enabled) return parent.GetComponent("GameScore") != null;
+            int id = c.GetInstanceID(), parentId = parent.GetInstanceID();
+            KeyValuePair<int, bool> known;
+            if (scoreParents.TryGetValue(id, out known) && known.Key == parentId) return known.Value;
+            bool has = parent.GetComponent("GameScore") != null;
+            if (scoreParents.Count > 4096) scoreParents.Clear();
+            scoreParents[id] = new KeyValuePair<int, bool>(parentId, has);
+            return has;
         }
 
         // A camera-space canvas the game draws above the level's fade, made an overlay sorted above every other

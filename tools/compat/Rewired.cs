@@ -83,7 +83,16 @@ namespace MrbCompat
             host.AddComponent<RewiredTrim>();
         }
 
+        static readonly int costUpdate = PerfCost.Id("RewiredTrim.Update");
+
         void Update()
+        {
+            long costStart = PerfCost.Start();
+            try { UpdateTimed(); }
+            finally { PerfCost.Stop(costUpdate, costStart); }
+        }
+
+        void UpdateTimed()
         {
             if (++frames > 36000)  // ten minutes at 60 fps without Rewired: give up
             {

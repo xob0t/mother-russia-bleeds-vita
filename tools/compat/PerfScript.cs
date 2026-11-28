@@ -45,7 +45,16 @@ namespace MrbCompat
         float nextLive;
         string liveText = "";
 
+        static readonly int costUpdate = PerfCost.Id("PerfScript.Update");
+
         void Update()
+        {
+            long costStart = PerfCost.Start();
+            try { UpdateTimed(); }
+            finally { PerfCost.Stop(costUpdate, costStart); }
+        }
+
+        void UpdateTimed()
         {
             PerfScriptSettings.Frame();
             if (!Platform.Vita || Time.unscaledTime < nextLive) return;

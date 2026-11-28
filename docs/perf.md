@@ -731,7 +731,7 @@ Target 2 above. Details, flags and the shader costs: docs/lighting.md, "Cheaper 
 - **The sweep's 45 fps for 5-2** measured only its first 75 s. Past the light opening, the room with its 24 moving spots runs ~30 ms frames with list8, old or new.
 - **The exact changes don't move 5-2's frame rate.** They save 1.5 ms of GPU wait and 0.3 ms of `late` there, but don't get its ~23 ms of work under one vsync.
 - **7-3 isn't held back by its lighting.** Render takes 7 ms and update 6.8 ms there.
-- **The sprite scan** (`FindObjectsOfType<SpriteRenderer>`, once a second) takes 7.5-8.5 ms in every list level: one long frame a second.
+- **The sprite scan** (`FindObjectsOfType<SpriteRenderer>`, once a second) takes 7.5-8.5 ms in every list level: one long frame a second. (Replaced 2026-11-28 by a registry: "Searches of the scene" below.)
 - **Same-picture checks.**
   - `-mrb-list-verify` found 0 differing lists in 111 657 checks.
   - `-mrb-light-ab` frozen-moment pairs, new against old, differ by at most 1/255 (`docs/img/list8/`).
@@ -857,6 +857,157 @@ tiles2 is too many draws (the main thread at 91%). From 4 to 12 units the frame 
 
 No exception and no crash dump in any run. In Vita3K (build 20261128-0539-ab991c96, the review fixes), three death restarts of 3-1 (`-mrb-load-reload 25`), a live switch to `game` and back, and the bot's continue into 3-2 each split the snow once (one `MRB_SNOW ... as 28 systems` line per load), with no exception. What's left in 3-1 is its fights: the frame is 17.7 ms there with the main thread at 85-88%, the same per-character cost as target 3 above.
 The work used Vita3K instance 36 (title MRBW00001, a retitled copy) to check each variant for errors and to compare looks before the console runs.
+
+## Searches of the scene, Level 7-3 and Level 8-5 (2026-11-28, console .151)
+
+Three targets from the cheaper-list8 work: the list8 sprite scan, Level 7-3 (about 29 fps) and Level 8-5 (about 38 fps, GPU-bound).
+Every console number here is from the bot (`-mrb-autoplay -mrb-god`), uncapped (`-mrb-fps-lock off`), ARM 444 / GPU 222. Unless a run says otherwise, the A/Bs switch with `-mrb-light-alt` over the same stretch of a level (`tools/perf_alt.py`, median over neighbouring windows), and PerfGpu now follows those switches too (`-mrb-gpu-*` flags in `-mrb-light-alt-b`).
+
+### What MrbCompat's own searches cost (`-mrb-cost <s>`, PerfCost.cs)
+
+MRB_PHASES times only the game's assemblies, so MrbCompat's Updates and its searches of the scene were invisible.
+`-mrb-cost 10` logs, every 10 s, each MrbCompat frame method and each search as ms per frame / worst single call / calls per second (`MRB_COST`).
+Each `FindObjectsOfType` or `Resources.FindObjectsOfTypeAll` costs about the same whatever the type asked for, 5-13 ms a call on the console in a level (0.9 ms in the menu): it walks every object Unity has loaded, assets included.
+Before this change, in every level (console, `s1-*` and `s2-*` runs, the old searches' windows):
+
+| Search | Who | How often | ms a call (console) |
+|---|---|---|--:|
+| `FindObjectsOfType<SpriteRenderer>` | PerfLightList (list levels: 5-2, 7-3, 8-1) | 1/s | 7.5-8.9 |
+| `FindObjectsOfType<Light>` | PerfLights, every level | 1/s | 6.6-8.6 |
+| `Resources.FindObjectsOfTypeAll<Shader>` | PerfLights, every level | 1/s | 6.7-8.2 |
+| `Resources.FindObjectsOfTypeAll(BrightnessContrastGamma)` | PerfGpu (`-mrb-gpu-bcg auto`), every level | 4/s | 11-13 |
+| `FindObjectsOfType<Canvas>`, `<Animator>` | PerfUi (overlay HUD, UI Animators), every level | 4/s each | 6.7-8.4, 4.7-5.9 |
+| PerfUi's overlay pass itself (each camera-space root canvas's name against the overlay names, culture-aware `StartsWith`/`EndsWith`) | PerfUi, every level | 4/s | 6-9 in 7-3 (13-20 such canvases), 0.5-2 in 8-1 |
+| `FindObjectsOfType<CanvasGroup>` | PerfScriptUi | 0.5/s | 7.9-8.3 |
+
+So PerfLights.Update alone made a 16-20 ms frame once a second in every level, and PerfGpu, PerfUi and PerfScriptUi added 6-13 ms frames several times a second.
+
+### The change: registries instead of searches (`-mrb-list-find`, `-mrb-scans`; PerfSpawn.cs)
+
+- **Hooks.** The rewriter (`HookSpawns`, PerfPasses.cs) follows each of the game's 105 `Object.Instantiate` calls with `PerfSpawn.Instantiated(result)` and its 3 `GameObject.AddComponent` calls that can add a SpriteRenderer or a Light with `PerfSpawn.Added(result)` (`dup; call`: the value stays on the stack for the game; an `Instantiate<T>` of an open generic `T`, Rewired's ControlMapper, gets a `box` first).
+  `Instantiated` takes the clone's components there and then (`GetComponentsInChildren<Component>(true)`): the game moves parts of a clone right after it (an enemy's weapon goes under its hand), so a walk of the clone a frame later missed them. PerfUi reports the canvases it adds itself (`nest`).
+  A consumer opens a feed and queues what the game makes while it runs.
+- **PerfFind** (a registry of one component type): one `Resources.FindObjectsOfTypeAll` when the loaded scenes change or a level starts (`GameManager.InitStart` through PerfGc.SceneStart: a level's objects arrive over several frames of its load), then the components of what the hooks report. It holds inactive objects and those kept over loads; a consumer that wants only active ones tests `activeInHierarchy`, as `FindObjectsOfType` did.
+  In Unity 5.3 an object kept over loads (DontDestroyOnLoad) reports no valid scene (`scene ''`, `IsValid false`: `_Global` after the first load, in Vita3K), as an asset does, so `FindObjectsOfTypeAll` filtered by scene left out `_Global`'s canvases, Animators and CanvasGroups at every collect (found by the review of this work). A collect now adds the active ones `FindObjectsOfType` gives with no valid scene, and every component under their roots (their inactive children); the roots seen are kept for every type (`PerfFind.SceneComponents`).
+- **list8 sprites** (`-mrb-list-find hooks|scan|check`, PerfLightList.cs; default `hooks`): every SpriteRenderer of the loaded scenes is collected at a scene change or level start, and the sprites of what the game makes are taken each frame. A registered sprite that isn't lit by a list yet is looked at again once a second, a share of them each frame, and becomes a target exactly as the scan made it (active in the hierarchy, a lit material: the game swaps materials). So a sprite gets its list no later than with the scan, and a new one from its first frame. `scan` is the first version; `check` runs both and counts what the registry missed.
+- **Lights** (`-mrb-scans cached|game`, PerfLights.cs): from a Light registry, filtered to active GameObjects and sorted by instance id. The order matters: it breaks ties in the list ranking. `-mrb-light-order-check` runs both and compares: 560 checks over 5-2, 7-3 and 8-1 in Vita3K, 0 differed, so `FindObjectsOfType<Light>` gives instance-id order and the lists see the same lights in the same order.
+- **Lit shaders**: searched only when one may have come (a scene change, a level start, or an object the game made that renders with a lit shader not seen yet), not every second.
+- **PerfGpu** (BrightnessContrastGamma), **PerfUi** (Animators, Canvases, and the loading screen's canvases from the canvas pass instead of `GameObject.Find("_Loader")`) and **PerfScriptUi** (CanvasGroups) take their components from registries.
+- **PerfUi's overlay pass** tests the canvas names ordinally: the culture-aware `EndsWith("*")`/`StartsWith` took 0.2-0.3 ms a canvas under IL2CPP (Vita3K, cost sites on each step of the loop), most of the pass. In Vita3K the name test went from 0.17-0.30 to 0.01-0.04 ms a frame in 7-3, and the pass from 0.22-0.32 to 0.06-0.08. The GameScore check is kept per canvas, and Camera.main read once a frame (PerfCache).
+- `-mrb-scans game` and `-mrb-list-find scan` give the searches back. With either, nothing else changes.
+- What it costs: the sprite registry 0.03-0.06 ms a frame (`find hooks (..., 0.03 ms/frame)` in the stats line), and a collect of 2-10 ms per type at a scene change or level start, behind the load or the level's first frame.
+
+**Same lists.** Vita3K, build 20261128-1136-67207abd, `-mrb-list-find check -mrb-list-verify on -mrb-list-values-hz 0` over 5-2, 8-1, 7-3, 8-5 and 2-2 (110 s each): 449 286 lists ranked again from scratch and compared, 0 with other lights and 0 with other values; 0 lit sprites that the scan found and the registry had never seen after a level started (45 during loads, before the level-start collect). One case the check found on the way: the Body of Level 5-2's champagne bottle (an enemy's weapon) was not under the clone a frame after its `Instantiate` (the enemy had taken it in hand), so it stayed lit by Unity's lights until the check found it; the components are now taken at the `Instantiate` itself.
+After the review fixes (Vita3K, build 20261128-1626-c2a425a8, a sweep of 1-1, 5-2, 7-3 and 8-1 with `-mrb-scans check -mrb-list-find check -mrb-list-verify on -mrb-light-order-check`): 407 617 lists compared, 0 differed; 0 lit sprites missed after a level started; the lights 300 order checks, 0 differed (between a scene change and the level's start the lights come from the search again, as the level's lights arrive after the collect); BrightnessContrastGamma 0 missing in 2060 checks, CanvasGroup 0 in 180, Canvas 1 and Animator 3 in 1560, all four in one check during 5-2's load, before its level-start collect; no exception.
+
+**Console, new against old** (build 20261128-1136-67207abd; runs with only the heartbeat, `-mrb-light-alt 6`; the worst frame of each 2-s beat, MRB_HB `ms_max`):
+
+| Level, run | setting | fps median | worst frame a beat: median / p90 ms | beats with a frame over 25 ms |
+|---|---|--:|--:|--:|
+| 4-3, `s3-43-clean` | registries (default) | **59.9** | **20.9** / - | **3 of 9** |
+| 4-3 | `-mrb-scans game` (the searches) | 57.4 | 35.2 / 267 | 9 of 9 |
+| 8-1, `s3-81-clean` | registries (default) | 44.5 | **37.8 / 42.2** | 11 of 11 |
+| 8-1 | `-mrb-list-find scan -mrb-scans game` | 44.2 | 43.2 / 60.1 | 10 of 10 |
+
+- In 4-3, a 60-fps level, the searches made the only long frames: with the registries, two beats in three have none.
+- In 8-1 (list8, 44-50 fps in these runs) the frames are long anyway. The searches' 16-20 ms frame shows in the worst frame (p90 60 -> 42 ms), not in the median fps.
+- In 7-3 (`s1-73-var`, build 20261128-0802-5ee05363, 8-s windows) the searches cost about 2.5-3 fps: `-mrb-scans game` -2.4 fps and `-mrb-list-find scan` -2.9 fps against the defaults, over neighbouring windows.
+- MRB_COST on the defaults: the sprite registry costs 0.03-0.06 ms a frame and the light registry under 0.01. PerfUi's overlay pass still cost 0.9-1.3 ms a frame in 7-3 with the registries in (`s2-73-clock`, `s3-73-gpu`: about 9.5 ms a call, 4 a second), from its name tests (above).
+
+### Level 8-5: four lights per pixel over the whole room (`-mrb-lit-far`, MrbLit.cginc)
+
+8-5 (Nekro's throne room, camera 6.75) is GPU-bound: the frame follows the GPU clock and the pixel count (2026-11-27). Bisected on the console (`s1-85-gpu`, build 20261128-0802-5ee05363, 8-s windows, each against the defaults):
+
+| 8-5 window | fps | against the defaults | frame | prerender (waiting for the GPU) |
+|---|--:|--:|--:|--:|
+| defaults (onepass) | 37.2 | | 26.9 | 7.6 |
+| every light per vertex (`-mrb-lit vertex`) | 54.5 | +17.0 | 19.7 | 2.4 |
+| every renderer one unlit material (`-mrb-gpu-overdraw 0`: the GPU floor) | 59.2 | +22.6 | 17.7 | 3.1 |
+| the Background layer hidden | 50.3 | +13.9 | 21.0 | 3.4 |
+| rendering at 720x405 (`-mrb-gpu-res 0.75`) | 44.1 | +9.2 | 22.9 | 2.8 |
+| the old searches (`-mrb-scans game`) | 35.9 | -0.4 | 27.5 | 6.4 |
+
+So most of 8-5's GPU time is the per-pixel lighting. The room has 118 lit sprites (Sprites/Diffuse), 2-4 layers of them over the screen, and in onepass every one of their pixels evaluates four point lights.
+The room's lights (`light_survey.py`) are four `FireLight 5` (range 100, intensity 1.95) and three `FireLight` (range 16, intensity 5-5.6), all Important. A light of range 100 reaches every sprite in the room, so no pixel skips the lighting.
+Its falloff over a sprite is gentle, so lighting it per vertex (as Unity's own vertex lights are) changes the picture little.
+
+`-mrb-lit-far <range>|<scene=range,...>|off` (PerfLights.cs; the vertex program in MrbLit.cginc, `_MrbFarK`): under onepass, a point or spot light whose range is past this is lit per vertex instead of per pixel. A sprite with no nearer light among its first four skips the per-pixel lighting altogether.
+The PS Vita default is `8-5=20`, which applies only in 8-5: the four range-100 lights go per vertex, and the range-16 ones stay per pixel. `-mrb-lit-far off` puts every light back per pixel.
+
+| 8-5, console | fps (median of windows) | against all per pixel |
+|---|--:|--:|
+| `s2-85-far` (build 20261128-1025-0f5bc2c9): all per pixel | 33.7 | |
+| `-mrb-lit-far 50` | 51.1 | +14.6 |
+| `-mrb-lit-far 20` | 53.1 | +18.1 |
+| every light per vertex | 52.4 | +17.1 |
+| `s3-85-def` (build 20261128-1136-67207abd): the new default | **50.0** (p10 37.2), missed 22% | +12.4 |
+| `-mrb-lit-far off` | 34.5 (p10 33.6), missed 39% | |
+
+The look, from console same-moment pairs (`s2-85-shots`, `-mrb-light-ab 25`, time stopped, 4 pairs):
+- With `-mrb-lit-far`, 2-9.5% of the pixels change by more than 8/255 (under 1.2% by more than 24), and the mean brightness drops by 0.8-1.4 levels: the floor's glow near the pillars is a little weaker.
+- With every light per vertex, 8-17% of the pixels change (mean -1 to -2.3 levels).
+- Pictures: `docs/img/scan73/85-03-onepass-vs-far.jpg` and `85-04-...` (left the game's onepass, right `-mrb-lit-far`), and `85-03-onepass-vs-vertex.jpg`.
+- 50 and 20 give the same picture in 8-5: no light there has a range between 20 and 50.
+
+That is a slight downgrade for +12-18 fps, so by the owner's rule it is the default; 8-5 now runs at about 50 fps.
+
+### Level 7-3: the arena's crowd of spectators, and the fighters
+
+7-3 (Boss7's arena; list8 by the scene list) ran at 29-34 fps. What its frame is made of (`s1-73-var`, `s2-73-clock`, `s3-73-gpu`):
+- **Both clocks matter.** In `s2-73-clock` (build 20261128-1025-0f5bc2c9) the defaults ran 38.7 fps, GPU 166 MHz 25.8 (prerender 7 -> 12 ms), and ARM 333 25.8. The windows follow the bot's fights, so read them as a direction, not a size.
+- **Not the lighting**, as the cheaper-list8 work found: every light per vertex +0.3 fps, onepass instead of list8 -0.4 (`s3-73-gpu`).
+- **The arena's spectators.** The Background sorting layer holds 174 `AnimatedDecor` spectators (animated and lit, with several tint materials) and 17 `Public` crowd sprites, with 109 shadows on the Shadows layer. Hiding the Background layer gives +9.6 fps (`s3-73-gpu`, render 7.5 -> 5.3 ms, prerender 6.0 -> 4.7). Every renderer drawn with one unlit material gives +6.8, and 720x405 +5.9.
+- **The fighters.** In the heavy beats, 12-14 characters fight with 13-14 bodies on the floor: Character.FixedUpdate and LateUpdate take 3-5 ms and Enemy.Update 1-1.7 ms, at 3 fixed steps a frame. That is the crowds agent's area (target 3 of the 2026-11-27 ranking).
+- **The searches** cost 2.5-3 fps (above); they are gone now.
+- **Bodies at rest** (`-mrb-corpse-rest on|game`, PerfCorpse.cs, rewriter `HookCorpseRest`):
+  - A dead enemy's body (`Corpse`) runs its fixed step and LateUpdate for the rest of the level, and in the arena the bodies pile up.
+  - At rest (not ejected, no slide, its ground body still, and the body already where the step would put it), a step writes the values the objects already hold and casts its wall line from the same place again.
+  - With `on`, such a step runs for the first 2 steps at rest and then every 4th. A LateUpdate whose sorting order and ground-body scale already hold what it would write is skipped.
+  - On the console 75% of the steps were skipped (`MRB_CORPSE_REST`), and Corpse.FixedUpdate went from 0.85 to 0.44 ms a frame (median of the beats, `s1-73-var`). No fps difference showed against the noise of the fights. Default `on`.
+
+7-3 now runs 43.3 fps median on the final defaults (`s4-sweep`, below; 38.7 in `s2-73-clock`'s first 70 s), against 29.4 (`l8j-73one`) before. The runs follow different fights, so only the A/Bs above compare like with like.
+**Not done, for the owner:** the spectators are the largest single item left. The candidates are all visible changes and need same-moment pictures and a decision: their shadows off, fewer of them animated or at a lower rate, or an unlit material for them. Each needs a console A/B; `-mrb-gpu-hide AnimatedDecor` measures the most there is to gain.
+
+### On the final defaults (build 20261128-1327-0ab4edae, `s4-sweep`)
+
+`-mrb-sweep 100 -mrb-sweep-list 8-1,7-3,8-5,5-2,4-3 -mrb-autoplay -mrb-god -mrb-heartbeat 2 -mrb-phases -mrb-threads 5 -mrb-fps-lock off`, the same flags as the 2026-11-27 sweep. fps is the median (p10) of the 2-s beats in play:
+
+| Level | 2026-11-27 sweep, or the run named | **now** | what changed it here |
+|---|--:|--:|---|
+| 8-5 | 37.9 (33.5) | **53.0** (45.9) | `-mrb-lit-far 8-5=20` |
+| 7-3 | 29.4 (15.6) (`l8j-73one`, list8) | **43.3** (37.3) | the searches gone; the bot's fights differ between runs |
+| 8-1 | 45.4 (43.3) | 46.4 (40.9) | the searches gone (the worst frames; see above) |
+| 5-2 | 45.2 (40.0) with list8; 49.8 with `list` (`l8fin-sweep`) | 52.8 (37.3) | the searches gone, on top of `list` |
+| 4-3 | 59.5 (57.9) | 55.6 (47.4) | this run's fights: the main thread at 96% against 82%, Character.LateUpdate 0.79 against 0.62 ms |
+
+- The sweep follows the bot, so like-for-like numbers are the A/Bs above. In 4-3, the A/Bs on these builds gave 59.8-59.9 fps with the registries and 57.4-59.4 with the searches (`s2-43-scans`, `s3-43-clean`).
+- At 60 fps the time the registries save turns into waiting: with them, 4-3's `update` and `late` drop by 0.5-0.7 ms each and `prerender` (the wait for the render thread) grows by 0.9, with the same 16.8-17.0 ms frame.
+- PerfUi's overlay pass on the console in 7-3 (`s4-73-ui`, MRB_COST): its canvas loop 0.12-0.22 ms a frame, against 0.7-1.9 before the ordinal names (`s3-73-gpu`). Its A/B against `-mrb-scans game` was within the fights' noise in fps (-0.2, 10 windows).
+- No exception and no crash dump in session 4. Install: 2026-11-28 13:27:24-13:41:09 `mrb-vita-20261128-1327-0ab4edae.vpk`.
+
+### Vita3K notes
+
+- **Install the VPK whole.** `vita3k shot <vpk> 5 1` cut the install short, because the install runs inside the shot's 5 s. The files were truncated, and the game then drew magenta particles and no background in 8-5, failed to load FMOD sounds, and threw "The thing you want to instantiate is null" many times a second. For a while those looked like bugs of this work. Install with a long first run (`shot <vpk> 90 1`), and compare the app folder's size with the VPK's before trusting a run.
+- `-mrb-list-verify` sometimes counts a few lists whose values differ (never their lights) in a 10-s window. It does so with the first version's scan (`-mrb-list-find scan`) as well, so it doesn't come from this change.
+- One NullReferenceException shows at 8-5's start in Vita3K (twice); the master build's console run `ab1127-85` has one too.
+
+### Tools
+
+- `tools/perf.py run --no-shots` leaves out `ux0:data/MRB/shots` and the pivot folders when it pulls. The shots folder holds every agent's pictures, and pulling it took 20 minutes a run. `--shots-with <text>` pulls only the shots whose path contains the text. `tools/vita.py pull --skip <prefix> --keep <text>` does the same.
+- `-mrb-cost <s>` (PerfCost.cs), `-mrb-light-order-check`, `-mrb-list-find check` and `-mrb-spawn-log` (every object the spawn hooks see, MRB_SPAWN) are test switches (docs/diag.md).
+
+### Runs and installs
+
+Runs (`work/perf/runs/`): `s1-81-find`, `s1-73-var`, `s1-85-gpu`, `s1-43-scans` (cut short), `s2-81-find`, `s2-43-scans`, `s2-85-far`, `s2-85-shots`, `s2-73-clock`, `s3-73-gpu`, `s3-81-clean`, `s3-43-clean`, `s3-85-def`, `s4-73-ui`, `s4-sweep`. Scripts: `work/scan73/session1-4.sh`, `hbstate.py` (the worst frame by alt state) and `bystate.py` (phase and method medians by alt state).
+`s1-81-find-wrongbuild` ran on another agent's build and doesn't count: the install was refused, because the build came from another checkout.
+Console installs (each with `tools/vita.py install`, the versioned VPK):
+- 2026-11-28 08:21:42-08:35:03 `mrb-vita-20261128-0802-5ee05363.vpk` (session 1);
+- 10:42:01-10:55:48 `mrb-vita-20261128-1025-0f5bc2c9.vpk` (session 2);
+- 11:54:55-12:08:26 `mrb-vita-20261128-1136-67207abd.vpk` (session 3);
+- 13:27:24-13:41:09 `mrb-vita-20261128-1327-0ab4edae.vpk` (session 4).
+
+At the end of each session the game was closed, args.txt was empty, the live files were removed (perf.py), and the device lock was released.
+Vita3K: instance 37, title MRBP00001 (retitled copies, `work/scan73/retitle.py`).
 
 ## Crowds: the cost per character and per weapon (2026-11-28, console .151)
 

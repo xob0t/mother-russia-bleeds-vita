@@ -65,7 +65,16 @@ namespace MrbCompat
             a.Update(0f);
         }
 
+        static readonly int costUpdate = PerfCost.Id("PerfMenu.Update");
+
         void Update()
+        {
+            long costStart = PerfCost.Start();
+            try { UpdateTimed(); }
+            finally { PerfCost.Stop(costUpdate, costStart); }
+        }
+
+        void UpdateTimed()
         {
             string now = SceneManager.GetActiveScene().name;
             if (now != scene)

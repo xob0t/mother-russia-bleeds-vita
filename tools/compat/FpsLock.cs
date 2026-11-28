@@ -118,7 +118,16 @@ namespace MrbCompat
             meter.enabled = true;
         }
 
+        static readonly int costUpdate = PerfCost.Id("FpsLockMeter.Update");
+
         void Update()
+        {
+            long costStart = PerfCost.Start();
+            try { UpdateTimed(); }
+            finally { PerfCost.Stop(costUpdate, costStart); }
+        }
+
+        void UpdateTimed()
         {
             frames++;
             float elapsed = Time.realtimeSinceStartup - start;

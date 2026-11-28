@@ -218,4 +218,81 @@ partial class MrbRewriter
         Count("perf other GetComponent<Animator> wakes", count - inMenu);
         return count;
     }
+
+    // PerfCorpse (-mrb-corpse-rest): Corpse.FixedUpdate starts with
+    //   if (PerfCorpse.SkipStep(this, this.ejected, this.slide_speed, this.ground_body)) return;
+    // and Corpse.LateUpdate with
+    //   if (PerfCorpse.SkipLate(this, this.sprite_renderer, this.ground_body)) return;
+    static int HookCorpseRest(ModuleDefinition module)
+    {
+        TypeDefinition corpse = GameType(module, "Corpse");
+        if (corpse == null) return 0;
+        Func<string, FieldDefinition> field = name => corpse.Fields.Single(f => f.Name == name);
+        ReturnAtStartIf(MenuMethod(corpse, "FixedUpdate"), OpCodes.Brtrue,
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("ejected")),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("slide_speed")),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("ground_body")),
+                        Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCorpse", "SkipStep")));
+        ReturnAtStartIf(MenuMethod(corpse, "LateUpdate"), OpCodes.Brtrue,
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("sprite_renderer")),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("ground_body")),
+                        Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCorpse", "SkipLate")));
+        Count("perf Corpse.FixedUpdate and LateUpdate", 2);
+        return 2;
+    }
+
+    // PerfSpawn (what the game creates, for PerfLightList's sprite registry instead of FindObjectsOfType): every
+    // Object.Instantiate of the game, any overload, generic or not, is followed by
+    //   dup; call PerfSpawn.Instantiated(Object)
+    // and every GameObject.AddComponent that can add a SpriteRenderer or a Light (AddComponent<SpriteRenderer>,
+    // AddComponent<Light>, AddComponent(Type), AddComponent(string)) by
+    //   dup; call PerfSpawn.Added(Component)
+    // The value stays on the stack for the game's code as before.
+    static int HookSpawns(ModuleDefinition module)
+    {
+        MethodReference instantiated = CompatMethod(module, "PerfSpawn", "Instantiated"), added = CompatMethod(module, "PerfSpawn", "Added");
+        int instantiates = 0, adds = 0;
+        foreach (MethodDefinition method in Bodies(module).ToArray())
+        {
+            var sites = new List<Tuple<Instruction, MethodReference>>();
+            foreach (Instruction instruction in method.Body.Instructions)
+            {
+                if (instruction.OpCode != OpCodes.Call && instruction.OpCode != OpCodes.Callvirt) continue;
+                var called = instruction.Operand as MethodReference;
+                if (called == null) continue;
+                string type = called.DeclaringType.FullName;
+                if (type == "UnityEngine.Object" && called.Name == "Instantiate" && called.ReturnType.MetadataType != MetadataType.Void)
+                    sites.Add(Tuple.Create(instruction, instantiated));
+                else if (type == "UnityEngine.GameObject" && called.Name == "AddComponent")
+                {
+                    var generic = called as GenericInstanceMethod;
+                    if (generic != null)
+                    {
+                        string argument = generic.GenericArguments[0].FullName;
+                        if (argument != "UnityEngine.SpriteRenderer" && argument != "UnityEngine.Light") continue;
+                    }
+                    sites.Add(Tuple.Create(instruction, added));
+                }
+            }
+            foreach (var site in sites)
+            {
+                // A generic Instantiate<T> whose T is a generic parameter leaves a T on the stack, which takes a box to
+                // pass as an Object; the game has none today.
+                // (the reference's own return type reads !!0 whatever the argument: the argument is what tells)
+                var generic = site.Item1.Operand as GenericInstanceMethod;
+                if (generic != null && generic.GenericArguments[0].ContainsGenericParameter)
+                    InsertAfter(method.Body.GetILProcessor(), site.Item1, Instruction.Create(OpCodes.Dup),
+                                Instruction.Create(OpCodes.Box, generic.GenericArguments[0]), Instruction.Create(OpCodes.Call, site.Item2));
+                else
+                    InsertAfter(method.Body.GetILProcessor(), site.Item1, Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Call, site.Item2));
+                if (site.Item2 == instantiated) instantiates++;
+                else adds++;
+            }
+        }
+        Count("perf Object.Instantiate spawns", instantiates);
+        Count("perf GameObject.AddComponent spawns", adds);
+        return instantiates + adds;
+    }
 }
