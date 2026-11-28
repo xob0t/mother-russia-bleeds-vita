@@ -34,6 +34,7 @@ using UnityEngine;
 //                                               the snow PerfSnow split or thinned isn't scaled (-mrb-snow game first)
 //   -mrb-gpu-hide <a,b>                         measuring aid: renderers whose sorting layer or GameObject name contains
 //                                               one of these aren't drawn (Background, Parallax)
+//                                               (a list may use + for the commas, in -mrb-light-alt variants)
 //   -mrb-gpu-overdraw [<s>]                     debug view (PerfGpuOverdraw.cs): every renderer draws a counting
 //                                               shader that adds 8/255 per layer, canvases off; with s, an
 //                                               MRB_GPU_OVERDRAW histogram of the frame every s seconds
@@ -159,7 +160,8 @@ namespace MrbCompat
         static string[] List(string value)
         {
             if (value == null || value == "-" || value == "none") return null;
-            return value.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+            // ('+' too: -mrb-light-alt's variants turn commas into spaces)
+            return value.Split(new[] { ',', '+' }, StringSplitOptions.RemoveEmptyEntries);
         }
 
         internal static bool ContainsAny(string text, string[] parts)
@@ -251,6 +253,7 @@ namespace MrbCompat
 
         readonly Dictionary<int, ParticleOriginal> particleOriginals = new Dictionary<int, ParticleOriginal>();
         readonly Dictionary<int, Renderer> hidden = new Dictionary<int, Renderer>();
+        PerfFind rendererFind;
 
         void Start()
         {
@@ -624,9 +627,14 @@ namespace MrbCompat
                 return;
             }
             int added = 0;
-            foreach (Renderer r in FindObjectsOfType<Renderer>())
+            // From the registry (-mrb-scans cached): a search every 0.5 s would cost the hidden variant 5-13 ms each time.
+            IList<Component> found = PerfFind.Enabled ? (IList<Component>)(rendererFind ?? (rendererFind = new PerfFind(typeof(Renderer)))).All() : null;
+            Renderer[] searched = found == null ? FindObjectsOfType<Renderer>() : null;
+            int count = found != null ? found.Count : searched.Length;
+            for (int i = 0; i < count; i++)
             {
-                if (!r.enabled) continue;
+                Renderer r = found != null ? found[i] as Renderer : searched[i];
+                if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) continue;
                 if (!ContainsAny(r.sortingLayerName, settings.hide) && !ContainsAny(r.name, settings.hide)) continue;
                 r.enabled = false;
                 hidden[r.GetInstanceID()] = r;
