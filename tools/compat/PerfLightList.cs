@@ -125,7 +125,8 @@ namespace MrbCompat
         static int levelEpoch = -1;
         static readonly PerfSpawn.Feed feed = PerfSpawn.Open();
         static double collectMaxMs, hooksMs, hooksMaxMs;
-        static int spawnedObjects, sliceChecks, collects, missedCount, lateCount, missedLogged;
+        static int spawnedObjects, sliceChecks, collects, missedCount, missedLoading, lateCount, missedLogged;
+        static bool started;  // the scene's level started since its last collect (PerfFind.LevelStarted)
         static int sliceFrame;
         static readonly List<Candidate> union = new List<Candidate>();
         static int unionStamp;
@@ -196,6 +197,7 @@ namespace MrbCompat
             directionalState.Clear();
             nextRefresh = 0f;
             collected = false;
+            started = false;
         }
 
         // Unity's default spot cookie as MrbLit.cginc fits it (mrb_cone_constants): a smoothstep over cos^2.
@@ -402,7 +404,10 @@ namespace MrbCompat
                     lateCount++;
                     continue;
                 }
-                missedCount++;
+                // Before the level starts (GameManager.InitStart, which collects again) the load is still bringing in
+                // the scene's objects: those count apart.
+                if (!started) missedLoading++;
+                else missedCount++;
                 if (missedLogged++ < 20)
                     Debug.Log("MRB_LIGHTS list find missed: " + renderer.name + " (parent " + (renderer.transform.parent != null ? renderer.transform.parent.name : "-") +
                               ", scene " + renderer.gameObject.scene.name + ")");
@@ -769,7 +774,12 @@ namespace MrbCompat
             if (Find != FindScan)
             {
                 long start = System.Diagnostics.Stopwatch.GetTimestamp();
-                if (!feed.Continuous || feed.Overflowed() || levelEpoch != PerfFind.LevelEpoch) collected = false;
+                if (!feed.Continuous || feed.Overflowed()) collected = false;
+                if (levelEpoch != PerfFind.LevelEpoch)
+                {
+                    collected = false;
+                    started = levelEpoch >= 0;
+                }
                 levelEpoch = PerfFind.LevelEpoch;
                 feed.Want();
                 if (!collected)
@@ -838,7 +848,7 @@ namespace MrbCompat
                               ", find " + (Find == FindScan ? "scan" : (Find == FindCheck ? "check" : "hooks") + " (registry " + pending.Count + " + " + targets.Count +
                               ", spawned " + (spawnedObjects / seconds).ToString("F1") + "/s, checked " + (sliceChecks / seconds).ToString("F0") + "/s, " +
                               (hooksMs / frames).ToString("F3") + " ms/frame, max " + hooksMaxMs.ToString("F2") + " ms, collects " + collects + ", collect max " +
-                              collectMaxMs.ToString("F1") + " ms" + (Find == FindCheck ? ", missed " + missedCount + ", late " + lateCount : "") + ")"));
+                              collectMaxMs.ToString("F1") + " ms" + (Find == FindCheck ? ", missed " + missedCount + " (" + missedLoading + " while loading), late " + lateCount : "") + ")"));
                 }
                 nextStats = now + 10f;
                 ranked = written = frames = 0;
