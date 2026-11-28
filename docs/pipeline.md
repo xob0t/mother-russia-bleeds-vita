@@ -44,10 +44,11 @@ The export is mirrored into `work/mrb-5.3.6p5-vita`, and the generated files (th
 
 - **Textures** follow the memory-budget agent's rules (`tools/budget/rules.py`, `sheet.py`; docs/memory.md), applied by `tools/pipeline/textures.py`.
   - Per texture: `rules.TextureInfo` → `rules.vita_texture_settings` → `sheet.transform_texture` if the plan changes the image → `sheet.apply_settings` on the .meta.
-  - Pixel art goes to one texel per art pixel and is repacked. Painted art is halved. Both are padded to power-of-two sides so the importer gives them DXT.
+  - Pixel art goes to one texel per art pixel and is repacked. Painted art is halved, a sprite at a time, and repacked in 4x4 DXT blocks with a gutter when that gives a smaller texture (docs/memory.md, Repacking the halved sheets). Both are padded to power-of-two sides so the importer gives them DXT.
   - Before the rule, the single sprites whose pivot or rect the export lost get the game's, read from the installed game: 279 pivots and 20 rects (`tools/pipeline/game_sprites.py`; docs/memory.md, Sprite geometry). That geometry is part of a transformed image's cache key.
   - After the transform, maxTextureSize is raised to the image's size when the rule's estimate was below it, so the importer never scales a sprite texture a second time.
   - `tools/pipeline/sprite_audit.py` checks where every sprite lands against the game's data.
+  - `tools/budget/repacktest.py` checks that the repacked halved sprites hold the in-place texels; `tools/budget/buildmem.py` gives two builds' texture memory per data file and per scene.
   - The facts behind `TextureInfo` (the art-scale test, about 20 minutes for all images) are cached in `work/budget-texinfo.json`, keyed by the image's size and date and the .meta's hash. A miss is seeded from the budget agent's `work/budget/artscale.json` when the sizes match.
   - Transformed images are cached in `work/budget-textures`.
   - Two worker processes at below-normal priority.

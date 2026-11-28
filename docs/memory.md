@@ -86,7 +86,7 @@ The rule, in order:
     - Halving 1x art drops real pixels. `Lab_Rat` (the rats, 452x56) halved and scaled back up missed 3.4% of its drawn pixels by more than 48 levels in a channel; the user saw the rats as "very low-res" on the console (2026-11-27). Of the 1,085 1x textures the rule halved, 492 lose more than 5% of their drawn pixels that way.
     - Cost: 10-13 MB a scene (the table below has it; the console's free main memory was 139-178 MB in every level of build 28's long run, docs/perf.md). Up to 1024 px would be about 100 MB over the game, too much.
 5. **Everything else** (painted art, 2x art, and 1x art above 512 px) is halved and padded to a power of two with transparent texels on the right and at the top, then compressed: DXT1 if it shipped DXT1 or RGB24, DXT5 otherwise.
-    - Sprite rects count from the bottom-left, so they don't move.
+    - Each sprite is cut out on its own (below, Sprite geometry), and the sheet is repacked whenever that gives a smaller power-of-two size, as the pixel art is (2026-11-28; below, Repacking the halved sheets).
     - Optionally (`quarter_fx`), the painted effect sheets in `rules.QUARTER_SIZE` are quartered instead.
 6. A single sprite (`spriteMode 1`) becomes `spriteMode 2` with one sprite at file ID 21300000, the ID Unity gives a single sprite, so references still resolve.
 
@@ -119,10 +119,10 @@ The fixes are in the project stage (`tools/pipeline/textures.py`):
 - **Halved sheets are cut a sprite at a time,** like the pixel art (`sheet._per_sprite(painted=True)`):
     - each sprite on the texture's own 2x2 grid, with the texels outside its rect transparent before the box filter;
     - rects on whole texels, the pivot on the same source texel;
-    - sheets stay in place, at the whole sheet's size / 2 and always padded to a power of two;
-    - a sheet is repacked only when two widened rects would overlap: 15 painted sheets (`Anime_PluieVitres`, `ChefDealeuse_SlashPunch3`, `Chimiste_Speak`, `ChuteDechets`, `FeuCamp`, `Flammes`, `Fumee_Sol`, `Leader_IdleKalash`, `Leader_SpeakKalash`, `Move_ArmeCoup`, `Move_ArmeRamasse`, `NeonLogo`, `Neons6`, `Table_Destruction`, `TonneauxFeu`).
+    - always padded to a power of two;
+    - until 2026-11-28 sheets stayed in place, at the whole sheet's size / 2, and were repacked only when two widened rects would overlap (15 sheets). Now they are repacked whenever that is smaller: below.
 
-  All textures, counted once per data file at their power-of-two size, read from the builds: 1,050.5 MB in master's build, 1,048.3 MB in this branch's. The fits add about 1 MB; the 15 repacked sheets come out smaller (`Move_ArmeCoup` 1.5 MB, `FeuCamp` and `ChuteDechets` 0.5 MB each). Repacking every halved sheet whenever that is smaller, as the pixel art is, would save about 115 MB more (`Explosion2` would go from 8 to 2 MB). That isn't done here because it changes the budget.
+  All textures, counted once per data file at their power-of-two size, read from the builds: 1,050.5 MB in master's build, 1,048.3 MB in PR #12's. The fits add about 1 MB; the 15 repacked sheets come out smaller (`Move_ArmeCoup` 1.5 MB, `FeuCamp` and `ChuteDechets` 0.5 MB each).
 
 `-mrb-pivot-test` (docs/diag.md) takes the same pictures of a held weapon, the 1-1 glass and a rat on the PC copy and on the console.
 
@@ -144,17 +144,134 @@ The numbers for every sprite go to `work/sprite-audit/<target>.json`. The game s
 |---|--:|--:|---|--:|
 | the export as AssetRipper wrote it | 285 | 285 | the single sprites' lost pivots and rects | |
 | master's build (`mrb-vita-20261128-0131-07c53a52`, commit 91605d8, PR #5 in) | 200 | 94 | 80 importer shrank it (up to 23 px), 9 halved sheets (1-17 px), 5 single-sprite rects (1-2 px); 103 within the halving, 3 redrawn button art | 28 |
-| this branch, `--project` | 76 | 0 | 76 within the halving | 4 |
-| this branch's build (`mrb-vita-20261128-0750-9948b4cf`, commit 5e305f9) | 114 | 0 | 111 within the halving, 3 redrawn button art | 8 |
+| PR #12, `--project` | 76 | 0 | 76 within the halving | 4 |
+| PR #12's build (`mrb-vita-20261128-0750-9948b4cf`, commit 5e305f9) | 114 | 0 | 111 within the halving, 3 redrawn button art | 8 |
+| master after PR #12 (`mrb-vita-20261128-1247-15fc8881`, commit 7ee1511) | 114 | 0 | 111 within the halving, 3 redrawn button art | 8 |
+| the halved sheets repacked, `--project` | 76 | 0 | 76 within the halving | 4 |
+| the halved sheets repacked (`mrb-vita-20261128-1415-7fe4069b`, commit 44b3e9b) | 114 | 0 | 111 within the halving, 3 redrawn button art; every sprite's shift as in 7ee1511's build | 8 |
 
-The 8 sprites that still draw past the game's outline in this branch's build are all in place (shift 0):
+The 8 sprites that still draw past the game's outline in PR #12's build (the same 8 with the halved sheets repacked) are all in place (shift 0):
 - `Crampe-Fat_0`-`3`: the game has two textures of that name with the same sprite names and rects (a lit and a dark version), and the audit pairs across them.
 - `Vitre1_2` and `Vitre_Reflets_5`: translucent glass whose alpha crosses 128 a few texels lower after halving.
 - `BossFouet_4` and `Vitres_6`: soft, blurred art whose faint edges cross 128 after DXT.
 
-On 1/2 art one texel covers 2 source pixels, so its point-sampled texels can line up best 1 source pixel either way. The audit counts such a shift as the halving's only when the port lines up at 0 with the game's own texels halved the ideal way: a 2x2 box filter on the texture's grid, with nothing from outside the sprite's rect. An off-by-one in the cut would fail that test: in master's build 3 of the halved sprites fail it (half-texel rects). It also lists the 1-px shifts by axis and sign. In this branch's build they are x -1: 29, x +1: 56, y -1: 25, y +1: 13, against 25, 55, 19, 12 in master's. All 111 line up at 0 with the ideal halving, so the lean toward x +1 comes from halving these sprites on a 2x2 grid, not from the cut. The pixel art at 1/4 lines up exactly. The button art that `rewriter/prompt_assets.py` redraws for the PS Vita (`L2`, `R2`, `Options`) differs on purpose.
+On 1/2 art one texel covers 2 source pixels, so its point-sampled texels can line up best 1 source pixel either way. The audit counts such a shift as the halving's only when the port lines up at 0 with the game's own texels halved the ideal way: a 2x2 box filter on the texture's grid, with nothing from outside the sprite's rect. An off-by-one in the cut would fail that test: in master's build 3 of the halved sprites fail it (half-texel rects). It also lists the 1-px shifts by axis and sign. In PR #12's build they are x -1: 29, x +1: 56, y -1: 25, y +1: 13, against 25, 55, 19, 12 in master's. All 111 line up at 0 with the ideal halving, so the lean toward x +1 comes from halving these sprites on a 2x2 grid, not from the cut. The pixel art at 1/4 lines up exactly. The button art that `rewriter/prompt_assets.py` redraws for the PS Vita (`L2`, `R2`, `Options`) differs on purpose.
 
 Pictures (game | master | this branch, each sprite drawn from the build's data at the game's scale, the game's outline in cyan): `docs/img/sprite-alignment/sprites-shrunk.png` (the rat, bat and rifle the importer shrank), `sprites-doors.png` (the 1-1 and 5-2 glass, the 5-4 door), `sprites-smoke.png`. In the game, Vita3K, instance 34: `52-doors.png` (Level 5-2's doors on the console before PR #5, the PC game, master and this branch).
+
+### Repacking the halved sheets
+
+Since 2026-11-28 a halved (painted) sheet is repacked whenever that gives a smaller power-of-two texture, as the pixel art is (`sheet._per_sprite`, `sheet.block_pack`). Before, the 724 halved textures stayed in place at the whole sheet's size / 2 unless two widened rects overlapped (15 sheets), so a sheet whose frames fill little of it kept all its empty space: `Explosion2` was 4096x2048 (8 MB) for 7 frames.
+
+What changes and what doesn't:
+
+- The cut is the same: each sprite on the texture's 2x2 grid, rects on whole texels. Only each rect's x and y move. Its size, its pivot (a fraction of the rect), its border and its outline (both relative to the rect) stay as they were in place.
+- Frames cut from the same source box (sprites that share a rect) share one place.
+- The packing is made for DXT. Each box gets its own 4x4 blocks: no block holds texels of two boxes, and there is at least one transparent texel between any two boxes. So neither a DXT block nor a bilinear tap brings a neighbour into a sprite's edge.
+- Each box keeps its in-place offset within its 4x4 blocks (up to 3 texels into its first block). The halved art still holds the PC game's own DXT blocks, 2x2 once halved. A first try put every box at a block's corner. A sprite moved by an odd number of texels was then cut across those blocks, and the build's repacked sprites came out with 12% more DXT error than in place (1.62 against 1.44 levels a channel; etcpak gave the same). With the offset, each block holds the texels it held in place.
+- Mipmapped sheets (8, none with more than one sprite) stay in place.
+- `rules.vita_texture_settings` estimates the packed size the same way, so `levels.py` counts it.
+
+The result over the 724 halved textures: 331 repacked (316 smaller, 13 the same size, 2 larger), 315.9 MB in place, 211.0 MB now.
+
+- The 2 larger ones are overlap sheets that the old 1-texel packing fitted into one power of two less than blocks and gutters allow: `Anime_PluieVitres` and `ChuteDechets`, 0.5 to 1 MB each.
+- The biggest gains: `Explosion2` 8 to 2 MB, `Explosion` 8 to 4, `Move_Groundpunch`, `Nekro_Transform` and the bear's `Ours_Attaque1`-`3` 4 to 1 each, `BossFouet`, `BossMachine1_Reflets` and `MurReflets` 4 to 2, the Butcher's `Boss_CoupHache1`-`2` 2 to 0.5.
+
+**Same pixels.** `tools/budget/repacktest.py` cuts every sprite of every halved texture from the repacked image and from the in-place image master's build imported (the transform cache's painted v4 images, made by master's code).
+
+- Before compression, 3,271 of 3,271 sprites are the same texel for texel, with the same size, pivot, border and outline.
+- It also checks each repacked sheet's blocks, gutters and offsets, and that nothing is drawn outside the sprites: no problems.
+- With `--builds` it decodes the repacked sprites from both builds, DXT5 as built. Of 2,214 sprites, 147 are identical. 2.9% of the drawn texels differ, in edge blocks that held a neighbour's texels or the sheet's padding in place.
+- Against the uncompressed sprite, the mean error is 1.444 levels a channel in place and 1.443 repacked. 316,923 texels are off by more than 24 in place, 316,222 repacked.
+- `docs/img/repack-halved/sprites-built.png` shows five sprites as the two builds hold them, with the difference (premultiplied, x8). It is 0 for all five.
+
+**Same place.** `sprite_audit.py` gives the same result on the build with the repacked sheets as on master's: 114 sprites more than half a source pixel off, 0 unexplained, 111 within the halving (x -1: 29, x +1: 56, y -1: 25, y +1: 13) and 3 redrawn button art. Each of the 13,908 sprites has the same shift as in master's build.
+
+**Memory.** `tools/budget/buildmem.py` reads the builds: `mrb-vita-20261128-1247-15fc8881` from master 7ee1511 and `mrb-vita-20261128-1415-7fe4069b` from 44b3e9b. Counting every texture once per data file at its power-of-two size, the total is 1,059.7 MB before and 954.8 MB after, 104.9 MB less. (PR #12 counted 1,048.3 MB for the same textures. buildmem counts the mipmapped ones' mips.)
+
+By file:
+
+- `resources.assets`: 22.7 MB, nearly all the four fighters' sheets (Boris's `J4_*` 6.8, Ivan 5.5, Sergei 5.1, Natasha 4.4).
+- `sharedassets28` (Level 7-3, the bear): 17.3.
+- `sharedassets22` (5-5): 8.6.
+- `sharedassets1` (Tutorial): 8.4.
+- `sharedassets34` (8-5): 8.2.
+- `sharedassets16` (4-3): 7.6.
+- `sharedassets6` (1-3): 5.2.
+- `sharedassets19` (5-2): 4.8.
+- `sharedassets23` (6-1): 4.0.
+- `sharedassets7` (2-1): 3.9.
+- `sharedassets5` and `sharedassets29`: 0.5 MB more each (the two larger sheets).
+
+Per scene, in MB:
+
+- Textures before, after and freed are `levels.py`'s sets (the scene's files, its preload list, the persistent set and the Loading scene), matched by name to each build's textures.
+- Like the table under Per scene, they count all four fighters. So 16.7 MB of each level's freed MB (Boris, Ivan and Natasha) is freed only when those fighters are loaded.
+- The total adds `levels.py`'s audio and other objects. The headroom is what is left of the 250 MB a scene.
+- The Vita3K columns are the player's own free memory (`PSVita.Diagnostics`): the lowest in each scene of a `-mrb-sweep 30 -mrb-autoplay -mrb-god` run of each build on instance 34, solo Sergei. They show what a one-player game gains: 6-22 MB more free main memory (10 on average), and more free CDRAM where it was full before.
+
+| # | Scene | Textures before | after | freed | Assets total after | Headroom | Vita3K free main, min: before / after | free CDRAM, min: before / after |
+|--:|---|--:|--:|--:|--:|--:|--:|--:|
+| 0 | Menu | 68.4 | 67.5 | 1.0 | 111.6 | 138.4 |  |  |
+| 1 | Tutorial | 162.7 | 131.6 | 31.1 | 176.8 | 73.2 | 229 / 235 | 0.0 / 9.1 |
+| 2 | Level 0-1 | 154.4 | 129.6 | 24.9 | 177.7 | 72.3 | 219 / 225 | 8.3 / 11.2 |
+| 3 | Level 1-Intro | 119.7 | 96.9 | 22.8 | 142.2 | 107.8 | 200 / 210 | 0.1 / 0.1 |
+| 4 | Level 1-1 | 161.2 | 137.3 | 23.9 | 183.4 | 66.6 | 217 / 227 | 0.2 / 0.0 |
+| 5 | Level 1-2 | 170.2 | 147.4 | 22.8 | 193.3 | 56.7 | 211 / 219 | 0.0 / 0.1 |
+| 6 | Level 1-3 | 162.8 | 134.3 | 28.6 | 180.0 | 70.0 | 217 / 225 | 1.9 / 6.5 |
+| 7 | Level 2-1 | 181.4 | 154.2 | 27.2 | 201.8 | 48.2 | 197 / 209 | 0.0 / 0.0 |
+| 8 | Level 2-2 | 178.0 | 152.8 | 25.2 | 199.8 | 50.2 | 181 / 192 | 0.0 / 0.0 |
+| 9 | Level 2-3 | 151.6 | 125.7 | 25.8 | 171.6 | 78.4 | 211 / 217 | 0.6 / 4.4 |
+| 10 | Level 3-1 | 171.9 | 148.1 | 23.7 | 195.2 | 54.8 | 192 / 200 | 0.0 / 0.0 |
+| 11 | Level 3-2 | 154.3 | 130.6 | 23.7 | 177.2 | 72.8 | 213 / 220 | 8.4 / 10.1 |
+| 12 | Level 3-3 | 165.4 | 142.0 | 23.3 | 188.5 | 61.5 | 211 / 218 | 0.1 / 0.0 |
+| 13 | Level 3-4 | 169.6 | 145.3 | 24.3 | 191.7 | 58.3 | 207 / 214 | 0.0 / 0.1 |
+| 14 | Level 4-1 | 141.0 | 117.6 | 23.3 | 164.2 | 85.8 | 213 / 219 | 21.7 / 22.9 |
+| 15 | Level 4-2 | 170.3 | 147.0 | 23.3 | 193.2 | 56.8 | 205 / 212 | 0.0 / 0.0 |
+| 16 | Level 4-3 | 182.4 | 151.6 | 30.9 | 199.8 | 50.2 | 192 / 207 | 0.0 / 0.0 |
+| 17 | Level 4-4 | 156.4 | 130.2 | 26.2 | 176.5 | 73.5 | 212 / 218 | 6.3 / 10.5 |
+| 18 | Level 5-1 | 131.2 | 105.5 | 25.7 | 150.3 | 99.7 | 212 / 218 | 31.5 / 34.9 |
+| 19 | Level 5-2 | 169.4 | 139.4 | 30.0 | 185.9 | 64.1 | 204 / 218 | 0.0 / 1.3 |
+| 20 | Level 5-3 | 146.1 | 119.3 | 26.9 | 165.1 | 84.9 | 203 / 214 | 0.3 / 3.4 |
+| 21 | Level 5-4 | 162.4 | 131.5 | 30.9 | 177.8 | 72.2 | 212 / 218 | 0.3 / 9.3 |
+| 22 | Level 5-5 | 158.2 | 124.5 | 33.8 | 171.3 | 78.7 | 212 / 218 | 4.5 / 16.2 |
+| 23 | Level 6-1 | 185.5 | 156.7 | 28.8 | 203.8 | 46.2 | 188 / 201 | 0.0 / 0.0 |
+| 24 | Level 6-2 | 176.4 | 145.3 | 31.1 | 192.2 | 57.8 | 183 / 198 | 0.0 / 0.0 |
+| 25 | Level 6-3 | 156.5 | 125.7 | 30.8 | 171.2 | 78.8 | 203 / 218 | 0.2 / 15.0 |
+| 26 | Level 7-1 | 159.6 | 135.9 | 23.7 | 182.6 | 67.4 | 211 / 218 | 3.1 / 4.8 |
+| 27 | Level 7-2 | 125.4 | 102.1 | 23.3 | 147.0 | 103.0 | 196 / 218 | 0.1 / 4.7 |
+| 28 | Level 7-3 | 177.9 | 136.0 | 41.9 | 184.1 | 65.9 | 195 / 217 | 0.1 / 4.7 |
+| 29 | Level 7-4 | 124.4 | 102.1 | 22.3 | 147.3 | 102.7 | 185 / 195 | 0.0 / 0.0 |
+| 30 | Level 8-1 | 176.1 | 153.3 | 22.9 | 201.2 | 48.8 | 185 / 195 | 0.0 / 0.0 |
+| 31 | Level 8-2 | 172.6 | 149.8 | 22.8 | 196.9 | 53.1 | 200 / 206 | 0.0 / 0.0 |
+| 32 | Level 8-3 | 161.4 | 136.1 | 25.3 | 182.3 | 67.7 | 210 / 216 | 1.3 / 4.4 |
+| 33 | Level 8-4 | 177.8 | 154.6 | 23.3 | 202.4 | 47.6 | 194 / 201 | 0.0 / 0.0 |
+| 34 | Level 8-5 | 164.1 | 133.0 | 31.1 | 179.6 | 70.4 | 197 / 216 | 0.2 / 0.5 |
+| 35 | Level 8-6 | 120.3 | 97.5 | 22.8 | 141.8 | 108.2 | 208 / 215 | 12.9 / 14.3 |
+| 36 | Survival 0 | 149.3 | 124.4 | 24.9 | 171.2 | 78.8 | 209 / 218 | 13.4 / 16.3 |
+| 37 | Survival 1 | 164.7 | 135.4 | 29.3 | 182.1 | 67.9 | 205 / 217 | 0.3 / 5.1 |
+| 38 | Survival 2 | 162.2 | 136.0 | 26.2 | 182.2 | 67.8 | 208 / 217 | 0.4 / 4.7 |
+| 39 | Survival 3 | 149.5 | 125.8 | 23.7 | 171.9 | 78.1 | 208 / 217 | 13.2 / 14.9 |
+| 40 | Survival 4 | 184.7 | 153.8 | 30.9 | 202.0 | 48.0 | 185 / 202 | 0.0 / 0.0 |
+| 41 | Survival 5 | 165.0 | 135.5 | 29.5 | 181.8 | 68.2 | 204 / 216 | 0.0 / 4.7 |
+| 42 | Survival 6 | 159.5 | 130.7 | 28.8 | 176.8 | 73.2 | 196 / 209 | 0.4 / 3.2 |
+| 43 | Survival 7 | 145.0 | 120.2 | 24.9 | 166.0 | 84.0 | 207 / 216 | 17.6 / 20.5 |
+| 44 | Survival 8 | 155.4 | 130.1 | 25.3 | 176.0 | 74.0 | 207 / 216 | 7.2 / 10.3 |
+| 45 | Survival 9 | 127.8 | 104.4 | 23.3 | 149.6 | 100.4 | 207 / 216 | 23.5 / 28.8 |
+| 46 | EndScore | 60.7 | 59.7 | 1.0 | 100.1 | 149.9 |  |  |
+| 47 | Credits | 48.0 | 47.0 | 1.0 | 86.9 | 163.1 |  |  |
+| 48 | Loading | 47.2 | 46.2 | 1.0 | 86.1 | 163.9 |  |  |
+
+A level's textures are created on the main thread while it loads (docs/perf.md: a frame of about 2.2 s per load, in which free CDRAM drops). What is created there shrinks by the scene's freed MB, less what the fighters who aren't loaded would have freed.
+
+What full-resolution fences and blood would cost, estimated from the build (each `Grillage*` and `Sang*` texture as DXT at its source size padded to a power of two, against its size now):
+
+- `Grillage*`: 14.1 MB more in Level 1-2, 3.0 in 4-4, 1.5 in 4-1 and Survival 1, 0.8 in 2-3 and Survival 2, nothing elsewhere.
+- `Sang*`: 0.5 MB in every scene. Most blood is 1x art up to 512 px or pixel art, already at full size.
+
+This change leaves the fences and blood as they were.
+
+In Vita3K (instance 34, own title IDs `MRBG00001` for master's build and `MRBH00001` for the repacked one), both builds ran all 45 scenes with no crash. Levels 4-3, 6-1, 7-3, 5-5, 8-5 and Survival 4 also ran 2 minutes each with the bot, with no exception. The repacked build's sweep logged 4 NullReferenceExceptions, each within half a second after the sweep ended a scene (Tutorial, Survival 2, Survival 6), while going back to the menu. Two more runs of those three scenes on each build logged none. `docs/img/repack-halved/v3k-levels.jpg`: Level 6-1's burning wreck at 1 s and 55 s, and Survival 4 with explosions, before and after.
 
 Why uncompressed for the 4x art: at 1/4 it costs the same memory as DXT5 at 1/2 (`art` and `hlfdxt` in the table below), and it is exact.
 
@@ -235,6 +352,7 @@ A scene's assets are:
 - the Loading scene, which each level merges into.
 
 All figures are MB. "Other" is the serialized size of every other object, a lower bound for its memory.
+The table is the rule's estimate before the halved sheets were repacked (2026-11-28) and before the 1x fits of PR #12. The measured figures from the builds, with the repack, are under Repacking the halved sheets above: there the heaviest scenes are Level 6-1 (204 MB), Level 8-4 (202), Survival 4 (202), Level 2-1 (202) and Level 8-1 (201), all four fighters counted.
 
 | # | Scene | What it is | Textures | PC textures | Vita textures | PC audio | Vita audio | Other | Vita total |
 |---|---|---|--:|--:|--:|--:|--:|--:|--:|
@@ -295,10 +413,10 @@ The 1x rule (rule 4, 2026-11-27) added 10-13 MB to every scene (Survival 4 was 2
 
 Their biggest textures:
 
-- Survival 4 and Level 4-3: `Explosion2`, 8 MB.
-- Level 6-1: `Explosion`, 8 MB, and `TasFlammes`.
-- Level 2-1: `MurReflets`, 8 MB.
-- Level 7-3: the bear boss's painted sheets, `Ours_*`, 4 MB each.
+- Survival 4 and Level 4-3: `Explosion2`, 8 MB (2 MB repacked).
+- Level 6-1: `Explosion`, 8 MB (4 MB repacked), and `TasFlammes`.
+- Level 2-1: `MurReflets`, 8 MB in this estimate (4 MB as built, 2 MB repacked).
+- Level 7-3: the bear boss's painted sheets, `Ours_*`, 4 MB each (1 MB each repacked).
 
 Textures alone come to 109-176 MB a level, so 30-95 MB of them sit in main memory once CDRAM is full.
 

@@ -11,9 +11,11 @@ from the top); Unity's sprite rects count from the bottom-left, so the work is d
   frames of one sheet don't all sit on the same 4x4 grid. Its rect is widened to its own grid (less than k texels
   on each side, transparent where it was outside the rect), each k x k block becomes one texel (alpha-weighted
   mean; the blocks are uniform, so it is exact up to the PC data's DXT noise), and it goes back at its place / k.
-  If two sprites would then overlap, the sheet is repacked in rows instead. The new rect is the widened one / k,
-  and the pivot moves so it stays on the same source texel.
-- Painted art (prescale 2 or 4): the whole image is box-filtered by the prescale, rects / prescale.
+  If two sprites would then overlap, or packing them in rows gives a smaller power of two, the sheet is repacked
+  (best_pack). The new rect is the widened one / k, and the pivot moves so it stays on the same source texel.
+- Painted art (prescale 2 or 4) in a sprite sheet: each sprite cut out on the texture's own k x k grid and box-
+  filtered, at its place / k, or repacked in DXT blocks with a gutter when that is smaller (block_pack).
+  A texture with no sprite rect: the whole image box-filtered by the prescale, rects / prescale.
 - Both: spritePixelsToUnits / prescale, so rect / ppu (the sprite's size in the world) doesn't change; borders and
   outlines / prescale. Then, if plan.canvas is set (DXT), transparent padding on the right and at the top up to the
   next power of two of the result (plan.canvas is the rule's estimate; the result can be a little smaller).
