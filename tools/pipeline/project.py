@@ -744,7 +744,7 @@ def assemble(game: Path, project: Path = PROJECT, reuse_code=False):
     with progress.step('Asset rules', total=len(rule_list) + 1) as rules:
         for rule in rule_list:
             rules.note(rule.__name__)
-            overlay.update(rule(exported, game) if rule is shader_overlay else rule(exported))
+            overlay.update(rule(exported, game) if rule in (shader_overlay, texture_overlay) else rule(exported))
             rules.advance()
         overlay.update(rewired_overlay(exported, overlay))  # after duplicate_id_overlay: both edit GlobalObject.prefab
         overlay.update(camera_clear_overlay(exported, overlay))

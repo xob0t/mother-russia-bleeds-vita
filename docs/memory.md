@@ -90,19 +90,71 @@ The rule, in order:
     - Optionally (`quarter_fx`), the painted effect sheets in `rules.QUARTER_SIZE` are quartered instead.
 6. A single sprite (`spriteMode 1`) becomes `spriteMode 2` with one sprite at file ID 21300000, the ID Unity gives a single sprite, so references still resolve.
 
-### Sprite pivots
+### Sprite geometry: where each sprite lands
 
-AssetRipper 2.0.0 writes every single-sprite texture (`spriteMode 1`) of this game with `spritePivot: {x: 0.5, y: 0.5}`.
-A 5.3 Sprite has no `m_Pivot` field (it came in 5.4.2); its pivot is in `m_Offset`, the rect's centre less the pivot in pixels, so pivot = 0.5 + offset / size.
-282 of the export's 1,872 single sprites have another pivot in the game, and every PS Vita build until 2026-11-27 drew them off their place, which the user saw on the console:
-- held weapons: the `*TakenSprite` and `*_Taken` sprites have their pivot at the handle (`BatteTakenSprite` x 0.10: 77 source pixels from the middle);
-- Level 1-1's lab door glass (`Labovitre1`-`3`) and many decor pieces are pivoted at the bottom centre, so they were drawn half their height too low;
-- thrown heads (`*_TETE_Taken`), the characters' pick-up and ground-punched poses, bullets, the rope descents.
+The player draws a sprite's texel u at world x = (u - pivot) / pixelsPerUnit. Four things in the pipeline moved sprites off the game's place. Three of them were still in master on 2026-11-28. `tools/pipeline/sprite_audit.py` (below) found and measured them.
 
-Sprite sheets (`spriteMode 2`) keep their pivots in the export: all 12,033 sheet sprites land where the game puts them (checked in world units against the game's data, offset and texture rect).
-`uv run tools/pipeline/sprite_pivots.py` reads the pivots from the installed game with UnityPy and writes `tools/pipeline/sprite_pivots.json` (a sprite named as its texture, rect at the origin, matched by name and size; 2 of them told apart by their pixels). `--check` compares the table with a fresh scan.
-The project stage sets those pivots in the .metas before the texture rule (alignment 9, `spritePivot`), and the transform keeps the pivot on the same source texel (rule 3).
-`-mrb-pivot-test` (docs/diag.md) photographs a held weapon, the 1-1 glass and a rat the same way on the PC copy and on the console.
+1. **Single sprites lost their pivot.** AssetRipper 2.0.0 writes every single-sprite texture (`spriteMode 1`) with `spritePivot: {x: 0.5, y: 0.5}`. A 5.3 Sprite has no `m_Pivot` field (it came in 5.4.2). Its pivot is in `m_Offset`, the rect's centre less the pivot in pixels, so pivot = 0.5 + offset / size. 279 of the export's 1,872 single sprites have another pivot in the game:
+    - Held weapons: the `*TakenSprite` and `*_Taken` sprites have their pivot at the handle (`BatteTakenSprite` x 0.10: 77 source pixels from the middle).
+    - Level 1-1's lab door glass (`Labovitre1`-`3`), Level 5-2's slanted glass door (`Vitre1_2`) and many props are pivoted at the bottom centre, so they were drawn half their height too low. The 5-2 screenshot with the door's light-blue lower panel below the floor (`docs/img/list8/52-list8-vs-list.jpg`) is of build 0a4f8dc, from before the fix.
+    - Thrown heads (`*_TETE_Taken`), the characters' pick-up and ground-punched poses, bullets, the rope descents.
+
+    PR #5 (2026-11-27) put these into a table, `sprite_pivots.json`.
+2. **Single sprites lost their rect.** The game's import scaled 20 textures larger than its maxTextureSize down to it. That left their sprite a fraction of a texel short of the texture: `Paralax` is 2041.69 of 2048 texels wide (pixelsPerUnit 53.17). Others: `Voitures`, `Pont`, `Payage_Montagnes`, the `Grillage` fences, `Horizon`, `Tunnel_Ventilo1`-`3`, `PortesFermeesRefectoire`. The export draws the whole texture with its pivot in the middle of it, up to 3 source pixels off, and draws the extra texel columns at the edge. A pivot table can't express a rect.
+3. **The importer shrank 19 transformed textures a second time.** `rules.vita_texture_settings` sets the PSP2 maxTextureSize from its estimate of the transformed image, and the estimate assumes the pixel-art sheet is repacked. `sheet.transform_texture` keeps a sheet in place when repacking gives no smaller power-of-two area: `Batte` stays 244x14 in place instead of 128x32 packed, under a max size of 128. Unity then scaled the image down to the max size, and every sprite's rect and pixelsPerUnit with it (`Batte` at 1/8 instead of 1/4, `Rat_Course` at 1/12.8). That rounded the rects and resampled the art.
+    - Affected: `Batte`, `Kalash`, `Rat_Course`, `NuageGaz`, `Dealeuse_Chute1`-`4`, `Voyou_FatalityBoris1`-`3`, `Robotnik_Supplie*`, `Cochon2`, `FigurantGardien*`, `Djunkie_Chute4`, `Porc_Grounpunched1`.
+    - 80 sprites, up to 23 source pixels off and visibly blurred.
+4. **Halved sheets had half-texel rects.** Painted art was halved as a whole sheet with its rects divided by 2, so a sprite at an odd source x got a rect at x.5. The importer rounds such a sprite's texture rect outward into the neighbouring frame. That drew a line of the other frame's texels along the sprite's edge (Level 5-4's door `Portes_4` got a full outline; pipe smoke and blood got lines) and left the sprite up to a source pixel off.
+
+The fixes are in the project stage (`tools/pipeline/textures.py`):
+
+- **The game's sprite data.** `tools/pipeline/game_sprites.py` reads every Sprite of the installed game with UnityPy in a few seconds and caches the result in `work/game-sprites.json`, keyed by the game's files and the export's stamp.
+    - It matches the export's textures by name and size; 2 are told apart by their pixels.
+    - Before the texture rule, each single sprite whose rect or pivot isn't the game's gets the game's values: alignment 9 and `spritePivot` (279 sprites), or a `spriteMode 2` sprite with the game's rect at file ID 21300000 (20 sprites).
+    - It also compares the pivot texels of the 12,072 sheet sprites with the game's. All match.
+    - It replaces the hand-kept `sprite_pivots.json`.
+- **maxTextureSize follows the image.** After the transform, maxTextureSize is raised to the transformed image's larger side when it was below it (`textures.fit_max_size`). That applies to 21 textures; in master's build the audit found the sprites of 19 of them moved. Together they take about 1 MB more (`NuageGaz` 0.4 MB, the rest under 0.1 MB each).
+    - The plan's size and bytes now come from the image as written, so the stage's log total is the transformed images' (1,052 MB), not the rule's estimate (1,062 MB).
+    - The stage stops if a texture meant for DXT would be non-power-of-two (the importer would write it ARGB32, at 4-8 times the memory), or if a transformed one were above 4,096.
+- **Halved sheets are cut a sprite at a time,** like the pixel art (`sheet._per_sprite(painted=True)`):
+    - each sprite on the texture's own 2x2 grid, with the texels outside its rect transparent before the box filter;
+    - rects on whole texels, the pivot on the same source texel;
+    - sheets stay in place, at the whole sheet's size / 2 and always padded to a power of two;
+    - a sheet is repacked only when two widened rects would overlap: 15 painted sheets (`Anime_PluieVitres`, `ChefDealeuse_SlashPunch3`, `Chimiste_Speak`, `ChuteDechets`, `FeuCamp`, `Flammes`, `Fumee_Sol`, `Leader_IdleKalash`, `Leader_SpeakKalash`, `Move_ArmeCoup`, `Move_ArmeRamasse`, `NeonLogo`, `Neons6`, `Table_Destruction`, `TonneauxFeu`).
+
+  All textures, counted once per data file at their power-of-two size, read from the builds: 1,050.5 MB in master's build, 1,048.3 MB in this branch's. The fits add about 1 MB; the 15 repacked sheets come out smaller (`Move_ArmeCoup` 1.5 MB, `FeuCamp` and `ChuteDechets` 0.5 MB each). Repacking every halved sheet whenever that is smaller, as the pixel art is, would save about 115 MB more (`Explosion2` would go from 8 to 2 MB). That isn't done here because it changes the budget.
+
+`-mrb-pivot-test` (docs/diag.md) takes the same pictures of a held weapon, the 1-1 glass and a rat on the PC copy and on the console.
+
+#### The audit
+
+`uv run tools/pipeline/sprite_audit.py [--build <dir or VPK> | --project | --export]` checks every sprite of the game (13,944) against the port:
+
+1. For each Sprite it draws the texels of its texture rect in the world the way the player does, on the game's texel grid. It does this twice: from the game's own data (the Steam release, read only) and from the build's data. With `--project` the second side is the .metas and PNGs this checkout's project stage writes, as the importer reads them.
+2. It finds the whole-pixel shift that best lines up the two drawings: the least squared difference of premultiplied colour and alpha inside the game's rect, searched within 3 pixels of the difference between the two alpha centres. A shift of 0 means the sprite is within half a source pixel of the game's place.
+3. It also reports how far the port draws beyond the game's outline (`grows`) and the share of texels whose alpha differs (`differs`, which catches wrong scale and stray edges).
+4. Each misplaced sprite gets a cause:
+    - the export's .meta disagrees with the game's data;
+    - the importer scaled the texture (pixelsPerUnit isn't the game's divided by 1, 2 or 4);
+    - the texture rule moved it.
+
+The numbers for every sprite go to `work/sprite-audit/<target>.json`. The game side takes about 3 minutes, a build about 15.
+
+| Target | Off by more than half a source px | Not explained | By cause | Drawn more than 8 px past the game's outline |
+|---|--:|--:|---|--:|
+| the export as AssetRipper wrote it | 285 | 285 | the single sprites' lost pivots and rects | |
+| master's build (`mrb-vita-20261128-0131-07c53a52`, commit 91605d8, PR #5 in) | 200 | 94 | 80 importer shrank it (up to 23 px), 9 halved sheets (1-17 px), 5 single-sprite rects (1-2 px); 103 within the halving, 3 redrawn button art | 28 |
+| this branch, `--project` | 76 | 0 | 76 within the halving | 4 |
+| this branch's build (`mrb-vita-20261128-0750-9948b4cf`, commit 5e305f9) | 114 | 0 | 111 within the halving, 3 redrawn button art | 8 |
+
+The 8 sprites that still draw past the game's outline in this branch's build are all in place (shift 0):
+- `Crampe-Fat_0`-`3`: the game has two textures of that name with the same sprite names and rects (a lit and a dark version), and the audit pairs across them.
+- `Vitre1_2` and `Vitre_Reflets_5`: translucent glass whose alpha crosses 128 a few texels lower after halving.
+- `BossFouet_4` and `Vitres_6`: soft, blurred art whose faint edges cross 128 after DXT.
+
+On 1/2 art one texel covers 2 source pixels, so its point-sampled texels can line up best 1 source pixel either way. The audit counts such a shift as the halving's only when the port lines up at 0 with the game's own texels halved the ideal way: a 2x2 box filter on the texture's grid, with nothing from outside the sprite's rect. An off-by-one in the cut would fail that test: in master's build 3 of the halved sprites fail it (half-texel rects). It also lists the 1-px shifts by axis and sign. In this branch's build they are x -1: 29, x +1: 56, y -1: 25, y +1: 13, against 25, 55, 19, 12 in master's. All 111 line up at 0 with the ideal halving, so the lean toward x +1 comes from halving these sprites on a 2x2 grid, not from the cut. The pixel art at 1/4 lines up exactly. The button art that `rewriter/prompt_assets.py` redraws for the PS Vita (`L2`, `R2`, `Options`) differs on purpose.
+
+Pictures (game | master | this branch, each sprite drawn from the build's data at the game's scale, the game's outline in cyan): `docs/img/sprite-alignment/sprites-shrunk.png` (the rat, bat and rifle the importer shrank), `sprites-doors.png` (the 1-1 and 5-2 glass, the 5-4 door), `sprites-smoke.png`. In the game, Vita3K, instance 34: `52-doors.png` (Level 5-2's doors on the console before PR #5, the PC game, master and this branch).
 
 Why uncompressed for the 4x art: at 1/4 it costs the same memory as DXT5 at 1/2 (`art` and `hlfdxt` in the table below), and it is exact.
 
