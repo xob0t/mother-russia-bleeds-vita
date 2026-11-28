@@ -244,9 +244,10 @@ namespace MrbCompat
             if (!cacheOn || parent == null || name == null) return parent.FindChild(name);
             // Character.FixedUpdate asks for the same child twice in a row (FindChild("Impact1") != null &&
             // FindChild("Impact1").gameObject.activeSelf): the last answer, by reference, before the tables (10 us a
-            // call on the console with them). The memo answers only the call right after the one that filled it
-            // (Object.Destroy takes effect at the frame's end, so the child found can't have gone in between).
-            if ((object)parent == (object)lastParent && (object)name == (object)lastName)
+            // call on the console with them). The memo answers only the call right after the one that filled it, in the
+            // same frame (Object.Destroy takes effect at the frame's end, so the child found can't have gone in between).
+            int frame = Time.frameCount;
+            if ((object)parent == (object)lastParent && (object)name == (object)lastName && frame == lastFrame)
             {
                 lastParent = null;
                 return lastFound;
@@ -255,11 +256,13 @@ namespace MrbCompat
             lastParent = parent;
             lastName = name;
             lastFound = found;
+            lastFrame = frame;
             return found;
         }
 
         static Transform lastParent, lastFound;
         static string lastName;
+        static int lastFrame = -1;
 
         static Transform FindChildCached(Transform parent, string name)
         {

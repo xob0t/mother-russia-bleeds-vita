@@ -118,6 +118,8 @@ partial class MrbRewriter
         // bool Weapon.MrbLateRest()
         var lt = new QuietTest(module, weapon, "MrbLateRest", "weapon-late:");
         foreach (string name in new[] { "shadow_maker", "sprite_renderer" }) lt.NotNull(name);
+        lt.IsNull("owner");
+        lt.IsTrue("grounded");
         lt.IsNull("weapon_light");
         lt.IsFalse("temp_material_smooth");
         MethodDefinition lateQuiet = lt.Finish(notQuiet);
@@ -227,7 +229,7 @@ partial class MrbRewriter
 
     // -mrb-cast-reuse (PerfCrowdCast.cs): Character.FixedUpdate's two Physics2D.LinecastNonAlloc calls into
     // security_hits become PerfCrowdCast.Security(start, end, security_hits, mask, ref mrb_s<k>x, ref mrb_s<k>y,
-    // ref mrb_s<k>n), k the site.
+    // ref mrb_s<k>t, ref mrb_s<k>n), k the site.
     static int HookSecurityCasts(ModuleDefinition module)
     {
         TypeDefinition character = GameType(module, "Character");
@@ -246,7 +248,7 @@ partial class MrbRewriter
             for (Instruction at = call.Previous; at != null && back++ < 20 && !Calls(at, "UnityEngine.Physics2D", "LinecastNonAlloc"); at = at.Previous)
                 if (at.OpCode == OpCodes.Ldfld && ((FieldReference)at.Operand).Resolve() == hits) { security = true; break; }
             if (!security || ((MethodReference)call.Operand).Parameters.Count != 4) continue;
-            var fields = new[] { "x", "y" }.Select(a => AddCounter(module, character, "mrb_s" + site + a, module.TypeSystem.Single)).ToList();
+            var fields = new[] { "x", "y", "t" }.Select(a => AddCounter(module, character, "mrb_s" + site + a, module.TypeSystem.Single)).ToList();
             fields.Add(AddCounter(module, character, "mrb_s" + site + "n", module.TypeSystem.Int32));
             var pushes = new List<Instruction>();
             foreach (FieldDefinition f in fields) { pushes.Add(Instruction.Create(OpCodes.Ldarg_0)); pushes.Add(Instruction.Create(OpCodes.Ldflda, f)); }

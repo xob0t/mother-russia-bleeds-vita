@@ -15,6 +15,8 @@ using UnityEngine;
 //                               already has (PerfCrowdXf.cs). PS Vita default on.
 //   -mrb-cast-reuse <n>|game    a character's two "security" linecasts that found nothing are not cast again while it
 //                               stays exactly where it was, for up to n-1 steps (PerfCrowdCast.cs). PS Vita default 4.
+//   -mrb-crowd-sleep <s>        measurement: every s seconds MRB_CROWD sleep, the 2D rigidbodies asleep by owner
+//                               (PerfCrowdSleep.cs).
 //   -mrb-crowd-profile <s>      measurement: every s seconds MRB_CROWD_PROF, the engine calls made from the game's
 //                               character, weapon and AI code and the physics callbacks, by caller and callee
 //                               (PerfCrowdProfile.cs).
@@ -34,7 +36,7 @@ namespace MrbCompat
     public class PerfCrowd : MonoBehaviour
     {
         static bool installed;
-        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-cast-reuse", "-mrb-crowd-profile", "-mrb-crowd-alt" };
+        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-cast-reuse", "-mrb-crowd-sleep", "-mrb-crowd-profile", "-mrb-crowd-alt" };
 
         // The settings; null = not given (start: the PS Vita default).
         sealed class Settings
@@ -50,6 +52,7 @@ namespace MrbCompat
         }
 
         static Settings current = new Settings();
+        static float altEvery, sleepEvery;
         static string lastLine;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -65,6 +68,8 @@ namespace MrbCompat
                 if (!Platform.Vita && !asked) return;
                 current = Read(args, new Settings(), true);
                 Apply(current, "settings");
+                altEvery = DiagFlags.Number("-mrb-crowd-alt", 0f);
+                sleepEvery = DiagFlags.Number("-mrb-crowd-sleep", 0f);
                 float profile = DiagFlags.Number("-mrb-crowd-profile", 0f);
                 if (profile > 0f) PerfCrowdProfile.Start(profile);
                 var host = new GameObject("MrbPerfCrowd");
@@ -119,7 +124,8 @@ namespace MrbCompat
         }
 
         float nextLive, nextReport = 10f;
-        string castScene;
+        float nextSleep = 10f;
+        int castHandle;
         string liveText = "";
         int frames;
 
@@ -127,13 +133,18 @@ namespace MrbCompat
         {
             PerfCrowdProfile.FrameStart(true);
             string scene = Scene();
-            if (scene != castScene || PerfCrowdCast.Recheck)
+            if (sceneHandle != castHandle || PerfCrowdCast.Recheck)
             {
-                castScene = scene;
+                castHandle = sceneHandle;
                 PerfCrowdCast.SceneStarted(scene);
             }
             frames++;
             Alternate();
+            if (sleepEvery > 0f && Time.realtimeSinceStartup >= nextSleep)
+            {
+                nextSleep = Time.realtimeSinceStartup + sleepEvery;
+                Debug.Log("MRB_CROWD sleep t=" + DiagFlags.F(Time.realtimeSinceStartup, 1) + " scene=" + Scene() + PerfCrowdSleep.Census());
+            }
             if (Time.realtimeSinceStartup >= nextReport)
             {
                 nextReport = Time.realtimeSinceStartup + 10f;
@@ -175,9 +186,20 @@ namespace MrbCompat
             PerfCrowdProfile.FrameStart(false);
         }
 
+        // The active scene's name with _ for spaces, made again only when the active scene changes (its handle).
+        static int sceneHandle;
+        static string sceneName = "";
+
         static string Scene()
         {
-            return UnityEngine.SceneManagement.SceneManager.GetActiveScene().name.Replace(' ', '_');
+            UnityEngine.SceneManagement.Scene active = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            int handle = active.GetHashCode();
+            if (handle != sceneHandle || sceneName.Length == 0)
+            {
+                sceneHandle = handle;
+                sceneName = active.name.Replace(' ', '_');
+            }
+            return sceneName;
         }
 
         // -mrb-crowd-alt: a, b (or b1), a, b2, ... every s seconds while a level plays.
@@ -188,7 +210,7 @@ namespace MrbCompat
 
         void Alternate()
         {
-            float every = DiagFlags.Number("-mrb-crowd-alt", 0f);
+            float every = altEvery;
             if (every <= 0f) return;
             string scene = Scene();
             bool level = scene.StartsWith("Level_") || scene.StartsWith("Survival_");

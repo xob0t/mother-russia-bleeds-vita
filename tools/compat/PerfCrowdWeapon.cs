@@ -37,10 +37,12 @@ namespace MrbCompat
 
         public static void Configure(int n)
         {
+            bool was = every > 1;
             every = n > 1 ? n : 0;
             ever |= every > 1;
             // Once on, the hooks keep running so the counters are cleared when it goes off.
             PerfCrowdGate.Weapon = ever;
+            if (every > 1 && !was) PerfCrowdCast.Recheck = true;
         }
 
         // rest counts down to the next full step: 0 not at rest, 1..n.
@@ -48,7 +50,8 @@ namespace MrbCompat
                                     ref int rest, ref float bx, ref float by, ref float gx, ref float gy)
         {
             steps++;
-            if (!quiet || every <= 1 || bodyRb == null || groundRb == null || ground == null)
+            // Not where a wall can move (PerfCrowdCast.SceneOff): the skipped steps hold the weapon's security casts.
+            if (!quiet || every <= 1 || PerfCrowdCast.SceneOff || bodyRb == null || groundRb == null || ground == null)
             {
                 rest = 0;
                 return false;
