@@ -46,9 +46,10 @@ WORKERS = 2
 # so another tree's transform would otherwise be reused. Version 1 keeps the names the cache had before.
 TRANSFORM_VERSION = 2  # 2: rect edges with a float tolerance (sheet.EDGE)
 # Of the halved (painted) textures only: from 3 on, each sprite of a sheet is cut out on its own (sheet._per_sprite).
-# 4: in place at the whole sheet's size / 2, always padded to a power of two. 6: repacked on 4-texel blocks with a
-# gutter whenever that gives a smaller power of two (sheet.block_pack; 5 was a first try of it)
-PAINTED_VERSION = 6
+# 4: in place at the whole sheet's size / 2, always padded to a power of two. 7: repacked in 4-texel blocks with a
+# gutter whenever that gives a smaller power of two, each sprite at its in-place phase within its blocks
+# (sheet.block_pack; 5 and 6 were first tries)
+PAINTED_VERSION = 7
 # The game's sprite geometry the export loses (game_sprites.py), cached by the game's files and the export.
 GAME_SPRITES = WORK / 'game-sprites.json'
 

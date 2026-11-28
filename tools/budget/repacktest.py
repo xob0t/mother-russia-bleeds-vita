@@ -10,7 +10,8 @@ must match exactly, texel for texel, before compression: the rect's size, its pi
 the rect's x and y may differ.
 
 For the repacked sheets it also checks the padding the DXT compression and bilinear filtering need: every sprite
-starts on a 4-texel block, no block holds texels of two sprite boxes, there is at least sheet.GUTTER transparent
+keeps its in-place place within its 4x4 blocks (so its blocks hold the same texels), no block holds texels of two
+sprite boxes, there is at least sheet.GUTTER transparent
 texel between any two, and every texel outside the sprites is transparent.
 
 Writes work/budget/repacktest.json and prints the summary. Read-only on everything else. Runs at below-normal
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from dataclasses import replace
@@ -55,14 +57,26 @@ def bottom_up(path):
         return np.flipud(np.asarray(im.convert('RGBA')))
 
 
-def check_padding(img, rects):
-    """Problems with a repacked sheet's padding: blocks, gutters, stray texels."""
+def in_place_phases(meta, k):
+    """Each sprite's place within its 4x4 blocks in the in-place layout: its cut box's corner / k, mod BLOCK."""
+    if re.search(r'^  spriteMode: 1$', meta, re.MULTILINE):
+        return [(0, 0)]
+    out = []
+    for m in sheet.RECT_BLOCK.finditer(meta):
+        x0, y0 = (max(0, math.floor(float(m[i]) + sheet.EDGE)) for i in (2, 4))
+        out.append(((x0 - x0 % k) // k % sheet.BLOCK, (y0 - y0 % k) // k % sheet.BLOCK))
+    return out
+
+
+def check_padding(img, rects, phases):
+    """Problems with a repacked sheet's padding: phases in the blocks, shared blocks, gutters, stray texels."""
+    for (x, y, *_), phase in zip(rects, phases, strict=True):
+        if (int(x) % sheet.BLOCK, int(y) % sheet.BLOCK) != phase:
+            return [f'box at {int(x)},{int(y)} not at its in-place phase {phase} in its blocks']
     problems, boxes = [], sorted({(int(x), int(y), int(w), int(h)) for x, y, w, h in rects})
     owner = np.full((-(-img.shape[0] // 4), -(-img.shape[1] // 4)), -1, np.int32)
     covered = np.zeros(img.shape[:2], bool)
     for i, (x, y, w, h) in enumerate(boxes):
-        if x % sheet.BLOCK or y % sheet.BLOCK:
-            problems.append(f'box at {x},{y} not on a block')
         blocks = owner[y // 4 : -(-(y + h) // 4), x // 4 : -(-(x + w) // 4)]
         if (blocks >= 0).any():
             problems.append(f'box at {x},{y} shares a block')
@@ -81,6 +95,8 @@ def check_padding(img, rects):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--names', help='only these textures (stems, comma-separated)')
+    ap.add_argument('--builds', nargs=2, type=Path, metavar=('BEFORE', 'AFTER'),
+                    help='also compare the repacked sprites as built (DXT): two build folders or VPKs')
     args = ap.parse_args()
     textures.below_normal()
     plans = {}
@@ -102,15 +118,17 @@ def main():
             b = bottom_up(old)
             old_meta = old.with_name(old.name + '.meta').read_text(encoding='utf-8')
             totals['reference: master cache'] += 1
+            reference = str(old)
         else:
             Image.MAX_IMAGE_PIXELS = None
             with Image.open(image) as im:
                 out, old_meta = sheet.transform_texture(im, meta, plan, Path(path).stem, repack=False)
             b = np.flipud(np.asarray(out))
             totals['reference: in place now'] += 1
+            reference = None
         sn, so = sprites(new_meta), sprites(old_meta)
         row = {'path': path, 'size': [a.shape[1], a.shape[0]], 'in place': [b.shape[1], b.shape[0]],
-               'sprites': len(sn), 'exact': 0, 'moved': 0, 'problems': []}
+               'sprites': len(sn), 'exact': 0, 'moved': 0, 'problems': [], 'reference': reference}
         if [s[0] for s in sn] != [s[0] for s in so]:
             row['problems'].append('sprite names or order differ')
             so = sn = []
@@ -128,7 +146,7 @@ def main():
                 row['problems'].append(f'{name}: {int((d.max(-1) > 0).sum())} texels differ (max {int(d.max())})')
         if row['moved']:
             totals['repacked'] += 1
-            row['problems'] += check_padding(a, [s[1:5] for s in sn])
+            row['problems'] += check_padding(a, [s[1:5] for s in sn], in_place_phases(meta, plan.prescale))
         fmt = plan.vita_format
         row['MB'] = [textures.rules.texture_bytes(b.shape[1], b.shape[0], fmt) / 2**20,
                      textures.rules.texture_bytes(a.shape[1], a.shape[0], fmt) / 2**20]
@@ -152,8 +170,68 @@ def main():
     print(f'{len(bad)} textures with problems')
     for r in bad[:20]:
         print(f"  {r['path']}: {r['problems'][:4]}")
+    if args.builds:
+        totals['built'] = compare_builds(*args.builds, [r for r in rows if r['moved'] and r['reference']])
+        out.write_text(json.dumps({'totals': totals, 'rows': rows}, indent=1), encoding='utf-8')
     print(f'wrote {out}')
     return 1 if bad else 0
+
+
+def compare_builds(before: Path, after: Path, repacked):
+    """The repacked sprites as the two builds hold them (decoded DXT): each sprite's texels in the after build
+    against the same sprite's in the before build, and each against the uncompressed in-place sheet (DXT's error,
+    in either layout). Texels that count are those the uncompressed sprite draws (alpha > 8)."""
+    from pipeline import sprite_audit
+
+    stems = {Path(r['path']).stem: r for r in repacked}
+    sources = []
+    for target in (before, after):
+        data = sprite_audit.unpack_vpk(target) if target.suffix.lower() == '.vpk' else target / 'Media'
+        records, images = sprite_audit.player_source(data)
+        sources.append(({(r['tex'], r['name']): r for r in records if r['tex'] in stems}, images))
+    (old, old_images), (new, new_images) = sources
+    stats = {'sprites': 0, 'missing': 0, 'size differs': 0, 'identical': 0, 'drawn texels': 0,
+             'differ before/after': 0, 'off >24 before': 0, 'off >24 after': 0, 'abs err before': 0.0,
+             'abs err after': 0.0}
+    for stem, row in sorted(stems.items()):
+        ref = bottom_up(row['reference'])
+        ref_rects = {s[0]: s[1:5] for s in sprites(Path(row['reference'] + '.meta').read_text(encoding='utf-8'))}
+        for (tex, name), o in sorted(old.items()):
+            if tex != stem:
+                continue
+            n = new.get((tex, name))
+            if n is None or name not in ref_rects:
+                stats['missing'] += 1
+                continue
+            stats['sprites'] += 1
+            cut = []
+            for rec, images in ((o, old_images), (n, new_images)):
+                t = rec['trect']
+                x, y, w, h = (round(t[k]) for k in ('x', 'y', 'width', 'height'))
+                cut.append(images(rec['handle'])[y : y + h, x : x + w].astype(np.int16))
+            rx, ry, rw, rh = (int(v) for v in ref_rects[name])
+            r = ref[ry : ry + rh, rx : rx + rw].astype(np.int16)
+            if cut[0].shape != cut[1].shape or cut[0].shape != r.shape:
+                stats['size differs'] += 1
+                continue
+            drawn = r[..., 3] > 8
+            stats['identical'] += bool(np.array_equal(cut[0], cut[1]))
+            stats['drawn texels'] += int(drawn.sum())
+            stats['differ before/after'] += int((np.abs(cut[0] - cut[1]).max(-1) > 0)[drawn].sum())
+            for label, c in (('before', cut[0]), ('after', cut[1])):
+                d = np.abs(c - r).max(-1)[drawn]
+                stats[f'off >24 {label}'] += int((d > 24).sum())
+                stats[f'abs err {label}'] += float(np.abs(c - r)[drawn].sum())
+    texels = max(1, stats['drawn texels'])
+    for label in ('before', 'after'):
+        stats[f'abs err {label}'] = round(stats[f'abs err {label}'] / texels / 4, 3)
+    print(f"as built (DXT): {stats['sprites']} repacked sprites compared ({stats['missing']} not found, "
+          f"{stats['size differs']} of another size); {stats['identical']} identical to the in-place build's; "
+          f"{stats['differ before/after']} of {stats['drawn texels']} drawn texels differ between the builds")
+    print(f"  against the uncompressed sprite: mean abs error per channel {stats['abs err before']} in place, "
+          f"{stats['abs err after']} repacked; texels off by >24 in a channel {stats['off >24 before']} in place, "
+          f"{stats['off >24 after']} repacked")
+    return stats
 
 
 if __name__ == '__main__':

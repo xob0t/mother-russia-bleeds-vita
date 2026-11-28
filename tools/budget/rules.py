@@ -277,12 +277,13 @@ def vita_texture_settings(info: TextureInfo, policy: str = 'art', quarter_fx: bo
         prescale = 1
     sw, sh = -(-w // prescale), -(-h // prescale)
     if prescale > 1 and info.sprite_sizes and len(info.sprite_sizes) > 1 and not info.mipmaps:
-        # sheet.py repacks a halved sheet on 4-texel blocks when that gives a smaller power of two (each sprite cut
-        # on the 2x2 grid, widened by at most a texel a side once halved); an upper bound, like the pixel art's
+        # sheet.py repacks a halved sheet in 4-texel blocks when that gives a smaller power of two (each sprite cut
+        # on the 2x2 grid, widened by at most a texel a side once halved, up to 3 texels into its first block); an
+        # upper bound, like the pixel art's
         import sheet
 
-        _, (pw, ph) = sheet.block_pack([(math.ceil(a / prescale) + 1, math.ceil(b / prescale) + 1)
-                                        for a, b in info.sprite_sizes])
+        boxes = [(math.ceil(a / prescale) + 1, math.ceil(b / prescale) + 1) for a, b in info.sprite_sizes]
+        _, (pw, ph) = sheet.block_pack(boxes, [(sheet.BLOCK - 1, sheet.BLOCK - 1)] * len(boxes))
         if pot(pw) * pot(ph) < pot(sw) * pot(sh):
             sw, sh = pw, ph
     cw, ch = max(4, pot(sw)), max(4, pot(sh))

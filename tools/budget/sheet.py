@@ -159,16 +159,23 @@ def _orders(sizes):
     return sorted({tuple(sorted(range(len(sizes)), key=lambda i, k=k: k(sizes[i]))) for k in keys})
 
 
-def block_pack(sizes):
-    """Shelf packing for DXT sheets (the halved painted art): every (w, h) box starts on a BLOCK-texel boundary,
-    and the next one starts on the first boundary at least GUTTER texels past its end. So no DXT block holds texels
-    of two boxes, and between two boxes there are at least GUTTER transparent texels (bilinear filtering reads half
-    a texel past a rect's edge). Tried in rows and in columns, in three orders (by height, width, area), at each
-    power-of-two width: the one whose power-of-two extent is smallest, then squarest. Returns (positions, (width,
-    height)), the extent the boxes' own (no gutter past the last ones: the texture's edge clamps)."""
+def block_pack(sizes, offsets=None):
+    """Shelf packing for DXT sheets (the halved painted art). Each (w, h) box goes at a BLOCK-texel boundary plus
+    its offset (ox, oy) in 0..BLOCK-1, and the next box's boundary is the first one at least GUTTER texels past its
+    end. So no DXT block holds texels of two boxes, and between two boxes there are at least GUTTER transparent
+    texels (bilinear filtering reads half a texel past a rect's edge). The offset keeps a sprite where it sat in its
+    4x4 blocks in place: the halved painted art still holds the 2x2 blocks of the PC game's own DXT (4x4 there),
+    and a sprite moved by an odd number of texels is cut across them by the new blocks. That gave 12% more DXT error
+    than in place (Unity's compressor and etcpak alike); kept on its own block phase, each block holds the same
+    texels as in place.
+    Tried in rows and in columns, in three orders (by height, width, area), at each power-of-two width: the one whose
+    power-of-two extent is smallest, then squarest. Returns (positions, (width, height)), the extent the boxes' own
+    (no gutter past the last ones: the texture's edge clamps)."""
+    offsets = offsets or [(0, 0)] * len(sizes)
+    cells = [(ox + w, oy + h) for (w, h), (ox, oy) in zip(sizes, offsets, strict=True)]
     best = None
     for transposed in (False, True):
-        ss = [(h, w) for w, h in sizes] if transposed else list(sizes)
+        ss = [(h, w) for w, h in cells] if transposed else cells
         for order in _orders(ss):
             for p in range(2, 13):  # 4 .. 4096 texels
                 width = 1 << p
@@ -177,12 +184,13 @@ def block_pack(sizes):
                 pos = _block_shelf(ss, order, width)
                 if transposed:
                     pos = [(y, x) for x, y in pos]
-                ext = (max(x + w for (x, _), (w, _) in zip(pos, sizes, strict=True)),
-                       max(y + h for (_, y), (_, h) in zip(pos, sizes, strict=True)))
+                ext = (max(x + w for (x, _), (w, _) in zip(pos, cells, strict=True)),
+                       max(y + h for (_, y), (_, h) in zip(pos, cells, strict=True)))
                 key = (_pot(ext[0]) * _pot(ext[1]), max(_pot(ext[0]), _pot(ext[1])), ext[0] * ext[1])
                 if best is None or key < best[0]:
                     best = (key, pos, ext)
-    return best[1], best[2]
+    pos = [(x + ox, y + oy) for (x, y), (ox, oy) in zip(best[1], offsets, strict=True)]
+    return pos, best[2]
 
 
 def transform_texture(image, meta: str, plan, name: str | None = None, repack: bool | None = None):
@@ -238,7 +246,8 @@ def _per_sprite(a, meta, k, painted=False, extent=None, repack=None):
 
     Either is repacked when that gives a smaller power-of-two texture, or when two widened rects would overlap;
     otherwise it stays in place (a painted sheet at the whole sheet's size / k, `extent`). Painted sheets are DXT, so
-    they are repacked on 4-texel blocks with a gutter (block_pack): no block or bilinear tap reaches a neighbour.
+    they are repacked in 4-texel blocks with a gutter (block_pack): no block or bilinear tap reaches a neighbour,
+    and each sprite keeps its place within its blocks, so its blocks hold the same texels as in place.
     Sprites cut from the same box (frames that share a rect) share one place in the packing. A repacked sprite's
     texels are the same as in place, only its rect's x and y move: the rect's size, the pivot (a fraction of it),
     borders and outlines (relative to the rect) are the same either way. repack (painted only): None as above,
@@ -279,6 +288,7 @@ def _per_sprite(a, meta, k, painted=False, extent=None, repack=None):
             sizes.append((p['w'] // k, p['h'] // k))
             distinct.append(boxes[i])
         slot_of.append(index[key])
+    phases = [(b[0] % BLOCK, b[1] % BLOCK) for b in distinct]  # each box's place in its blocks, in place
     overlap = any(
         b[0] < c[2] and c[0] < b[2] and b[1] < c[3] and c[1] < b[3]
         for i, b in enumerate(distinct) for c in distinct[i + 1 :]
@@ -286,7 +296,7 @@ def _per_sprite(a, meta, k, painted=False, extent=None, repack=None):
     in_w, in_h = max(b[2] for b in boxes), max(b[3] for b in boxes)
     if extent:
         in_w, in_h = max(in_w, extent[0]), max(in_h, extent[1])
-    pos, (pw, ph) = (block_pack if painted else best_pack)(sizes)
+    pos, (pw, ph) = block_pack(sizes, phases) if painted else best_pack(sizes)
     smaller = _pot(pw) * _pot(ph) < _pot(in_w) * _pot(in_h)
     repacked = overlap or (smaller if repack is None or not painted else repack)
     if repacked:
