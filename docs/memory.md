@@ -296,7 +296,7 @@ The audit on the build (`mrb-vita-20261129-0028-9606079b`, commit 3ce2113):
 - 108 sprites more than half a source pixel off, 0 unexplained.
 - 105 within the halving, against 111 in master's build. The 6 that went are `Sang_0`-`2`, `Sang_10`, `SangLight_1` and `_3`.
 - 3 redrawn button art.
-- The 36 fence and blood sprites now draw at the game's pixelsPerUnit with no texel's alpha different (`differs` 0.0, from 0.25-0.65 halved).
+- The 36 fence and blood sprites now draw at the game's pixelsPerUnit with no texel's alpha different (`differs` 0.0; halved, up to 0.65).
 - No other sprite's shift changed.
 
 Memory, from the builds (`buildmem.py`, master's `mrb-vita-20261129-0006-79de04a3` against `mrb-vita-20261129-0028-9606079b`):
