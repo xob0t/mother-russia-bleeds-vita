@@ -80,6 +80,7 @@ partial class MrbRewriter
         new Pass("crowd", Game, HookPerfCrowdInstall),  // PerfCrowdPasses.cs (docs/perf.md, Crowds)
         new Pass("crowd", Game, HookAnimatorNames),
         new Pass("crowd", Game, HookWeaponRest),  // after HookCharacterLateUpdate (ShadowMaker.MrbSprite)
+        new Pass("crowd", Game, HookSameTransformWrites),
         new Pass("crowd", Game, ProfileCrowdCalls),  // after the other perf passes, so their calls are timed too
         // The test harness (DiagPasses.cs, docs/diag.md); TimeUpdateRoots last, so its timing is outermost.
         new Pass("diag", Game, HookDiagInstall),

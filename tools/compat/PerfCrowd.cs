@@ -11,6 +11,8 @@ using UnityEngine;
 //                               answers. PS Vita default on.
 //   -mrb-weapon-rest <n>|game   a weapon lying still on the ground runs Weapon.FixedUpdate one step in n and
 //                               Weapon.LateUpdate one frame in n (PerfCrowdWeapon.cs). PS Vita default 4.
+//   -mrb-xf-same on|game        the characters', weapons' and shadows' transform writes skip a value the transform
+//                               already has (PerfCrowdXf.cs). PS Vita default on.
 //   -mrb-crowd-profile <s>      measurement: every s seconds MRB_CROWD_PROF, the engine calls made from the game's
 //                               character, weapon and AI code and the physics callbacks, by caller and callee
 //                               (PerfCrowdProfile.cs).
@@ -24,22 +26,23 @@ namespace MrbCompat
     // Read by the rewriter's hooks with one ldsfld each (no static constructor).
     public static class PerfCrowdGate
     {
-        public static bool Anim, Weapon, Profile;
+        public static bool Anim, Weapon, Xf, Profile;
     }
 
     public class PerfCrowd : MonoBehaviour
     {
         static bool installed;
-        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-crowd-profile", "-mrb-crowd-alt" };
+        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-crowd-profile", "-mrb-crowd-alt" };
 
         // The settings; null = not given (start: the PS Vita default).
         sealed class Settings
         {
             public string AnimHash = "game";
             public int WeaponRest;
+            public string XfSame = "game";
             public string Text()
             {
-                return "anim-hash=" + AnimHash + " weapon-rest=" + (WeaponRest > 1 ? WeaponRest.ToString() : "game");
+                return "anim-hash=" + AnimHash + " weapon-rest=" + (WeaponRest > 1 ? WeaponRest.ToString() : "game") + " xf-same=" + XfSame;
             }
         }
 
@@ -82,19 +85,27 @@ namespace MrbCompat
         static Settings Read(string[] words, Settings from, bool start)
         {
             bool vita = Platform.Vita;
-            var s = new Settings { AnimHash = from.AnimHash, WeaponRest = from.WeaponRest };
+            var s = new Settings { AnimHash = from.AnimHash, WeaponRest = from.WeaponRest, XfSame = from.XfSame };
             string anim = Value(words, "-mrb-anim-hash") ?? (start ? (vita ? "on" : "game") : null);
             if (anim != null) s.AnimHash = anim == "on" ? "on" : "game";
             string rest = Value(words, "-mrb-weapon-rest") ?? (start ? (vita ? "4" : "game") : null);
             int n;
             if (rest != null) s.WeaponRest = int.TryParse(rest, out n) && n > 1 ? n : 0;
+            string xf = Value(words, "-mrb-xf-same") ?? (start ? (vita ? "on" : "game") : null);
+            if (xf != null) s.XfSame = xf == "on" ? "on" : "game";
             return s;
+        }
+
+        static void Set(Settings s)
+        {
+            PerfCrowdGate.Anim = s.AnimHash == "on";
+            PerfCrowdGate.Xf = s.XfSame == "on";
+            PerfCrowdWeapon.Configure(s.WeaponRest);
         }
 
         static void Apply(Settings s, string why)
         {
-            PerfCrowdGate.Anim = s.AnimHash == "on";
-            PerfCrowdWeapon.Configure(s.WeaponRest);
+            Set(s);
             string line = "MRB_CROWD " + why + ": " + s.Text();
             if (line == lastLine && why != "settings") return;
             lastLine = line;
@@ -115,6 +126,10 @@ namespace MrbCompat
                 nextReport = Time.realtimeSinceStartup + 10f;
                 string weapons = PerfCrowdWeapon.Report(frames);
                 if (weapons != null) Debug.Log("MRB_CROWD weapons " + Scene() + ": " + weapons);
+                if (PerfCrowdXf.Written + PerfCrowdXf.Skipped > 0)
+                    Debug.Log("MRB_CROWD xf-same " + Scene() + ": per frame written=" + DiagFlags.F((double)PerfCrowdXf.Written / Math.Max(1, frames), 1) +
+                              " skipped=" + DiagFlags.F((double)PerfCrowdXf.Skipped / Math.Max(1, frames), 1));
+                PerfCrowdXf.Written = PerfCrowdXf.Skipped = 0;
                 frames = 0;
             }
             if (!Platform.Vita || Time.unscaledTime < nextLive) return;
@@ -126,7 +141,7 @@ namespace MrbCompat
                 if (text == liveText) return;
                 liveText = text;
                 string[] words = text.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                if (Array.IndexOf(words, "-mrb-anim-hash") < 0 && Array.IndexOf(words, "-mrb-weapon-rest") < 0) return;
+                if (Array.IndexOf(words, "-mrb-anim-hash") < 0 && Array.IndexOf(words, "-mrb-weapon-rest") < 0 && Array.IndexOf(words, "-mrb-xf-same") < 0) return;
                 current = Read(words, current, false);
                 altBase = null;
                 Apply(current, "live (perf.txt)");
@@ -181,15 +196,13 @@ namespace MrbCompat
                 altBase = current;
                 string[] words = variants[altVariant % variants.Length].Replace(',', ' ').Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
                 Settings b = Read(words, current, false);
-                PerfCrowdGate.Anim = b.AnimHash == "on";
-                PerfCrowdWeapon.Configure(b.WeaponRest);
+                Set(b);
                 Debug.Log("MRB_CROWD alt " + (variants.Length > 1 ? "b" + (altVariant % variants.Length + 1) : "b") + " " + b.Text());
                 altVariant++;
             }
             else if (altBase != null)
             {
-                PerfCrowdGate.Anim = altBase.AnimHash == "on";
-                PerfCrowdWeapon.Configure(altBase.WeaponRest);
+                Set(altBase);
                 altBase = null;
                 Debug.Log("MRB_CROWD alt a " + current.Text());
             }

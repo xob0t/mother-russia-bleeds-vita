@@ -177,6 +177,51 @@ partial class MrbRewriter
         return 2;
     }
 
+    // -mrb-xf-same (PerfCrowdXf.cs): the transform writes of Character and the types derived from it, Weapon,
+    // ShadowMaker and Corpse go to PerfCrowdXf, which skips a value the transform already has.
+    static readonly Dictionary<string, string> TransformSetters = new Dictionary<string, string>
+    {
+        { "set_position", "SetPosition" }, { "set_localPosition", "SetLocalPosition" }, { "set_localScale", "SetLocalScale" },
+        { "set_rotation", "SetRotation" }, { "set_localRotation", "SetLocalRotation" },
+    };
+
+    static bool IsCharacterType(ModuleDefinition module, TypeDefinition type)
+    {
+        TypeDefinition character = module.GetType("Character");
+        for (TypeDefinition at = type; at != null; at = at.BaseType != null && at.BaseType.Scope == module ? at.BaseType.Resolve() : null)
+            if (at == character) return true;
+        return false;
+    }
+
+    static int HookSameTransformWrites(ModuleDefinition module)
+    {
+        var helpers = TransformSetters.ToDictionary(e => e.Key, e => CompatMethod(module, "PerfCrowdXf", e.Value));
+        var owners = new HashSet<string> { "Weapon", "ShadowMaker", "Corpse" };
+        var byType = new Dictionary<string, int>();
+        foreach (TypeDefinition type in AllTypes(module.Types).ToArray())
+        {
+            TypeDefinition outer = OuterType(type);
+            if (!owners.Contains(outer.Name) && !IsCharacterType(module, outer)) continue;
+            foreach (MethodDefinition method in type.Methods.Where(m => m.HasBody))
+                foreach (Instruction call in method.Body.Instructions.Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt))
+                {
+                    var called = (MethodReference)call.Operand;
+                    MethodReference helper;
+                    if (called.DeclaringType.FullName != "UnityEngine.Transform" || called.Parameters.Count != 1 || !helpers.TryGetValue(called.Name, out helper)) continue;
+                    if (call.Previous != null && call.Previous.OpCode.OpCodeType == OpCodeType.Prefix) continue;
+                    call.OpCode = OpCodes.Call;
+                    call.Operand = helper;
+                    int n;
+                    byType.TryGetValue(outer.Name, out n);
+                    byType[outer.Name] = n + 1;
+                }
+        }
+        int sites = byType.Values.Sum();
+        Count("crowd xf-same transform writes", sites);
+        report.Add("crowd xf-same: " + sites + " transform writes (" + string.Join(", ", byType.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
+        return sites;
+    }
+
     // -mrb-crowd-profile (PerfCrowdProfile.cs): Begin(id)/End(id) around the engine and class-library calls of the
     // crowd's code, and around every physics callback of every behaviour. Id 0 is the timer's own calibration.
     static readonly string[] ProfiledTypes =

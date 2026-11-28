@@ -1,0 +1,74 @@
+using UnityEngine;
+
+// -mrb-xf-same on|game (PerfCrowd.cs). The characters' and weapons' code writes their transforms in every step and
+// frame whether or not the value changes: Character.UpdateBoxes puts the Body over its ground box, LateUpdate snaps
+// both to the pixel grid while the Idle state plays, ShadowMaker.Animate sets the shadow's position and rotation,
+// Weapon.UpdateBoxes the same for each weapon. A write moves the object in the engine whatever the value: the
+// transform hierarchy is marked changed, and an object with a Rigidbody2D is teleported in Box2D (its fixtures'
+// broad-phase entries moved). The rewriter (PerfCrowdPasses.cs, HookSameTransformWrites) sends those writes
+// (Transform.position, localPosition, rotation, localRotation, localScale set in Character and the types derived
+// from it, Weapon, ShadowMaker and Corpse) here: a value equal in every component to the one the transform has is
+// not written again. Equal means equal floats (not Vector3 ==, which is approximate), so the transform ends where
+// the game's write would leave it.
+namespace MrbCompat
+{
+    public static class PerfCrowdXf
+    {
+        public static int Written, Skipped;
+
+        public static void SetPosition(Transform t, Vector3 v)
+        {
+            if (PerfCrowdGate.Xf)
+            {
+                Vector3 p = t.position;
+                if (p.x == v.x && p.y == v.y && p.z == v.z) { Skipped++; return; }
+                Written++;
+            }
+            t.position = v;
+        }
+
+        public static void SetLocalPosition(Transform t, Vector3 v)
+        {
+            if (PerfCrowdGate.Xf)
+            {
+                Vector3 p = t.localPosition;
+                if (p.x == v.x && p.y == v.y && p.z == v.z) { Skipped++; return; }
+                Written++;
+            }
+            t.localPosition = v;
+        }
+
+        public static void SetLocalScale(Transform t, Vector3 v)
+        {
+            if (PerfCrowdGate.Xf)
+            {
+                Vector3 p = t.localScale;
+                if (p.x == v.x && p.y == v.y && p.z == v.z) { Skipped++; return; }
+                Written++;
+            }
+            t.localScale = v;
+        }
+
+        public static void SetRotation(Transform t, Quaternion q)
+        {
+            if (PerfCrowdGate.Xf)
+            {
+                Quaternion r = t.rotation;
+                if (r.x == q.x && r.y == q.y && r.z == q.z && r.w == q.w) { Skipped++; return; }
+                Written++;
+            }
+            t.rotation = q;
+        }
+
+        public static void SetLocalRotation(Transform t, Quaternion q)
+        {
+            if (PerfCrowdGate.Xf)
+            {
+                Quaternion r = t.localRotation;
+                if (r.x == q.x && r.y == q.y && r.z == q.z && r.w == q.w) { Skipped++; return; }
+                Written++;
+            }
+            t.localRotation = q;
+        }
+    }
+}
