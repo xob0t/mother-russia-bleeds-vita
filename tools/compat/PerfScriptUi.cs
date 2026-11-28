@@ -70,7 +70,16 @@ namespace MrbCompat
 
         // After the game's Updates and coroutines, which set the alpha; the Animators have already been applied
         // this frame, so a paused one holds this frame's pose.
+        static readonly int costLateUpdate = PerfCost.Id("Entry.LateUpdate");
+
         void LateUpdate()
+        {
+            long costStart = PerfCost.Start();
+            try { LateUpdateTimed(); }
+            finally { PerfCost.Stop(costLateUpdate, costStart); }
+        }
+
+        void LateUpdateTimed()
         {
             if (!On) return;
             Scene active = SceneManager.GetActiveScene();
@@ -153,7 +162,10 @@ namespace MrbCompat
         // UI Animators sharing their GameObject with a CanvasGroup.
         void Scan()
         {
-            foreach (CanvasGroup group in FindObjectsOfType<CanvasGroup>())
+            long scan = PerfCost.Start();
+            CanvasGroup[] groups = FindObjectsOfType<CanvasGroup>();
+            PerfCost.Stop("scan CanvasGroup (PerfScriptUi)", scan);
+            foreach (CanvasGroup group in groups)
             {
                 if (known.Contains(group.GetInstanceID())) continue;
                 known.Add(group.GetInstanceID());

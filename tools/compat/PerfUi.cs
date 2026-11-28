@@ -104,7 +104,16 @@ namespace MrbCompat
             Debug.Log("MRB_UI live (perf.txt): anim modes " + words[i + 1]);
         }
 
+        static readonly int costUpdate = PerfCost.Id("PerfUi.Update");
+
         void Update()
+        {
+            long costStart = PerfCost.Start();
+            try { UpdateTimed(); }
+            finally { PerfCost.Stop(costUpdate, costStart); }
+        }
+
+        void UpdateTimed()
         {
             Live();
             if (SceneManager.GetActiveScene().name == "Menu") return;
@@ -120,7 +129,10 @@ namespace MrbCompat
             if (Time.unscaledTime < next) return;
             next = Time.unscaledTime + 0.25f;
             animators.Clear();
-            foreach (Animator a in FindObjectsOfType<Animator>())
+            long scan = PerfCost.Start();
+            Animator[] allAnimators = FindObjectsOfType<Animator>();
+            PerfCost.Stop("scan Animator (PerfUi)", scan);
+            foreach (Animator a in allAnimators)
                 if (a.transform is RectTransform && a.GetComponentInParent<Canvas>() != null) animators.Add(a);
             int count = 0, nestedNow = 0;
             hiddenNow.Clear();
@@ -292,7 +304,10 @@ namespace MrbCompat
             int changed = 0;
             var names = new List<string>();
             var scores = new List<Canvas>();
-            foreach (Canvas c in FindObjectsOfType<Canvas>())
+            long scan = PerfCost.Start();
+            Canvas[] allCanvases = FindObjectsOfType<Canvas>();
+            PerfCost.Stop("scan Canvas (PerfUi)", scan);
+            foreach (Canvas c in allCanvases)
             {
                 if (!c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera) continue;
                 if (!OverlayNamed(c.name))

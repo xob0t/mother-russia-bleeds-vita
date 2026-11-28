@@ -144,7 +144,16 @@ namespace MrbCompat
             ReadLive(true);
         }
 
+        static readonly int costLateUpdate = PerfCost.Id("Group.LateUpdate");
+
         void LateUpdate()
+        {
+            long costStart = PerfCost.Start();
+            try { LateUpdateTimed(); }
+            finally { PerfCost.Stop(costLateUpdate, costStart); }
+        }
+
+        void LateUpdateTimed()
         {
             float now = Time.realtimeSinceStartup;
             int active = UnityEngine.SceneManagement.SceneManager.GetActiveScene().buildIndex;
@@ -218,7 +227,9 @@ namespace MrbCompat
 
         void Scan()
         {
+            long scan = PerfCost.Start();
             ParticleSystem[] systems = FindObjectsOfType<ParticleSystem>();
+            PerfCost.Stop("scan ParticleSystem (PerfSnow)", scan);
             int changed = 0, tiles = 0;
             foreach (ParticleSystem system in systems)
             {

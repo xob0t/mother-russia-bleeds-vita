@@ -234,6 +234,7 @@ namespace MrbCompat
         Settings settings;
         string liveText = "";
         float nextLive, nextEffects, nextParticles, nextHide, nextProbe;
+        int altSeen;
 
         // BrightnessContrastGamma and SunshaftEffect, found by name: MrbCompat doesn't reference the game.
         Type bcgType, sunshaftType;
@@ -327,7 +328,16 @@ namespace MrbCompat
             }
         }
 
+        static readonly int costLateUpdate = PerfCost.Id("ParticleOriginal.LateUpdate");
+
         void LateUpdate()
+        {
+            long costStart = PerfCost.Start();
+            try { LateUpdateTimed(); }
+            finally { PerfCost.Stop(costLateUpdate, costStart); }
+        }
+
+        void LateUpdateTimed()
         {
             if (settings == null) return;
             GammaTest(Time.realtimeSinceStartup);
@@ -343,6 +353,12 @@ namespace MrbCompat
             {
                 nextLive = now + 2f;
                 ReadLive(false);
+            }
+            if (PerfLights.AltVersion != altSeen)
+            {
+                // -mrb-light-alt switched (PerfLights): its added words apply to these flags too.
+                altSeen = PerfLights.AltVersion;
+                Apply(Parse(Merge(Merge(Platform.Args, liveText), PerfLights.AltExtra), Platform.Vita), PerfLights.AltExtra.Length > 0 ? "alt b" : "alt a");
             }
             if (now >= nextEffects)
             {
@@ -484,7 +500,10 @@ namespace MrbCompat
             {
                 if (autoBcg)
                 {
-                    foreach (UnityEngine.Object o in Resources.FindObjectsOfTypeAll(bcgType))
+                    long scan = PerfCost.Start();
+                    UnityEngine.Object[] effects = Resources.FindObjectsOfTypeAll(bcgType);
+                    PerfCost.Stop("scanAll BrightnessContrastGamma", scan);
+                    foreach (UnityEngine.Object o in effects)
                     {
                         Behaviour b = o as Behaviour;
                         if (b == null || !b.gameObject.scene.IsValid()) continue;  // assets and prefabs

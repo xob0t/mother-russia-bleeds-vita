@@ -95,7 +95,16 @@ namespace MrbCompat
 
     public class PerfGcCap : MonoBehaviour
     {
+        static readonly int costLateUpdate = PerfCost.Id("PerfGcCap.LateUpdate");
+
         void LateUpdate()
+        {
+            long costStart = PerfCost.Start();
+            try { LateUpdateTimed(); }
+            finally { PerfCost.Stop(costLateUpdate, costStart); }
+        }
+
+        void LateUpdateTimed()
         {
             PerfGc.CheckCap();
         }

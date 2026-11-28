@@ -767,7 +767,16 @@ namespace MrbCompat
             Canvas.willRenderCanvases += () => { if (PerfLoad.Tracing) PerfLoad.Mark("canvases"); };
         }
 
+        static readonly int costUpdate = PerfCost.Id("PerfLoadRunner.Update");
+
         void Update()
+        {
+            long costStart = PerfCost.Start();
+            try { UpdateTimed(); }
+            finally { PerfCost.Stop(costUpdate, costStart); }
+        }
+
+        void UpdateTimed()
         {
             double now = PerfLoad.Now;
             if (lastUpdate >= 0) PerfLoad.Frame(now - lastUpdate);
@@ -776,7 +785,16 @@ namespace MrbCompat
             if (PerfLoad.Tracing) PerfLoad.Mark("update");
         }
 
+        static readonly int costLateUpdate = PerfCost.Id("PerfLoadRunner.LateUpdate");
+
         void LateUpdate()
+        {
+            long costStart = PerfCost.Start();
+            try { LateUpdateTimed(); }
+            finally { PerfCost.Stop(costLateUpdate, costStart); }
+        }
+
+        void LateUpdateTimed()
         {
             if (PerfLoad.Tracing) PerfLoad.Mark("late");
         }
