@@ -34,6 +34,7 @@ RECT_BLOCK = re.compile(
     r'(\n        width: )(' + NUM + r')(\n        height: )(' + NUM + r')(\n      alignment: )(\d+)'
     r'(\n      pivot: \{x: )(' + NUM + r')(, y: )(' + NUM + r')(\})'
 )
+EDGE = 1e-3  # texels: a rect edge closer than this to a texel boundary is on it
 ALIGNMENT_PIVOTS = {
     0: (0.5, 0.5), 1: (0, 1), 2: (0.5, 1), 3: (1, 1), 4: (0, 0.5), 5: (1, 0.5), 6: (0, 0), 7: (0.5, 0), 8: (1, 0),
 }
@@ -176,8 +177,10 @@ def _per_sprite(a, meta, k, painted=False):
     pieces = []
     for m in RECT_BLOCK.finditer(meta):
         x, y, sw, sh = (float(m[i]) for i in (2, 4, 6, 8))
-        x0, y0 = max(0, int(x)), max(0, int(y))
-        x1, y1 = min(w, math.ceil(x + sw)), min(h, math.ceil(y + sh))
+        # the export's rects are floats (161.07613 + 521.9239 = 683.00003): without the tolerance a rect's edge
+        # takes in the next texel row, another frame's (Level 5-4's door Portes_4 got a green line on top)
+        x0, y0 = max(0, math.floor(x + EDGE)), max(0, math.floor(y + EDGE))
+        x1, y1 = min(w, math.ceil(x + sw - EDGE)), min(h, math.ceil(y + sh - EDGE))
         sub = a[y0:y1, x0:x1]
         if painted:
             px, py = x0 % k, y0 % k

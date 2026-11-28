@@ -44,7 +44,7 @@ WORKERS = 2
 # Of TRANSFORMED's images: raise it when sheet.transform_texture's output changes. work/ is shared by the main
 # checkout and its worktrees (docs/workflow.md), and the cache is keyed by the image and the plan, not by the code,
 # so another tree's transform would otherwise be reused. Version 1 keeps the names the cache had before.
-TRANSFORM_VERSION = 1
+TRANSFORM_VERSION = 2  # 2: rect edges with a float tolerance (sheet.EDGE)
 # Of the halved (painted) textures only: 3 cuts each sprite of a sheet out on its own, in place (sheet._per_sprite).
 PAINTED_VERSION = 3
 # The game's sprite geometry the export loses (game_sprites.py), cached by the game's files and the export.
