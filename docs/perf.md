@@ -671,7 +671,7 @@ Ranked by the expected fps gain where the frame is short of 60, against effort a
   - Then find out why 1000 small flakes cost the render thread about 1.2 ms a system, with a stall sample in 3-2 (`-mrb-stall-from render`), which this session didn't take.
 - A/B: `-mrb-particle-check skip|game` plus the new mode; the flake count live through lights.txt.
 
-**2. list8 lighting in 5-2 and 8-1.** (Worked on 2026-11-27/28: see "Cheaper list8 lighting" below. 8-1 reaches 57 fps with the same look; 5-2 doesn't move.)
+**2. list8 lighting in 5-2 and 8-1.** (Worked on 2026-11-27/28: see "Cheaper list8 lighting" below. 8-1 reaches 57 fps with the same look. 5-2 now runs the 4 strongest lights (`list`, the owner's choice), at 50-53 fps.)
 - Gain: +11-20 fps in 5-2, probably similar in 8-1. Effort low as a setting change (a visual trade), medium to make list8 itself cheaper.
 - Evidence: `ab1127-52`.
 - Cause: list8's per-sprite light ranking in LateUpdate (2.4-4.8 ms), and the GPU or render-thread cost of up to 8 lights per sprite (prerender +2.5-3 ms; 8-1's main thread at 76%).
@@ -739,5 +739,20 @@ Target 2 above. Details, flags and the shader costs: docs/lighting.md, "Cheaper 
   - onepass gives +19 fps but is much darker.
   - Neither is a default. `-mrb-list-slice 3` saves 1 ms of CPU but no fps, since 5-2 is limited by the pixels.
   - In 8-1 every option is within noise of list8.
-- **Runs.** `l8v-52var`, `l8v-81var`, and `work/perf/runs/l8e-52alt`, `l8f-52one`, `l8g-81alt`, `l8h-81one`, `l8i-52list`, `l8j-73one`, and the shot runs `l8s1`-`l8s5`.
+- **The owner chose `list` for 5-2** (2026-11-28). The default is now `-mrb-scene-lit 5-2=list,7-3=list8,8-1=list8`; before and after at the same moment: `docs/img/list8/52-list8-vs-list.jpg`.
+- **The final defaults on the console** (build 46500a0, `mrb-vita-20261128-0249-492f7b95.vpk`, `l8fin-sweep`: `-mrb-sweep 170 -mrb-sweep-list 5-2,8-1`, uncapped; the whole levels, not only their openings):
+
+  | Level | Mode | fps median (p10) | missed vsyncs | late ms | prerender ms |
+  |---|---|--:|--:|--:|--:|
+  | 5-2 | `list` | 49.8 (37.4) | 16% | 4.70 | 2.48 |
+  | 8-1 | `list8` | 52.1 (45.8) | 12% | 3.18 | 4.66 |
+
+  - This run follows another path of the bot than the A/B runs above. In those, `list` gave 51.2-52.7 fps in 5-2 and the new `list8` 54.8-57.0 in 8-1.
+  - 8-1's missed vsyncs include a 6.9 s frame at its load.
+- **Review fixes in that build.**
+  - A change of `-mrb-list-min`, `-mrb-list-rel` or the lights per sprite ranks every sprite again. Verified in Vita3K across those switches: 251 954 checks, 0 differences.
+  - A property block cleared from outside is written whole.
+  - Unlit sprites are rechecked every second again, since the game swaps materials.
+- **Weak lights, again.** With the re-rank fix, dropping weak lights 5-8 (`-mrb-list-rel 0.25/0.5`, `-mrb-list-min 0.05/0.2`) still changed at most 0.1% of the pixels in 12 same-moment pairs (Vita3K). So it is no middle option between `list8` and `list`.
+- **Runs.** `l8fin-sweep`, `l8v-52var`, `l8v-81var`, and `work/perf/runs/l8e-52alt`, `l8f-52one`, `l8g-81alt`, `l8h-81one`, `l8i-52list`, `l8j-73one`, and the shot runs `l8s1`-`l8s5`.
 

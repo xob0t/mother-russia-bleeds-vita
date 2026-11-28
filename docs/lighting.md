@@ -67,7 +67,7 @@ Off the PS Vita PerfLights does nothing.
 | `-mrb-list-min <score>`, `-mrb-list-rel <fraction>` | Experiments, off by default: a floor on a light's score, and lights after the 4th only above this fraction of the first's score. |
 | `-mrb-light-alt <s> -mrb-light-alt-b <flag,value,...>` | In a level, every s seconds between the settings in force and these flags added (commas for spaces), logging `MRB_LIGHTS alt a\|b`: an A/B over the same stretch of a level. Several variants separated by `\|` go a, b1, a, b2, ... `tools/perf_alt.py` groups the heartbeats. |
 | `-mrb-light-ab <s> -mrb-light-ab-b <flag,value,...>` | Every s seconds in a level, time stopped (`Time.timeScale` 0) and two screenshots of the same moment, `ab-<n>-a-<scene>.png` with the settings in force and `ab-<n>-b-...` with these flags added. Several variants separated by `\|` give one shot each (`-b1-`, `-b2-`). `-mrb-light-ab-hold <s>` holds each state s seconds and logs `MRB_LIGHTS ab hold`, for Vita3K's own screenshots (its game-side shots are black). |
-| `-mrb-scene-lit <scene=mode,...>` | Another `-mrb-lit` in scenes whose name contains `scene`. Default on the PS Vita `5-2=list8,7-3=list8,8-1=list8`; `-` for none. It wins over `-mrb-lit`, so `-mrb-lit game -mrb-scene-lit -` is the game's look everywhere. |
+| `-mrb-scene-lit <scene=mode,...>` | Another `-mrb-lit` in scenes whose name contains `scene`. Default on the PS Vita `5-2=list,7-3=list8,8-1=list8` (5-2 on the 4 strongest lights since 2026-11-28, the owner's choice; `list8` before); `-` for none. It wins over `-mrb-lit`, so `-mrb-lit game -mrb-scene-lit -` is the game's look everywhere. |
 | `-mrb-pixel-lights <n>` | `QualitySettings.pixelLightCount`. |
 | `-mrb-light-mode game\|auto\|vertex\|pixel` | Point and spot lights' render mode: `auto` turns Important into Auto, `vertex` forces vertex lighting. |
 | `-mrb-light-scenes <a,b>` | Only in scenes whose name contains one of these (`5-2`, `Survival`). |
@@ -249,7 +249,7 @@ What changed, each with its flag (`game` gives the first version back):
   - A light whose values alone changed counts at most `-mrb-list-values-hz` times a second (15, as before).
   - A write sets only the values that differ from the last one, and nothing when none does.
   - The scoring and the lanes are plain float arithmetic. IL2CPP calls each Vector3, Vector4 and Mathf operation as a method.
-  - Sprites found unlit are rechecked a fifth at a time each second, instead of all of them (2 engine calls each).
+  - Every sprite that isn't a target yet is looked at again at each refresh (1 s), as before. The game swaps materials on its sprites (Character, Enemy, Weapon and ShadowMaker set flash and berserk materials), so a sprite unlit now may be lit later. (A version that rechecked unlit sprites a fifth at a time let such a sprite wait up to 5 s for its list.)
   - `lazy-full` ranks over every light instead of the reach lists, to compare.
 - **`-mrb-list-skip on`** (default; shader and CPU).
   - Each list is laid out by kind and place: spots first, then along x or y, whichever the lights spread over more. So the first group of 4 holds the spots and one side, and the second the rest.
@@ -299,10 +299,10 @@ And the picture is the same: `-mrb-light-ab` screenshots of the same frozen mome
 
   - 5-2 is limited by the pixels: slice takes 1 ms of `late` and no fps. The fps is in the number of lights per pixel.
   - `list` drops the room's floor pools and the neon's glow on the wall. In Vita3K's same-moment shots (instance 37, `docs/img/list8/52-list8-vs-list-vita3k.jpg`) 32% of the pixels change by more than 8/255. On the console 8-18% do (`52-list8-vs-list.jpg`). That is a clear change, so `list` isn't a default.
-  - Dropping weak lights 5-8 (`-mrb-list-rel 0.1`, `0.25`, `-mrb-list-min 0.05`) changed nothing visible and almost no lists in 5-2: there, lights 5-8 are rarely weak.
+  - Dropping weak lights 5-8 (`-mrb-list-rel 0.1`, `0.25`, `-mrb-list-min 0.05`) changed nothing visible and almost no lists in 5-2: there, lights 5-8 are rarely weak. That first check ran with a bug: lazy didn't rank again when those flags changed. Repeated with the fix (build 46500a0; `-mrb-list-rel 0.25`, `0.5`, `-mrb-list-min 0.05`, `0.2`), at most 0.1% of the pixels changed in 12 pairs each, and `-mrb-list-verify` found 0 differences in 251 954 checks across the switches.
   - Tiles (`-mrb-light-tiles 6` or `4`, which give each part of a wall its own 4) render wrong in Vita3K: the chandelier and the neon sign blow out, with list8 as well. Left off.
   - In 8-1 every option is within the noise.
-  - So the defaults stay `list8` in 5-2, 7-3 and 8-1. The 5-2 trade is the owner's: `list` (about +11 fps, pools lost) or onepass (about +19 fps, much darker).
+  - **The owner chose `list` for 5-2** (2026-11-28): `-mrb-scene-lit 5-2=list,7-3=list8,8-1=list8` is the default. It runs 51-53 fps against 40 with `list8` in the same stretches, and 49.8 (p10 37.4, 16% missed) over 170 s of the level on another run of the bot (`l8fin-sweep`). Before (list8) and after (`list`) at the same moment: `docs/img/list8/52-list8-vs-list.jpg`. 7-3 and 8-1 stay on `list8`. onepass (about +19 fps, much darker) stays an option.
 - **The sprite scan.** `FindObjectsOfType<SpriteRenderer>` takes 7.5-8.5 ms once a second in both levels and both versions (`refresh max ... (find ...)` in the stats line): one long frame a second. Finding new lit sprites another way (from the game's `Instantiate` and `SetActive` calls) is the next step.
 
 **Look** (Vita3K, the repro's 5-2-like room: a screen-wide wall with 10 Important point-light pairs and 5 spots; `work/lighttest/shots/compare/list-spots52.png`: game, onepass / list8, list, all with tiles 6):
@@ -327,7 +327,7 @@ The levels with the most point and spot lights (from the export, `light_survey.p
 | Survival 2 | 9 (9) |
 | others | 7 or fewer |
 
-The PS Vita default `-mrb-scene-lit` gives `list8` to 5-2, 7-3 and 8-1; 6-2 and 6-1 are the next to look at.
+The PS Vita default `-mrb-scene-lit` gives `list8` to 7-3 and 8-1 and `list` (the 4 strongest) to 5-2 (`list8` there until 2026-11-28, see "Cheaper lists"); 6-2 and 6-1 are the next to look at.
 
 **Level 2-2** was in the list until build 28 and was the slowest scene of the console's long run (12.5 fps over 60 s, against 38.5 for 5-2 and 40.6 for 8-1 with `list8` in the same sweep).
 Three causes, found offline and in Vita3K:
@@ -422,7 +422,7 @@ Console, build 21, ARM 444 / GPU 222 MHz, Level 5-2 (frames per second):
 | `-mrb-lit tint` | 9.7 | |
 
 In Level 4-3 the lighting makes no difference (CPU-bound, uGUI layout), and 5-5 stays at 5-7 fps whatever the lighting (CPU-bound by fixed steps).
-So the PS Vita defaults are `-mrb-lit onepass`, `-mrb-light-baked off` and `-mrb-light-min 0.001`, with `-mrb-scene-lit 5-2=list8,7-3=list8,8-1=list8` for the rooms of many lights (above), tiles off.
+So the PS Vita defaults are `-mrb-lit onepass`, `-mrb-light-baked off` and `-mrb-light-min 0.001`, with `-mrb-scene-lit 5-2=list,7-3=list8,8-1=list8` for the rooms of many lights (`5-2=list8` until 2026-11-28) (above), tiles off.
 `-mrb-lit game` (with baked off) is the game's look at the game's cost.
 
 **What onepass changes, level by level** (Vita3K, the installed full game, baked off, `game` and `onepass` switched live through `lights.txt` a few seconds apart; `work/lighttest/shots/levels/<level>/ab.png`, `game` left and `onepass` right, two pairs each):
