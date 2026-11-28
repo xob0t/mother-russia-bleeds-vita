@@ -1153,13 +1153,13 @@ An option: no shadows in crowds only, normal fights keep theirs. `-mrb-crowd-sha
 - **How.** The shadow's sprite is set to null once (nothing to draw); while hidden, ShadowMaker.Animate returns at once, so its sprite, flip, position and rotation writes are skipped too. The game's Activate/Deactivate (renderer.enabled), SetAlpha and ChangeReflection are left alone.
 - **Back.** On one frame, without a fade (the shadow's colour is the game's own: SetAlpha fades it with a dying body). A shadow stays hidden until its next full Animate, which sets its sprite, flip, position and rotation from that frame: ShadowMaker.MrbSprite (the sprite-only update of an idle character's skipped LateUpdate) doesn't bring it back, so a character that moved while hidden never shows its shadow in the old place. An idle spectator's shadow comes back up to 3 frames after the others.
 
-**Look.** Same-moment pairs on the console (`cs3-shots`, `-mrb-crowd-ab 15 -mrb-crowd-ab-b -mrb-crowd-shadows,game`: left the default in a crowd, right the game's), the shadows back under the right feet in the right shots: `docs/img/crowds/22-crowd-shadows.jpg`, `docs/img/crowds/55-crowd-shadows.jpg`.
+**Look.** Same-moment pairs on the console (`cs3-shots`, `-mrb-crowd-ab 15 -mrb-crowd-ab-b -mrb-crowd-shadows,game`: left `8:5` in a crowd (the build's default then), right the game's), the shadows back under the right feet in the right shots: `docs/img/crowds/22-crowd-shadows.jpg`, `docs/img/crowds/55-crowd-shadows.jpg`.
 
 **Switching.** Vita3K (instance 36), 150 s each at difficulty 3: in 2-2 the shadows went and came back about once every 30 s as the crowd came and went (hidden at 8-14 characters on screen, back at 2-5); in 5-5 hidden throughout once the spectators gathered; in 1-1 shown except for 8 s with 8 enemies on screen. No flicker at the threshold (the 0.5-s and 2-s holds and the 8/5 gap).
 
 **Console A/B** (build 7840628, `mrb-vita-20261129-0037-2b15b58a.vpk`, installed 00:37-00:50; difficulty 3, the bot, uncapped, no `-mrb-phases`/`-mrb-threads`; `-mrb-crowd-alt 10 -mrb-crowd-alt-b -mrb-crowd-shadows,game`):
 
-| Level | default (shadows hidden in crowds) fps median (p10) | `game` | median of the neighbouring-window differences |
+| Level | `8:5` (shadows hidden in crowds) fps median (p10) | `game` | median of the neighbouring-window differences |
 |---|--:|--:|--:|
 | 2-2 opening, three replays (`cs1-22`) | 33.4 (19.1) | 28.4 (17.4) | +1.9 (range -13.8 to +18.4) |
 | 5-5 until the Butcher fell (`cs2-55`) | 45.7 (37.5) | 45.6 (37.7) | +0.6 (range -8.4 to +8.4) |
