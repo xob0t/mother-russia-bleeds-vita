@@ -144,7 +144,7 @@ def transform_texture(image, meta: str, plan, name: str | None = None):
     if k > 1 and 'pixel art' in plan.reason:
         small, meta = _per_sprite(a, meta, k)
     elif k > 1 and RECT_BLOCK.search(meta):
-        small, meta = _per_sprite(a, meta, k, painted=True)
+        small, meta = _per_sprite(a, meta, k, painted=True, extent=(-(-w // k), -(-h // k)))
     elif k > 1:
         gh, gw = -(-h // k) * k, -(-w // k) * k
         grid = np.zeros((gh, gw, 4), np.uint8)
@@ -156,7 +156,11 @@ def transform_texture(image, meta: str, plan, name: str | None = None):
     else:
         small = a
     sh, sw = small.shape[:2]
-    cw, ch = (_pot(sw), _pot(sh)) if plan.canvas else (sw, sh)  # plan.canvas: pad to a power of two
+    # plan.canvas: pad to a power of two. Halved (painted) art is always meant for DXT, which the PSP2 importer
+    # gives only to power-of-two textures, so its cut sheet is padded too even when the rule saw no need (a
+    # power-of-two sheet halves to a power of two, but a repacked one needn't)
+    pad = plan.canvas or (k > 1 and 'pixel art' not in plan.reason)
+    cw, ch = (_pot(sw), _pot(sh)) if pad else (sw, sh)
     out = np.zeros((max(ch, sh), max(cw, sw), 4), np.uint8)
     out[:sh, :sw] = small
     if k > 1:
@@ -164,7 +168,7 @@ def transform_texture(image, meta: str, plan, name: str | None = None):
     return Image.fromarray(np.ascontiguousarray(np.flipud(out)), 'RGBA'), meta
 
 
-def _per_sprite(a, meta, k, painted=False):
+def _per_sprite(a, meta, k, painted=False, extent=None):
     """Each sprite cut out on its own and reduced by k, in place or repacked.
 
     Pixel art: on its own k x k grid (_grid_offset), each block one texel, alpha over the texels inside the rect.
@@ -172,7 +176,8 @@ def _per_sprite(a, meta, k, painted=False):
     transparent before the box filter, so the rect's edge texels hold its coverage. Halving the whole sheet instead
     left rects at half texels (a rect at an odd x), which the importer rounds outward into the neighbouring frame:
     a line of another frame's texels along the sprite's edge (a 5-4 door, pipe smoke, blood) and the sprite up to a
-    source pixel off. They stay in place unless two widened rects would overlap."""
+    source pixel off. They stay in place, at the whole sheet's size / k (`extent`), unless two widened rects would
+    overlap."""
     h, w = a.shape[:2]
     pieces = []
     for m in RECT_BLOCK.finditer(meta):
@@ -207,9 +212,13 @@ def _per_sprite(a, meta, k, painted=False):
     pos, (pw, ph) = best_pack([(p['w'] // k, p['h'] // k) for p in pieces])
     # painted sheets stay in place (as the whole-sheet halving had them) unless two widened rects would overlap:
     # repacking them for size would change the memory budget (docs/memory.md)
-    if overlap or (not painted and _pot(pw) * _pot(ph) < in_place):
+    repacked = overlap or (not painted and _pot(pw) * _pot(ph) < in_place)
+    if repacked:
         boxes = [(x, y, x + p['w'] // k, y + p['h'] // k) for (x, y), p in zip(pos, pieces, strict=True)]
-    out = np.zeros((max((b[3] for b in boxes), default=1), max((b[2] for b in boxes), default=1), 4), np.uint8)
+    ow, oh = max((b[2] for b in boxes), default=1), max((b[3] for b in boxes), default=1)
+    if extent and not repacked:  # in place: the whole sheet's size / k, as halving it whole gave
+        ow, oh = max(ow, extent[0]), max(oh, extent[1])
+    out = np.zeros((oh, ow, 4), np.uint8)
     edits = []
     for p, (nx, ny, nx1, ny1) in zip(pieces, boxes, strict=True):
         out[ny:ny1, nx:nx1] = p['small']
@@ -265,7 +274,8 @@ def _single_to_multiple(meta: str, w: int, h: int, name: str | None, rect=None) 
     entry = (
         '  spriteSheet:\n    serializedVersion: 2\n    sprites:\n    - serializedVersion: 2\n'
         f'      name: {name}\n      rect:\n        serializedVersion: 2\n        x: {_fmt(x)}\n        y: {_fmt(y)}\n'
-        f'        width: {_fmt(w)}\n        height: {_fmt(h)}\n      alignment: 9\n      pivot: {{x: {_fmt(px)}, y: {_fmt(py)}}}\n'
+        f'        width: {_fmt(w)}\n        height: {_fmt(h)}\n      alignment: 9\n'
+        f'      pivot: {{x: {_fmt(px)}, y: {_fmt(py)}}}\n'
         f'      border: {border}\n' + ('      outline:\n' + outline if outline else '      outline: []\n')
         + '    outline: []\n'
     )

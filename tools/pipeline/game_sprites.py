@@ -34,7 +34,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NUM = r'-?[0-9.eE+-]+'
-VERSION = 1
+VERSION = 2  # 2: sprite names repeated in a texture are skipped and counted
 PX = 0.01  # source pixels: a pivot or rect closer than this to the export's is the export's
 ALIGNMENT_PIVOTS = {
     0: (0.5, 0.5), 1: (0, 1), 2: (0.5, 1), 3: (1, 1), 4: (0, 0.5), 5: (1, 0.5), 6: (0, 0), 7: (0.5, 0), 8: (1, 0),
@@ -60,7 +60,8 @@ def base(name):
 
 
 def game_textures(data: Path):
-    """{texture name: [{'size': (w, h), 'sprites': {name: (rect, pivot texel, ppu)}, 'obj': texture object}]}"""
+    """{texture name: [{'size': (w, h), 'sprites': {name: (rect, pivot texel, ppu)}, 'count': sprites,
+    'repeated': names more than one sprite of the texture has, 'obj': texture object}]}"""
     import UnityPy
 
     env = UnityPy.load(str(data))
@@ -80,11 +81,14 @@ def game_textures(data: Path):
             tobj = tf.objects[t['m_PathID']]
             td = tobj.read_typetree()
             textures[key] = {'name': td['m_Name'], 'size': (td['m_Width'], td['m_Height']), 'sprites': {},
-                             'obj': tobj}
+                             'count': 0, 'repeated': set(), 'obj': tobj}
         r, o = d['m_Rect'], d['m_Offset']
         pivot = (r['x'] + r['width'] / 2 + o['x'], r['y'] + r['height'] / 2 + o['y'])
-        textures[key]['sprites'][d['m_Name']] = (
-            (r['x'], r['y'], r['width'], r['height']), pivot, d['m_PixelsToUnits'])
+        t = textures[key]
+        t['count'] += 1
+        if d['m_Name'] in t['sprites']:  # two sprites of one name in a texture: not matched by name (scan)
+            t['repeated'].add(d['m_Name'])
+        t['sprites'][d['m_Name']] = ((r['x'], r['y'], r['width'], r['height']), pivot, d['m_PixelsToUnits'])
     by_name = defaultdict(list)
     for t in textures.values():
         by_name[t['name']].append(t)
@@ -106,12 +110,17 @@ def export_sprites(meta: str, size):
         return 'single', (0, 0, size[0], size[1]), (px * size[0], py * size[1]), ppu
     if mode != 2:
         return None
-    sprites = {}
+    sprites, repeated = {}, set()
     for m in SHEET_SPRITE.finditer(meta):
         x, y, w, h = (float(m[i]) for i in (3, 4, 5, 6))
         px, py = ALIGNMENT_PIVOTS.get(int(m[7]), (float(m[9]), float(m[11])))
-        sprites[m[2].strip()] = ((x, y, w, h), (x + px * w, y + py * h))
-    return 'sheet', sprites, ppu
+        name = m[2].strip()
+        if name in sprites:
+            repeated.add(name)
+        sprites[name] = ((x, y, w, h), (x + px * w, y + py * h))
+    for name in repeated:  # matched by name only: a name two sprites share can't be told apart
+        del sprites[name]
+    return 'sheet', sprites, ppu, repeated
 
 
 def _close(a, b, tol=PX):
@@ -136,7 +145,7 @@ def scan(data: Path, assets: Path):
     game = game_textures(data)
     table = {}
     report = {'single': 0, 'sheet sprites': 0, 'pivots': 0, 'rects': 0, 'sheet pivots': 0, 'by pixels': 0,
-              'unmatched': []}
+              'repeated names': 0, 'unmatched': []}
     for meta_path in sorted(assets.rglob('*.png.meta')):
         meta = meta_path.read_text(encoding='utf-8')
         if 'TextureImporter:' not in meta:
@@ -153,7 +162,7 @@ def scan(data: Path, assets: Path):
                  if tuple(t['size']) == size]
         if mine[0] == 'single':
             report['single'] += 1
-            cands = [t for t in cands if len(t['sprites']) == 1 and next(iter(t['sprites'])) in (stem, base(stem))]
+            cands = [t for t in cands if t['count'] == 1 and next(iter(t['sprites'])) in (stem, base(stem))]
             geoms = []
             for t in cands:
                 g = next(iter(t['sprites'].values()))
@@ -180,10 +189,13 @@ def scan(data: Path, assets: Path):
         # a sheet: the export's rect is the game's textureRect; the pivot texel must be the game's
         sprites = mine[1]
         report['sheet sprites'] += len(sprites)
+        report['repeated names'] += len(mine[3])
         best = None
         for t in cands:
-            if set(t['sprites']) >= set(sprites):
-                off = {n: t['sprites'][n] for n in sprites if not _close(t['sprites'][n][1], sprites[n][1])}
+            if set(t['sprites']) >= set(sprites) | mine[3]:
+                names = [n for n in sprites if n not in t['repeated']]
+                report['repeated names'] += len(sprites) - len(names) if best is None else 0
+                off = {n: t['sprites'][n] for n in names if not _close(t['sprites'][n][1], sprites[n][1])}
                 if best is None or len(off) < len(best):
                     best = off
         if best is None:
@@ -260,6 +272,7 @@ def main():
     print(f"{report['single']} single sprites and {report['sheet sprites']} sheet sprites in the export: "
           f"{report['pivots']} single sprites get the game's pivot, {report['rects']} its rect and pivot, "
           f"{report['sheet pivots']} sheet sprites its pivot; {report['by pixels']} told apart by their pixels, "
+          f"{report['repeated names']} sheet sprites skipped for a name repeated in their texture, "
           f"{len(report['unmatched'])} not matched")
     for u in report['unmatched']:
         print('  not matched:', u)

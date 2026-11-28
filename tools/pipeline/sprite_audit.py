@@ -47,7 +47,7 @@ MAX_CANDIDATES = 6
 # A halved texture has one texel for 2 x 2 source pixels: the best whole-pixel alignment of its point-sampled texels
 # can be 1 source px either way without anything being misplaced.
 REDRAWN_CAUSE = 'redrawn on purpose (rewriter/prompt_assets.py: PS Vita button art)'
-HALVED = 'within the halving: 1 source px on 1/2 art (one texel is 2 source px)'
+HALVED = 'within the halving: 1 source px on 1/2 art, at 0 against the game halved the ideal way'
 EXPLAINED = (HALVED, REDRAWN_CAUSE)
 REDRAWN = {'L1', 'R1', 'L2', 'R2', 'Options', 'R3_0'}  # and EcranControls_PS4_*: prompt_assets.py
 SEARCH = 3  # whole source pixels searched around the centres' difference
@@ -310,20 +310,26 @@ def compare(g, gi, p, pi):
     okx, oky = (qu >= r0) & (qu < r1), (qv >= s0) & (qv < s1)
     b = premultiplied(pi[np.ix_(np.clip(qv, 0, pi.shape[0] - 1), np.clip(qu, 0, pi.shape[1] - 1))])
     b *= (oky[:, None] & okx[None, :])[..., None]
-    best = None
     h, w = a.shape[:2]
     # inside the game's rect only: the texture rule may grow a sprite by less than k texels at its edges (rule 3
     # widens each sprite to its own grid), which is not a shift; that growth is measured below as 'grows'. A big
     # sprite is compared on bands 16 texels wide (whole texels: a stride would make the shifts within it tie).
     rows, cols = bands(h - 2 * m), bands(w - 2 * m)
-    sa = a[m:-m, m:-m][np.ix_(rows, cols)]
-    for dy in range(-m, m + 1):
-        for dx in range(-m, m + 1):
-            bb = b[np.ix_(rows + 2 * m + dy, cols + 2 * m + dx)]
-            cost = float(((sa - bb) ** 2).sum())
-            if best is None or cost < best[0] or (cost == best[0] and abs(dx) + abs(dy) < abs(best[1]) + abs(best[2])):
-                best = (cost, dx, dy)
-    _, dx, dy = best
+    dx, dy = best_shift(a[m:-m, m:-m][np.ix_(rows, cols)], b, rows, cols, m)
+    ideal = None
+    if abs(ppu / p['ppu'] - 2) < 1e-3:
+        # Halved art lines up best 1 source px either way more often than not: one of its texels is 2 x 2 source
+        # pixels. The game's own texels halved the ideal way (2 x 2 box filter on the texture's grid, nothing from
+        # outside the sprite's rect), point-sampled back, are what a correct port draws: the port has to line up
+        # with that at 0 for a 1-px shift to be the halving's and not a misplacement.
+        e0, f0 = u0 - u0 % 2, v0 - v0 % 2
+        e1, f1 = u1 + u1 % 2, v1 + v1 % 2
+        box = np.zeros((f1 - f0, e1 - e0, 4), np.float32)
+        box[v0 - f0 : v1 - f0, u0 - e0 : u1 - e0] = premultiplied(gi[v0:v1, u0:u1])
+        half = box.reshape((f1 - f0) // 2, 2, (e1 - e0) // 2, 2, 4).mean(axis=(1, 3))
+        back = half.repeat(2, axis=0).repeat(2, axis=1)[v0 - f0 : v1 - f0, u0 - e0 : u1 - e0]
+        ideal = best_shift(back[np.ix_(rows, cols)], b, rows, cols, m)
+        ideal = [coarse[0] + ideal[0], coarse[1] + ideal[1]]
     aa, bb = a[..., 3], b[m + dy : m + dy + h, m + dx : m + dx + w, 3]
     drawn = (aa > DIFFERS) | (bb > DIFFERS)
     differs = float((np.abs(aa - bb) > DIFFERS).sum() / max(1, drawn.sum()))
@@ -333,11 +339,28 @@ def compare(g, gi, p, pi):
         gc_, gr_ = np.flatnonzero(ga.any(axis=0)), np.flatnonzero(ga.any(axis=1))
         pc_, pr_ = np.flatnonzero(pa.any(axis=0)), np.flatnonzero(pa.any(axis=1))
         grows = [int(gc_[0] - pc_[0]), int(gr_[0] - pr_[0]), int(pc_[-1] - gc_[-1]), int(pr_[-1] - gr_[-1])]
-    return {'shift': [coarse[0] + dx, coarse[1] + dy], 'differs': round(differs, 4), 'grows': grows,
-            'centre': [round((pc[i] - gc[i]) * ppu, 2) for i in (0, 1)]}
+    out = {'shift': [coarse[0] + dx, coarse[1] + dy], 'differs': round(differs, 4), 'grows': grows,
+           'centre': [round((pc[i] - gc[i]) * ppu, 2) for i in (0, 1)]}
+    if ideal is not None:
+        out['ideal_shift'] = ideal
+    return out
 
 
-def cause(g, p, exp, shift):
+def best_shift(sa, b, rows, cols, m):
+    """The (dx, dy) within m of 0 that lines b (the port, sampled with a 2m margin) up best with sa."""
+    import numpy as np
+
+    best = None
+    for dy in range(-m, m + 1):
+        for dx in range(-m, m + 1):
+            bb = b[np.ix_(rows + 2 * m + dy, cols + 2 * m + dx)]
+            cost = float(((sa - bb) ** 2).sum())
+            if best is None or cost < best[0] or (cost == best[0] and abs(dx) + abs(dy) < abs(best[1]) + abs(best[2])):
+                best = (cost, dx, dy)
+    return best[1], best[2]
+
+
+def cause(g, p, exp, shift, ideal=None):
     """Why a sprite is misplaced: the export's .meta against the game's data, then the port's scale."""
     if p['tex'] in REDRAWN or p['tex'].startswith('EcranControls_PS4_'):
         return REDRAWN_CAUSE
@@ -351,7 +374,7 @@ def cause(g, p, exp, shift):
     k = g['ppu'] / p['ppu']
     if not any(abs(k - f) < 1e-3 for f in (1, 2, 4)):  # the texture rule scales by 1, 2 or 4 only
         return 'importer shrank it (maxTextureSize below the image)'
-    if abs(k - 2) < 1e-3 and max(map(abs, shift)) <= 1:
+    if abs(k - 2) < 1e-3 and max(map(abs, shift)) <= 1 and ideal == [0, 0]:
         return HALVED
     return 'texture rule' if exp is not None else 'texture rule (not in the export)'
 
@@ -379,7 +402,7 @@ def run(target, port_source, game_source, export):
             row = {'tex': p['tex'], 'name': p['name'], 'file': p['file'], 'game_tex': g['tex'], 'game_file': g['file'],
                    'ppu': [g['ppu'], p['ppu']], **res}
             if res.get('shift') and max(map(abs, res['shift'])):
-                row['cause'] = cause(g, p, exp_index.get((p['tex'], p['name'])), res['shift'])
+                row['cause'] = cause(g, p, exp_index.get((p['tex'], p['name'])), res['shift'], res.get('ideal_shift'))
                 causes[row['cause']] += 1
             rows.append(row)
             step.advance()
@@ -393,6 +416,11 @@ def run(target, port_source, game_source, export):
     print(f'{len(rows)} sprites compared ({len(alone)} of {target} not found in the game, {empty} empty); '
           f"{len(off)} drawn more than half a source pixel from the game's place, {len(off) - explained} of them "
           'not explained')
+    halved = [r['shift'] for r in off if r['cause'] == HALVED]
+    if halved:
+        signs = {f'{axis}{sign}': sum(1 for sh in halved if sh[i] == v)
+                 for i, axis in enumerate('xy') for sign, v in (('-1', -1), ('+1', 1))}
+        print(f'  the {len(halved)} 1-px shifts on 1/2 art by axis and sign (a bias would show here): {signs}')
     hist = Counter(min(max(map(abs, r['shift'])), 33) for r in off)
     print('  by distance in source px (33: more):', dict(sorted(hist.items())))
     for name, n in causes.most_common():
