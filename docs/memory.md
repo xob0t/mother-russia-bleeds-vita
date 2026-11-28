@@ -83,6 +83,7 @@ The rule, in order:
     - The sheet is repacked whenever that gives a smaller power-of-two size.
     - Rects, borders, outlines and `spritePixelsToUnits` are divided by 4. The pivot moves so it stays on the same source texel. Sprites keep their size and place in the world.
 4. **1x art up to 512 px on a side** (a sprite texture in which `art_scale` finds no 2x2 blocks: one texel per pixel on the PC) keeps its size, padded to a power of two and compressed as below, the PC game's own format (`rules.FULL_1X`, 419 textures).
+    - The wire fences and the blood (`rules.FULL_RES`, 7 textures) keep their size too, whatever their size, cut a sprite at a time and repacked when that is smaller (2026-11-29; below, The fences and the blood at full resolution).
     - Halving 1x art drops real pixels. `Lab_Rat` (the rats, 452x56) halved and scaled back up missed 3.4% of its drawn pixels by more than 48 levels in a channel; the user saw the rats as "very low-res" on the console (2026-11-27). Of the 1,085 1x textures the rule halved, 492 lose more than 5% of their drawn pixels that way.
     - Cost: 10-13 MB a scene (the table below has it; the console's free main memory was 139-178 MB in every level of build 28's long run, docs/perf.md). Up to 1024 px would be about 100 MB over the game, too much.
 5. **Everything else** (painted art, 2x art, and 1x art above 512 px) is halved and padded to a power of two with transparent texels on the right and at the top, then compressed: DXT1 if it shipped DXT1 or RGB24, DXT5 otherwise.
@@ -265,14 +266,108 @@ Per scene, in MB:
 
 A level's textures are created on the main thread while it loads (docs/perf.md: a frame of about 2.2 s per load, in which free CDRAM drops). What is created there shrinks by the scene's freed MB, less what the fighters who aren't loaded would have freed.
 
-What full-resolution fences and blood would cost, estimated from the build (each `Grillage*` and `Sang*` texture as DXT at its source size padded to a power of two, against its size now):
-
-- `Grillage*`: 14.1 MB more in Level 1-2, 3.0 in 4-4, 1.5 in 4-1 and Survival 1, 0.8 in 2-3 and Survival 2, nothing elsewhere.
-- `Sang*`: 0.5 MB in every scene. Most blood is 1x art up to 512 px or pixel art, already at full size.
-
-This change leaves the fences and blood as they were.
+The fences and the blood went to full resolution next: below. (The estimate written here first, +14.1 MB in Level 1-2, counted the 4x pixel-art fences too, which stay exact at 1/4; the measured cost in 1-2 is 3.1 MB.)
 
 In Vita3K (instance 34, own title IDs `MRBG00001` for master's build and `MRBH00001` for the repacked one), both builds ran all 45 scenes with no crash. Levels 4-3, 6-1, 7-3, 5-5, 8-5 and Survival 4 also ran 2 minutes each with the bot, with no exception. The repacked build's sweep logged 7 NullReferenceExceptions in 4 bursts (1, 2, 3 and 1), each after the sweep ended a scene and while it went back to the menu: Tutorial, Survival 2 twice (the second burst 0.78 s after the scene ended) and Survival 6. The first repacked build (13:00, block corners) logged one, in Survival 6. Two more runs of those three scenes on each build logged none. They come from the game, not the repack: sweeps from 2026-11-24 (`work/sweep/s1-i34`, `s3-i34`, `s5-i34`) log the same exceptions right after Survival 6, Survival 2 and Level 8-4 end, and so does the console's long run `work/perf/runs/long28` after 8-4. `docs/img/repack-halved/v3k-levels.jpg`: Level 6-1's burning wreck at 1 s and 55 s, and Survival 4 with explosions, before and after.
+
+### The fences and the blood at full resolution
+
+Since 2026-11-29 the wire fences and the blood are kept at the PC game's resolution (`rules.FULL_RES`), now that repacking the halved sheets has freed the memory. The owner approved it.
+
+Which textures, by exact stem:
+
+- `Grillage`, `Grillage_0`, `Grillage_1`, `Grillage04`, `Sang`, `SangLight` and `Sang_Impact`. These are the 1x art among the 13 textures named `Grillage*` and the 19 with `Sang` in their name; until now the texture rule halved them.
+- Not listed, because the rule already keeps them exact:
+    - `Grillage01`-`03`, `05`, `06`, `Grillage_2` and `_3` are 4x pixel art, exact at 1/4.
+    - `Grillage07` is 2x art, exact at 1/2.
+    - `TacheSang*`, the `*_VomiSang` sheets, `VomiSang`, `GouttePluieSang`, `MenuPause_Sang` and `TitreSang_E1` are 4x pixel art.
+    - `GouttePluieSang2`, `TacheSangSuicide` and the other `TitreSang_*` are 1x art up to 512 px, at full size already.
+    - `EnfantGrillage` (768x272, 1x, 4 sprites) isn't one of the `Grillage*` stems and stays halved.
+
+How they are made:
+
+- They keep their size and are compressed as 1x art is (DXT5; they shipped DXT5 or ARGB32).
+- Like the halved sheets, each sprite is cut out on whole texels, and the sheet is repacked in DXT blocks with a gutter when that gives a smaller power of two (`sheet._per_sprite` with k 1). Otherwise it is padded.
+- The blood sheets repack: `Sang` 1624x780 goes to 512x1024 instead of 2048x1024 padded, and `SangLight` and `Sang_Impact` to 512x256. The fences are one sprite each and are padded: `Grillage04` 2048x2048 (4 MB), `Grillage_1` 2048x1024, `Grillage` and `Grillage_0` 2048x512.
+- `repacktest.py` checks each of their 34 sprites against the export's own texels at its cut: all 34 are the same.
+
+The audit on the build (`mrb-vita-20261129-0028-9606079b`, commit 3ce2113):
+
+- 108 sprites more than half a source pixel off, 0 unexplained.
+- 105 within the halving, against 111 in master's build. The 6 that went are `Sang_0`-`2`, `Sang_10`, `SangLight_1` and `_3`.
+- 3 redrawn button art.
+- The 36 fence and blood sprites now draw at the game's pixelsPerUnit with no texel's alpha different (`differs` 0.0; halved, up to 0.65).
+- No other sprite's shift changed.
+
+Memory, from the builds (`buildmem.py`, master's `mrb-vita-20261129-0006-79de04a3` against `mrb-vita-20261129-0028-9606079b`):
+
+- 6.6 MB more in all: `sharedassets5` (Level 1-2, `Grillage04`) +3.0, `sharedassets37` (Survival 1) +1.5, `sharedassets9` (2-3) +0.8, `sharedassets38` (Survival 2) +0.8, `resources.assets` (the blood) +0.6.
+- `levels.py`'s scene sets don't reach `Sang` and `SangLight`; its raw reference scan misses whatever loads them. The totals below add their 0.47 MB to every scene but Menu, EndScore, Credits and Loading, to be safe.
+- The heaviest scene is still Level 6-1 at 204.4 MB, 45.6 MB under the budget. Level 1-2 goes to 196.9 MB (53.1 MB headroom).
+
+| # | Scene | Textures before | after | change | Assets total after | Headroom |
+|--:|---|--:|--:|--:|--:|--:|
+| 0 | Menu | 67.5 | 67.5 | +0.1 | 112.2 | 137.8 |
+| 1 | Tutorial | 131.6 | 131.7 | +0.1 | 177.4 | 72.6 |
+| 2 | Level 0-1 | 129.6 | 129.7 | +0.1 | 178.3 | 71.7 |
+| 3 | Level 1-Intro | 96.9 | 97.0 | +0.1 | 142.8 | 107.2 |
+| 4 | Level 1-1 | 137.3 | 137.4 | +0.1 | 183.9 | 66.1 |
+| 5 | Level 1-2 | 147.4 | 150.5 | +3.1 | 196.9 | 53.1 |
+| 6 | Level 1-3 | 134.3 | 134.4 | +0.1 | 180.6 | 69.4 |
+| 7 | Level 2-1 | 154.2 | 154.3 | +0.1 | 202.4 | 47.6 |
+| 8 | Level 2-2 | 152.8 | 152.9 | +0.1 | 200.4 | 49.6 |
+| 9 | Level 2-3 | 125.7 | 126.6 | +0.8 | 173.0 | 77.0 |
+| 10 | Level 3-1 | 148.1 | 148.2 | +0.1 | 195.8 | 54.2 |
+| 11 | Level 3-2 | 130.6 | 130.7 | +0.1 | 177.8 | 72.2 |
+| 12 | Level 3-3 | 142.0 | 142.1 | +0.1 | 189.1 | 60.9 |
+| 13 | Level 3-4 | 145.3 | 145.4 | +0.1 | 192.3 | 57.7 |
+| 14 | Level 4-1 | 117.6 | 117.7 | +0.1 | 164.8 | 85.2 |
+| 15 | Level 4-2 | 147.0 | 147.1 | +0.1 | 193.8 | 56.2 |
+| 16 | Level 4-3 | 151.6 | 151.6 | +0.1 | 200.4 | 49.6 |
+| 17 | Level 4-4 | 130.2 | 130.3 | +0.1 | 177.1 | 72.9 |
+| 18 | Level 5-1 | 105.5 | 105.6 | +0.1 | 150.9 | 99.1 |
+| 19 | Level 5-2 | 139.4 | 139.5 | +0.1 | 186.5 | 63.5 |
+| 20 | Level 5-3 | 119.3 | 119.4 | +0.1 | 165.7 | 84.3 |
+| 21 | Level 5-4 | 131.5 | 131.6 | +0.1 | 178.3 | 71.7 |
+| 22 | Level 5-5 | 124.5 | 124.6 | +0.1 | 171.9 | 78.1 |
+| 23 | Level 6-1 | 156.7 | 156.8 | +0.1 | 204.4 | 45.6 |
+| 24 | Level 6-2 | 145.3 | 145.3 | +0.1 | 192.8 | 57.2 |
+| 25 | Level 6-3 | 125.7 | 125.7 | +0.1 | 171.8 | 78.2 |
+| 26 | Level 7-1 | 135.9 | 136.0 | +0.1 | 183.2 | 66.8 |
+| 27 | Level 7-2 | 102.1 | 102.2 | +0.1 | 147.6 | 102.4 |
+| 28 | Level 7-3 | 136.0 | 136.1 | +0.1 | 184.7 | 65.3 |
+| 29 | Level 7-4 | 102.1 | 102.2 | +0.1 | 147.9 | 102.1 |
+| 30 | Level 8-1 | 153.3 | 153.4 | +0.1 | 201.7 | 48.3 |
+| 31 | Level 8-2 | 149.8 | 149.9 | +0.1 | 197.5 | 52.5 |
+| 32 | Level 8-3 | 136.1 | 136.2 | +0.1 | 182.9 | 67.1 |
+| 33 | Level 8-4 | 154.6 | 154.7 | +0.1 | 203.0 | 47.0 |
+| 34 | Level 8-5 | 133.0 | 133.1 | +0.1 | 180.2 | 69.8 |
+| 35 | Level 8-6 | 97.5 | 97.6 | +0.1 | 142.4 | 107.6 |
+| 36 | Survival 0 | 124.4 | 124.5 | +0.1 | 171.8 | 78.2 |
+| 37 | Survival 1 | 135.4 | 137.0 | +1.6 | 184.2 | 65.8 |
+| 38 | Survival 2 | 136.0 | 136.9 | +0.8 | 183.6 | 66.4 |
+| 39 | Survival 3 | 125.8 | 125.9 | +0.1 | 172.5 | 77.5 |
+| 40 | Survival 4 | 153.8 | 153.9 | +0.1 | 202.6 | 47.4 |
+| 41 | Survival 5 | 135.5 | 135.6 | +0.1 | 182.4 | 67.6 |
+| 42 | Survival 6 | 130.7 | 130.8 | +0.1 | 177.4 | 72.6 |
+| 43 | Survival 7 | 120.2 | 120.3 | +0.1 | 166.6 | 83.4 |
+| 44 | Survival 8 | 130.1 | 130.2 | +0.1 | 176.6 | 73.4 |
+| 45 | Survival 9 | 104.4 | 104.5 | +0.1 | 150.2 | 99.8 |
+| 46 | EndScore | 59.7 | 59.8 | +0.1 | 100.7 | 149.3 |
+| 47 | Credits | 47.0 | 47.1 | +0.1 | 87.5 | 162.5 |
+| 48 | Loading | 46.2 | 46.3 | +0.1 | 86.7 | 163.3 |
+
+In Vita3K (instance 34, `MRBG00001` master's build, `MRBH00001` this one), the lowest free memory in two `-mrb-sweep 30 -mrb-sweep-list 5,9,37 -mrb-autoplay -mrb-god` runs of each build, in MB:
+
+| Scene | free main, before (2 runs) | after (2 runs) | free CDRAM, before | after |
+|---|--:|--:|--:|--:|
+| Level 1-2 | 221.9, 221.9 | 218.9, 223.0 | 0.0 | 0.0 |
+| Level 2-3 | 218.6, 220.6 | 215.9, 215.6 | 7.1 | 9.4 |
+| Survival 1 | 218.9, 219.9 | 214.9, 215.9 | 11.9 | 13.4 |
+
+Main memory drops by 0-5 MB, within the runs' spread, while free CDRAM rises in 2-3 and Survival 1: the textures are placed differently between the two pools. No exception in the four runs, nor in the 1-2 screenshot runs.
+
+`docs/img/full-res/v3k-1-2-zoom.png` shows Level 1-2 at 2x, before | after. The first row is the fence at 14 s with the player idle (the same moment in both). The other two rows are 3 s into a run with the bot: the pig fight with its blood, and the fence.
 
 Why uncompressed for the 4x art: at 1/4 it costs the same memory as DXT5 at 1/2 (`art` and `hlfdxt` in the table below), and it is exact.
 

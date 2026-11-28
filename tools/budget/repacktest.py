@@ -14,6 +14,10 @@ keeps its in-place place within its 4x4 blocks (so its blocks hold the same texe
 sprite boxes, there is at least sheet.GUTTER transparent
 texel between any two, and every texel outside the sprites is transparent.
 
+The full-resolution textures (rules.FULL_RES: the fences and the blood, 1x art cut a sprite at a time at full size)
+are checked against the export itself: each sprite's texels in the transformed image must be the export's texels at
+its cut.
+
 Writes work/budget/repacktest.json and prints the summary. It runs the project stage's texture rule
 (textures.texture_overlay), which writes any transform the shared cache lacks into work/budget-textures (and texture
 facts into its INFO_CACHE), as a project stage would; nothing else is written. Runs at below-normal priority, the
@@ -95,6 +99,35 @@ def check_padding(img, rects, phases):
     return problems
 
 
+def check_full(path, image, meta, new):
+    """A rules.FULL_RES texture (1x, full size, cut a sprite at a time): each sprite's texels in the transformed
+    image against the export's texels at its cut, which must be the same. Returns (path, sprites, exact, problems)."""
+    with Image.open(image) as im:
+        src = np.flipud(np.asarray(im.convert('RGBA')))
+    if re.search(r'^  spriteMode: 1$', meta, re.MULTILINE):
+        meta = sheet._single_to_multiple(meta, src.shape[1], src.shape[0], Path(path).stem)  # noqa: SLF001
+    a = bottom_up(new)
+    new_meta = new.with_name(new.name + '.meta').read_text(encoding='utf-8')
+    cuts = list(sheet.RECT_BLOCK.finditer(meta))
+    rects = sprites(new_meta)
+    exact, problems = 0, []
+    if len(cuts) != len(rects):
+        return path, len(rects), 0, ['sprite count differs']
+    h, w = src.shape[:2]
+    for m, (name, *rect, _) in zip(cuts, rects, strict=True):
+        x0, y0 = (max(0, math.floor(float(m[i]) + sheet.EDGE)) for i in (2, 4))
+        x1 = min(w, math.ceil(float(m[2]) + float(m[6]) - sheet.EDGE))
+        y1 = min(h, math.ceil(float(m[4]) + float(m[8]) - sheet.EDGE))
+        x, y, rw, rh = (int(v) for v in rect)
+        if (rw, rh) != (x1 - x0, y1 - y0):
+            problems.append(f'{name}: rect {rw}x{rh}, cut {x1 - x0}x{y1 - y0}')
+        elif np.array_equal(a[y : y + rh, x : x + rw], src[y0:y1, x0:x1]):
+            exact += 1
+        else:
+            problems.append(f'{name}: texels differ')
+    return path, len(rects), exact, problems
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--names', help='only these textures (stems, comma-separated)')
@@ -109,8 +142,14 @@ def main():
     only = set(args.names.split(',')) if args.names else None
     rows, totals = [], {'textures': 0, 'repacked': 0, 'sprites': 0, 'exact': 0, 'reference: master cache': 0,
                         'reference: in place now': 0, 'bytes in place': 0, 'bytes now': 0}
+    full = []
     for path, (image, meta, key, info, plan) in sorted(plans.items()):
-        if not textures.is_halved(plan) or (only and Path(path).stem not in only):
+        if only and Path(path).stem not in only:
+            continue
+        if plan.reason.startswith('full resolution'):
+            full.append(check_full(path, image, meta, textures.transformed_target(path, key, plan, geometry.get(path))))
+            continue
+        if not textures.is_halved(plan):
             continue
         new = textures.transformed_target(path, key, plan, geometry.get(path))
         old_plan = textures.rules.vita_texture_settings(replace(info, sprite_sizes=None))  # master's estimate
@@ -162,6 +201,11 @@ def main():
     out = WORK / 'budget' / 'repacktest.json'
     out.write_text(json.dumps({'totals': totals, 'rows': rows}, indent=1), encoding='utf-8')
     bad = [r for r in rows if r['problems']]
+    for path, n, exact, problems in full:
+        print(f'full resolution {path}: {exact} of {n} sprites the same as the source texels; '
+              f'{problems or "no problems"}')
+        if problems:
+            bad.append({'path': path, 'problems': problems})
     print(f"{totals['textures']} halved textures, {totals['repacked']} repacked; {totals['sprites']} sprites, "
           f"{totals['exact']} texel for texel the same as in place ({totals['sprites'] - totals['exact']} not)")
     print(f"in-place reference: {totals['reference: master cache']} from master's cache, "
