@@ -857,3 +857,60 @@ tiles2 is too many draws (the main thread at 91%). From 4 to 12 units the frame 
 
 No exception and no crash dump in any run. In Vita3K (build 20261128-0539-ab991c96, the review fixes), three death restarts of 3-1 (`-mrb-load-reload 25`), a live switch to `game` and back, and the bot's continue into 3-2 each split the snow once (one `MRB_SNOW ... as 28 systems` line per load), with no exception. What's left in 3-1 is its fights: the frame is 17.7 ms there with the main thread at 85-88%, the same per-character cost as target 3 above.
 The work used Vita3K instance 36 (title MRBW00001, a retitled copy) to check each variant for errors and to compare looks before the console runs.
+
+## Crowds: the cost per character and per weapon (2026-11-28, console .151)
+
+Target 3 of the ranking above: Level 2-2 ran at about 22 fps and 5-5 at 28 on the console, and the rest of 3-1's gap to 60 in fights was the same per-character cost.
+Code: `tools/compat/PerfCrowd*.cs` and `tools/rewriter/PerfCrowdPasses.cs`; the flags at the end of this section.
+
+**Where the time goes.** A measurement build (`MRB_CROWD_PROFILE=1` for the rewriter, `mrb-vita-20261128-0657-aa57df40.vpk`) times every engine and class-library call made from the characters', AI's, weapons', shadows' and corpses' code by caller and callee, and every physics callback (`-mrb-crowd-profile <s>`, MRB_CROWD_PROF; `work/crowd/prof.py` sums the windows).
+Run `cr1-prof` (2-2 and 5-5, 110 s each, the bot, uncapped; the timer's own 0.94 us a call taken off), per call on the console:
+
+| Call | 2-2 ms/frame (calls) | 5-5 ms/frame (calls) | us a call |
+|---|--:|--:|--:|
+| Transform.position set from Character (the Body over its ground box, the pixel snap) | 0.68 (18.5) | 0.59 (25.4) | 23-37 on average; about 100-150 for a write that changes the value, from the share written (most calls here were already skipped as no-ops, below) |
+| Physics2D linecast (Character's two "security" casts a step, CheckWalls) | 0.17 + 1.0-3.5 in MRB_PHYS's sections | | 38-50 |
+| Weapon.FixedUpdate's linecasts and position writes | 0.20 + 0.24 | | 20-26 |
+| SpriteRenderer.sprite set (ShadowMaker: every shadow, every frame) | 0.13 (25.6) | 0.27 (20.3) | 5-13 |
+| Object.name read (Character, Weapon, Enemy) | 0.26 | 0.02 | 15-27 |
+| PerfPhysicsCrowd.FindChild (the physics agent's cache of "Impact1") | 0.15 | 0.15 | 10 |
+| PerfCache.NameToLayer (the perf lead's cache) | 0.20 | 0.16 | 3.75 |
+| Animator.SetBool/SetFloat/SetInteger by name | 0.31 (253) | 0.26 (210) | 1.2-1.3 |
+| FallDetectionZone.OnTriggerStay2D | 0.13 (42) | | 3.1 |
+| Enemy's LinecastAll and OverlapAreaAll (AI sight) | 0.24 | 0.20 | 87-114 |
+
+- The engine calls are about 7.6 ms of 2-2's 17 ms of the game's scripts a frame and 5.4 ms of 5-5's 22 (with the profile's own cost).
+- Writing the transform of an object with a Rigidbody2D is the most expensive single thing the game does per character: Unity teleports the body in Box2D and its colliders follow. Most of those writes give the transform the value it has.
+- A linecast costs about 45 us: each active character casts two per fixed step that find nothing, at up to 3 steps a frame.
+
+**The changes.** All are on by default on the PS Vita, switchable live through perf.txt, and `game` restores the game's code:
+- `-mrb-anim-hash on|game` (PerfCrowdAnim.cs): the game's 792 Animator calls by name (SetBool/SetFloat/SetInteger/SetTrigger/ResetTrigger/GetBool, Play, and AnimatorStateInfo.IsName) go to the id overloads with the name's hash kept per call site. Unity's named overloads end in the same id calls (IsName is `h == fullPathHash || h == shortNameHash || h == nameHash` in the PS Vita player's UnityEngine), so the answers are the same. Character.Animate sets about 35 parameters a character a frame and asks IsName a dozen times or more.
+- `-mrb-xf-same on|game` (PerfCrowdXf.cs): Transform.position, localPosition, rotation, localRotation and localScale writes in Character and its subclasses, Weapon, ShadowMaker and Corpse (279 sites), and SpriteRenderer.sprite sets there and in AnimatedSprite, skip a value the object already has (compared float by float, so the transform ends exactly where the write would leave it). On the console 70-80% of these writes are skipped in a 2-2 fight (`MRB_CROWD xf-same ... written=23.3 skipped=76.3`).
+- `-mrb-cast-reuse <n>|game` (PerfCrowdCast.cs): Character.FixedUpdate's two security linecasts that found nothing are answered 0 without casting while the character's ground box is exactly where it was, for up to n-1 steps in a row (n = 4: 3 steps, 60 ms at 50 Hz). A cast that found a wall is never reused. A level with a WallTop or WallBottom collider that can move or switch (an Animator, an Animation or a script other than the walls' own Diagonal above it, inactive ones included) gets no reuse: at each level start PerfCrowdCast scans the colliders and logs `MRB_CROWD cast-reuse off in Level_3-4: a wall can move (DiagonalPrefab (Animator))` (3-4's crushing Machine; 8-1's Delirium walls). About 20-30% of the casts are reused in 2-2's fights.
+- `-mrb-weapon-rest <n>|game` (PerfCrowdWeapon.cs): a weapon lying still (no owner, grounded on its joint, not bouncing or ejected, both bodies' velocity exactly 0 and their positions where the last step left them) runs Weapon.FixedUpdate one step in n (staggered) and Weapon.LateUpdate one frame in n; in the skipped frames its shadow takes the sprite LateUpdate would give it. A pick-up, hit or push makes it run every step again at once. What can lag by up to n-1 frames: the hint bubble's sorting order and its hiding during the Delirium.
+- PerfCache.NameToLayer and PerfPhysicsCrowd.FindChild answer by string reference before their dictionaries (the game passes literals; FindChild("Impact1") is asked twice in a row).
+
+**Gameplay.** None of the four changes what a character or weapon does: the Animator and transform changes give the engine the same values; the weapon gate only skips steps that rewrite a resting weapon's values and recast its two casts; the cast reuse only answers a cast whose answer can't have changed unless a wall moved, and is off where one can.
+
+**Console A/B** (build d1c890d, `mrb-vita-20261128-0813-725c7d37.vpk`; ARM 444 / GPU 222, uncapped, the bot, god mode, difficulty 3, `-mrb-phases -mrb-threads 5`).
+`-mrb-crowd-alt 6 -mrb-crowd-alt-b "<all four at game>|xf-same game|cast-reuse game|anim-hash game"` switches every 6 s between the defaults (a) and one variant, so every variant sees the same fights; `tools/perf_alt.py` (which now reads `MRB_CROWD alt` lines too) groups the 2-s beats.
+2-2 is its opening crowd replayed five times (`-mrb-sweep 55 -mrb-sweep-list 2-2,2-2,...`, run `cr3-alt`), 5-5 the Butcher's arena until the bot won (`cr4-55`).
+fps median of the beats, frame and phases ms medians, and the last column the median of each window's fps minus its neighbouring default windows':
+
+| Level | Setting | fps | frame | fixed | update | late | against the defaults |
+|---|---|--:|--:|--:|--:|--:|--:|
+| 2-2 opening | **defaults** | **30.5** | **32.6** | 6.7 | 7.7 | 3.8 | |
+| 2-2 opening | all four `game` | 25.5 | 39.4 | 7.8 | 8.4 | 6.9 | **-5.5** |
+| 2-2 opening | `-mrb-anim-hash game` | 29.2 | 34.2 | 6.8 | 7.2 | 5.3 | -5.1 |
+| 2-2 opening | `-mrb-cast-reuse game` | 20.5 | 48.8 | 9.0 | 7.8 | 4.0 | -4.5 |
+| 2-2 opening | `-mrb-xf-same game` | 20.8 | 48.2 | 8.4 | 9.2 | 4.3 | -3.0 |
+| 5-5 | **defaults** | **40.0** | **25.0** | 3.3 | 4.8 | 3.2 | |
+| 5-5 | all four `game` | 33.9 | 29.5 | 4.9 | 5.1 | 4.8 | **-4.3** |
+| 5-5 | `-mrb-anim-hash game` | 34.2 | 29.2 | 4.3 | 5.7 | 4.9 | -5.6 |
+| 5-5 | `-mrb-cast-reuse game` | 38.9 | 25.8 | 3.3 | 5.2 | 3.1 | +0.3 |
+| 5-5 | `-mrb-xf-same game` | 39.7 | 25.2 | 3.1 | 4.5 | 3.3 | -0.2 |
+
+- Together the four save 4.5-7 ms a frame in these crowds: +4 to +6 fps, the most in LateUpdate (Character.Animate's named Animator calls).
+- The single-flag rows overlap and are noisy (2-2's fights change from window to window: the cast-reuse and xf-same rows' prerender medians, 9-14 ms, are hitches that fell in their few windows). Read them as: anim-hash matters everywhere; cast-reuse and xf-same matter where characters fight on the move (2-2), not in 5-5's standing crowd, which the physics agent's idle gates already thin.
+- The first A/B on the profile build (`cr2-alt`, 8-s windows, the bot playing 2-2, 5-5 and 3-1 through) gave the same direction: the first three flags off cost 4.0 fps in 2-2, 2.5 in 5-5 and 2.9 in 3-1.
+- `-mrb-weapon-rest` is within noise in every run (2-2's weapons skip 75% of their steps, `MRB_CROWD weapons ... rest=16.1 skipped=12.1`; 0.06-0.08 ms a step each before).
