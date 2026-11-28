@@ -21,6 +21,8 @@ using UnityEngine;
 //                               they cost; breaks the look and the UI. Use with -mrb-crowd-alt.
 //   -mrb-crowd-hz <hz>|game     measurement: the fixed step at hz in every scene (PerfPhysicsStep.ForceHz), for an A/B of
 //                               the step count under load.
+//   -mrb-crowd-hz-load <fps>|game  an option for the owner: 30 Hz fixed steps while a level runs below fps (LoadTick).
+//                               Default game.
 //   -mrb-crowd-ab <s> -mrb-crowd-ab-b <variants>  every s seconds the same moment photographed with the settings in force
 //                               and with each variant (time stopped), for the visual options.
 //   -mrb-crowd-profile <s>      measurement: every s seconds MRB_CROWD_PROF, the engine calls made from the game's
@@ -42,7 +44,7 @@ namespace MrbCompat
     public class PerfCrowd : MonoBehaviour
     {
         static bool installed;
-        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-cast-reuse", "-mrb-crowd-sleep", "-mrb-crowd-ko", "-mrb-crowd-hz", "-mrb-crowd-ab", "-mrb-crowd-profile", "-mrb-crowd-alt" };
+        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-cast-reuse", "-mrb-crowd-sleep", "-mrb-crowd-ko", "-mrb-crowd-hz", "-mrb-crowd-hz-load", "-mrb-crowd-ab", "-mrb-crowd-profile", "-mrb-crowd-alt" };
 
         // The settings; null = not given (start: the PS Vita default).
         sealed class Settings
@@ -52,10 +54,10 @@ namespace MrbCompat
             public string XfSame = "game";
             public int CastReuse;
             public string Ko = "";
-            public int Hz;
+            public int Hz, HzLoad;
             public string Text()
             {
-                return "anim-hash=" + AnimHash + " weapon-rest=" + (WeaponRest > 1 ? WeaponRest.ToString() : "game") + " xf-same=" + XfSame + " cast-reuse=" + (CastReuse > 1 ? CastReuse.ToString() : "game") + (Ko.Length > 0 ? " ko=" + Ko : "") + (Hz > 0 ? " hz=" + Hz : "");
+                return "anim-hash=" + AnimHash + " weapon-rest=" + (WeaponRest > 1 ? WeaponRest.ToString() : "game") + " xf-same=" + XfSame + " cast-reuse=" + (CastReuse > 1 ? CastReuse.ToString() : "game") + (Ko.Length > 0 ? " ko=" + Ko : "") + (Hz > 0 ? " hz=" + Hz : "") + (HzLoad > 0 ? " hz-load=" + HzLoad : "");
             }
         }
 
@@ -102,7 +104,7 @@ namespace MrbCompat
         static Settings Read(string[] words, Settings from, bool start)
         {
             bool vita = Platform.Vita;
-            var s = new Settings { AnimHash = from.AnimHash, WeaponRest = from.WeaponRest, XfSame = from.XfSame, CastReuse = from.CastReuse, Ko = from.Ko, Hz = from.Hz };
+            var s = new Settings { AnimHash = from.AnimHash, WeaponRest = from.WeaponRest, XfSame = from.XfSame, CastReuse = from.CastReuse, Ko = from.Ko, Hz = from.Hz, HzLoad = from.HzLoad };
             string anim = Value(words, "-mrb-anim-hash") ?? (start ? (vita ? "on" : "game") : null);
             if (anim != null) s.AnimHash = anim == "on" ? "on" : "game";
             string rest = Value(words, "-mrb-weapon-rest") ?? (start ? (vita ? "4" : "game") : null);
@@ -116,6 +118,8 @@ namespace MrbCompat
             if (ko != null) s.Ko = ko == "none" ? "" : ko;
             string hz = Value(words, "-mrb-crowd-hz");
             if (hz != null) s.Hz = int.TryParse(hz, out n) && n > 0 ? n : 0;
+            string load = Value(words, "-mrb-crowd-hz-load");
+            if (load != null) s.HzLoad = int.TryParse(load, out n) && n > 0 ? n : 0;
             return s;
         }
 
@@ -126,7 +130,9 @@ namespace MrbCompat
             PerfCrowdWeapon.Configure(s.WeaponRest);
             PerfCrowdCast.Configure(s.CastReuse);
             PerfCrowdKo.Set(s.Ko);
-            PerfPhysicsStep.ForceHz(s.Hz);
+            hzLoad = s.HzLoad;
+            hzFixed = s.Hz;
+            PerfPhysicsStep.ForceHz(s.Hz > 0 ? s.Hz : loaded ? 30 : 0);
         }
 
         static void Apply(Settings s, string why)
@@ -156,6 +162,7 @@ namespace MrbCompat
             frames++;
             Alternate();
             AbTick();
+            LoadTick();
             PerfCrowdKo.Frame();
             if (sleepEvery > 0f && Time.realtimeSinceStartup >= nextSleep)
             {
@@ -225,6 +232,51 @@ namespace MrbCompat
         float altNext;
         int altStep, altVariant;
         string altScene;
+
+        // -mrb-crowd-hz-load <fps>|game: while the frame rate stays below fps (a 1-s average, for 1 s), the fixed step runs at 30 Hz
+        // (PerfPhysicsStep.ForceHz, the same as -mrb-fixed-hz 30 with the game's per-step deltas scaled); back to the scene's
+        // rate once it stays above 55 fps for 3 s, and never sooner than 5 s after a change. Off in Menu/Loading. A heavy
+        // fight then runs fewer fixed steps a frame; a calm stretch near 60 fps keeps the game's 50 Hz. MRB_CROWD hz-load lines.
+        static int hzLoad, hzFixed;
+        static bool loaded;
+        float loadAvg = 1f / 60f, loadBelow, loadAbove, loadSince;
+
+        void LoadTick()
+        {
+            if (hzLoad <= 0 || hzFixed > 0)
+            {
+                if (loaded && hzFixed <= 0) { loaded = false; PerfPhysicsStep.ForceHz(0); }
+                return;
+            }
+            string scene = Scene();
+            bool level = scene.StartsWith("Level_") || scene.StartsWith("Survival_");
+            float dt = Time.unscaledDeltaTime;
+            if (!level || dt <= 0f || dt > 0.5f)
+            {
+                if (!level && loaded) { loaded = false; PerfPhysicsStep.ForceHz(0); Debug.Log("MRB_CROWD hz-load off (" + scene + ")"); }
+                loadBelow = loadAbove = 0f;
+                return;
+            }
+            loadAvg += (dt - loadAvg) * Mathf.Min(1f, dt);
+            float fps = 1f / loadAvg, now = Time.realtimeSinceStartup;
+            loadBelow = fps < hzLoad ? loadBelow + dt : 0f;
+            loadAbove = fps > 55f ? loadAbove + dt : 0f;
+            if (now - loadSince < 5f) return;
+            if (!loaded && loadBelow >= 1f)
+            {
+                loaded = true;
+                loadSince = now;
+                PerfPhysicsStep.ForceHz(30);
+                Debug.Log("MRB_CROWD hz-load 30 at " + fps.ToString("F1") + " fps in " + scene);
+            }
+            else if (loaded && loadAbove >= 3f)
+            {
+                loaded = false;
+                loadSince = now;
+                PerfPhysicsStep.ForceHz(0);
+                Debug.Log("MRB_CROWD hz-load back at " + fps.ToString("F1") + " fps in " + scene);
+            }
+        }
 
         // -mrb-crowd-ab <s> -mrb-crowd-ab-b <variant|variant...>: every s seconds in a level (from 20 s in), time stopped and
         // the same moment photographed with the settings in force (<shots>/crowd-ab-<n>-a-<scene>) and with each variant
