@@ -1175,3 +1175,26 @@ Splits the +7.6 to +9.6 fps that hiding 7-3's whole Background sorting layer gav
 - The blood isn't worth chasing: hiding all of it gains at most +1.4, and fewer particles or a flat material gain nothing.
 - No option here is a slight-or-no look change with a gain above the noise. The candidates left would be visible: an unlit wall, or a wall baked with the arena's light. Those go to the owner first.
 - Runs: `s6-73-hide`, `s6-73-cheap` (build 20261128-1754-e37964f7, install 19:01:45-19:14:20), `s7-73-wall-a/b` (20261128-1940-07622a79, install 19:48:47-20:01:09), `s8-73-door-a/b` (20261128-2054-d218a685, install 21:11:15-21:24:12). No exceptions. Afterwards the game was closed and args.txt was empty.
+
+## No character shadows in crowds (2026-11-29, console .151)
+
+An option: no shadows in crowds only, normal fights keep theirs. `-mrb-crowd-shadows <hide>:<show>|game` (PerfCrowdShadow.cs, rewriter HookShadows); `8:5` turns it on, `game` (the default everywhere, the PS Vita included) keeps the game's shadows.
+**Default off.** The owner saw the console A/B and the pictures below and kept the shadows: the gain is +1.9 fps in 2-2's opening crowd (noisy: the window differences range from -13.8 to +18.4) and +0.6 in 5-5, within noise. Off, the hooks are one static bool read each (ShadowMaker.Animate, ShadowMaker.MrbSprite, Character.LateUpdate) and nothing is counted.
+- **When.** Character.LateUpdate starts with a count: each living character (current_life > 0) whose Body is in the main camera's view (1-unit margin) counts once a frame, the idle spectators too (the count comes before the physics agent's LateUpdate gate), the bodies on the floor not. With 8 or more on screen for 0.5 s the characters' shadows go; with 5 or fewer for 2 s they come back. Each level start and checkpoint restart starts shown. The thresholds: 2-2's opening crowd has 8-16 living characters on screen, 5-5's arena 17-19, a normal fight in 1-1 3-6 (it went over 8 for 8 s in 150 s).
+- **Which.** ShadowMaker's CHARACTER shadows; not the weapons', the decor's, nor the mirror-floor shadows of 8-1/8-2 (their reflection follows the same calls).
+- **How.** The shadow's sprite is set to null once (nothing to draw); while hidden, ShadowMaker.Animate returns at once, so its sprite, flip, position and rotation writes are skipped too. The game's Activate/Deactivate (renderer.enabled), SetAlpha and ChangeReflection are left alone.
+- **Back.** On one frame, without a fade (the shadow's colour is the game's own: SetAlpha fades it with a dying body). A shadow stays hidden until its next full Animate, which sets its sprite, flip, position and rotation from that frame: ShadowMaker.MrbSprite (the sprite-only update of an idle character's skipped LateUpdate) doesn't bring it back, so a character that moved while hidden never shows its shadow in the old place. An idle spectator's shadow comes back up to 3 frames after the others.
+
+**Look.** Same-moment pairs on the console (`cs3-shots`, `-mrb-crowd-ab 15 -mrb-crowd-ab-b -mrb-crowd-shadows,game`: left `8:5` in a crowd (the build's default then), right the game's), the shadows back under the right feet in the right shots: `docs/img/crowds/22-crowd-shadows.jpg`, `docs/img/crowds/55-crowd-shadows.jpg`.
+
+**Switching.** Vita3K (instance 36), 150 s each at difficulty 3: in 2-2 the shadows went and came back about once every 30 s as the crowd came and went (hidden at 8-14 characters on screen, back at 2-5); in 5-5 hidden throughout once the spectators gathered; in 1-1 shown except for 8 s with 8 enemies on screen. No flicker at the threshold (the 0.5-s and 2-s holds and the 8/5 gap).
+
+**Console A/B** (build 7840628, `mrb-vita-20261129-0037-2b15b58a.vpk`, installed 00:37-00:50; difficulty 3, the bot, uncapped, no `-mrb-phases`/`-mrb-threads`; `-mrb-crowd-alt 10 -mrb-crowd-alt-b -mrb-crowd-shadows,game`):
+
+| Level | `8:5` (shadows hidden in crowds) fps median (p10) | `game` | median of the neighbouring-window differences |
+|---|--:|--:|--:|
+| 2-2 opening, three replays (`cs1-22`) | 33.4 (19.1) | 28.4 (17.4) | +1.9 (range -13.8 to +18.4) |
+| 5-5 until the Butcher fell (`cs2-55`) | 45.7 (37.5) | 45.6 (37.7) | +0.6 (range -8.4 to +8.4) |
+
+- The gain is small: about 1-2 fps where the crowd is. The round-2 knock-out (`ko1`, +2.4 fps in 5-5) switched off every ShadowMaker renderer, the weapons' too, and ran with the phase timing on; without it 5-5 now runs at 45 fps, where the same 0.7 ms of render is worth less than at 37.
+- No exception and no new crash dump in `cs1-22`, `cs2-55`, `cs3-shots`, nor in Vita3K (2-2, 5-5, 1-1). At the end the console was left with the game closed, args.txt empty and the lock released.

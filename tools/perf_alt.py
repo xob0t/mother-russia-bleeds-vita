@@ -52,13 +52,14 @@ def beats(path, settle):
             for key, value in re.findall(r'(\w+)=([\d.]+)', line.split(' top ')[0]):
                 if key in PHASES:
                     last[key] = float(value)
+    phased = any('frame' in r for r in rows)  # a run without -mrb-phases has only the heartbeats
     out = []
     for row in rows:
         before = [s for s in switches if s[0] <= row['t']]
         if not before:
             continue
         start, state = before[-1]
-        if state == '-' or row['t'] - 2.0 < start or row['t'] - start < settle or 'frame' not in row:
+        if state == '-' or row['t'] - 2.0 < start or row['t'] - start < settle or (phased and 'frame' not in row):
             continue
         row['state'] = state
         row['window'] = start
@@ -70,7 +71,7 @@ def summary(rows):
     fps = sorted(r['fps'] for r in rows)
     p10 = fps[max(0, int(len(fps) * 0.1) - (1 if len(fps) >= 10 else 0))]
     text = f'beats={len(rows):3d} fps={statistics.median(fps):5.1f} p10={p10:5.1f} missed={1 - statistics.mean(fps) / 60:4.0%}'
-    return text + ' ' + ' '.join(f'{k}={statistics.median(r[k] for r in rows if k in r):.2f}' for k in PHASES)
+    return text + ' ' + ' '.join(f'{k}={statistics.median(r[k] for r in rows if k in r):.2f}' for k in PHASES if any(k in r for r in rows))
 
 
 def main():
