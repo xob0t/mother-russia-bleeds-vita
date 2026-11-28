@@ -122,6 +122,7 @@ namespace MrbCompat
         Settings settings;
         string liveText = "";
         float nextScan, nextLive, nextFade, nextScene;
+        readonly bool orderCheck = Platform.Value("-mrb-light-order-check") != null;
         string scene = "";
 
         public class Settings
@@ -428,8 +429,10 @@ namespace MrbCompat
                 // New lights (spawned, activated) get the settings within a second.
                 nextScan = now + 1f;
                 ScanLights();
-                // A lit sprite shader loaded since (a prefab's material) gets the SubShader choice too.
-                if (lit != "game") ApplyShaders();
+                // A lit sprite shader loaded since (a prefab's material) gets the SubShader choice too. -mrb-scans
+                // cached: only when one may have come (a scene change or level start, or an object the game made with
+                // a lit shader not seen yet), not Resources.FindObjectsOfTypeAll every second (8 ms on the console).
+                if (lit != "game" && ShadersMayHaveChanged()) ApplyShaders();
             }
             if (settings.min > 0f && now >= nextFade)
             {
@@ -616,12 +619,96 @@ namespace MrbCompat
             originals.Clear();
         }
 
+        // -mrb-scans cached: the lights from a registry (PerfSpawn.cs) instead of FindObjectsOfType<Light> every second
+        // (8 ms on the console, in every level). FindObjectsOfType gives the lights of active GameObjects, in instance
+        // id order (checked on the console with -mrb-light-order-check: the list's light order breaks ties in its
+        // ranking), so the registry's are filtered and sorted the same way.
+        static PerfFind lightFind;
+        static readonly List<Light> found = new List<Light>();
+        static readonly Comparison<Light> ById = (a, b) => a.GetInstanceID().CompareTo(b.GetInstanceID());
+        int orderChecks, orderDiffers, orderLogged;
+
+        void FindLights(List<Light> into)
+        {
+            into.Clear();
+            if (lightFind == null) lightFind = new PerfFind(typeof(Light));
+            List<Component> all = lightFind.All();
+            for (int i = 0; i < all.Count; i++)
+            {
+                Light light = all[i] as Light;
+                if (light != null && light.gameObject.activeInHierarchy) into.Add(light);
+            }
+            into.Sort(ById);
+        }
+
+        // -mrb-light-order-check: both ways, compared (MRB_LIGHTS order line every 10 checks).
+        void CheckOrder(Light[] scanned)
+        {
+            FindLights(found);
+            orderChecks++;
+            bool same = found.Count == scanned.Length;
+            for (int i = 0; same && i < scanned.Length; i++) same = found[i] == scanned[i];
+            if (!same)
+            {
+                orderDiffers++;
+                if (orderLogged++ < 5)
+                {
+                    var a = new System.Text.StringBuilder();
+                    for (int i = 0; i < scanned.Length && i < 12; i++) a.Append(scanned[i].GetInstanceID()).Append(',');
+                    var b = new System.Text.StringBuilder();
+                    for (int i = 0; i < found.Count && i < 12; i++) b.Append(found[i].GetInstanceID()).Append(',');
+                    Debug.Log("MRB_LIGHTS order differs: scan " + scanned.Length + " [" + a + "] registry " + found.Count + " [" + b + "]");
+                }
+            }
+            if (orderChecks % 10 == 0) Debug.Log("MRB_LIGHTS order check: " + orderChecks + " checks, " + orderDiffers + " differ");
+        }
+
+        int shaderEpoch = -1;
+        PerfSpawn.Feed shaderFeed;
+
+        bool ShadersMayHaveChanged()
+        {
+            if (!PerfFind.Enabled) return true;
+            if (shaderFeed == null) shaderFeed = PerfSpawn.Open();
+            bool changed = !shaderFeed.Continuous || shaderFeed.Overflowed() || shaderEpoch != PerfFind.LevelEpoch;
+            shaderEpoch = PerfFind.LevelEpoch;
+            shaderFeed.Want();
+            List<UnityEngine.Object> made = shaderFeed.Take();
+            for (int i = 0; i < made.Count && !changed; i++)
+            {
+                UnityEngine.Object o = made[i];
+                if (o == null) continue;
+                GameObject go = o as GameObject ?? (o is Component ? ((Component)o).gameObject : null);
+                if (go == null) continue;
+                foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true))
+                {
+                    foreach (Material m in r.sharedMaterials)
+                    {
+                        Shader shader = m != null ? m.shader : null;
+                        if (shader != null && !litShaders.Contains(shader) && Array.IndexOf(LitShaders, shader.name) >= 0)
+                        {
+                            changed = true;
+                            break;
+                        }
+                    }
+                    if (changed) break;
+                }
+            }
+            return changed;
+        }
+
         void ScanLights()
         {
             lights.Clear();
             long scan = PerfCost.Start();
-            lights.AddRange(FindObjectsOfType<Light>());
-            PerfCost.Stop("scan Light", scan);
+            if (PerfFind.Enabled && !orderCheck) FindLights(lights);
+            else
+            {
+                Light[] scanned = FindObjectsOfType<Light>();
+                lights.AddRange(scanned);
+                if (orderCheck) CheckOrder(scanned);
+            }
+            PerfCost.Stop(PerfFind.Enabled && !orderCheck ? "registry Light" : "scan Light", scan);
             if (settings == null) return;
             foreach (Light light in lights)
             {
