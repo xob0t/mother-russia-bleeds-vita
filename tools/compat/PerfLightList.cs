@@ -412,7 +412,7 @@ namespace MrbCompat
                 else missedCount++;
                 if (started && missedLogged++ < 20)
                     Debug.Log("MRB_LIGHTS list find missed: " + renderer.name + " (parent " + (renderer.transform.parent != null ? renderer.transform.parent.name : "-") +
-                              ", root " + renderer.transform.root.name + ", scene " + renderer.gameObject.scene.name + ", material " + renderer.sharedMaterial.name + ")");
+                              ", root " + renderer.transform.root.name + " id " + renderer.transform.root.gameObject.GetInstanceID() + ", parent id " + (renderer.transform.parent != null ? renderer.transform.parent.gameObject.GetInstanceID() : 0) + ", scene " + renderer.gameObject.scene.name + ", material " + renderer.sharedMaterial.name + ")");
                 Consider(renderer, litShaders, tileSize, tiles);  // counted once
             }
         }

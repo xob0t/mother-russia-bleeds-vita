@@ -76,11 +76,24 @@ namespace MrbCompat
         }
 
         // After Object.Instantiate (any overload): the new object (a GameObject, or a component of one).
+        // -mrb-spawn-log: every object the hooks see, logged (MRB_SPAWN; a test).
+        static int logState;
+
+        static void LogMade(string how, Object o)
+        {
+            if (logState == 0) logState = System.Array.IndexOf(Platform.Args, "-mrb-spawn-log") >= 0 ? 1 : 2;
+            if (logState != 1) return;
+            Component c = o as Component;
+            GameObject go = o as GameObject ?? (c != null ? c.gameObject : null);
+            Debug.Log("MRB_SPAWN " + how + " " + o.GetType().Name + " " + (go != null ? go.name + " id " + go.GetInstanceID() : "-"));
+        }
+
         public static void Instantiated(Object created)
         {
             Feed[] all = feeds;
             if (all.Length == 0 || (object)created == null) return;
             Made++;
+            LogMade("instantiate", created);
             for (int i = 0; i < all.Length; i++) all[i].Put(created);
         }
 
@@ -90,6 +103,7 @@ namespace MrbCompat
             Feed[] all = feeds;
             if (all.Length == 0 || (object)added == null) return;
             Made++;
+            LogMade("add", added);
             for (int i = 0; i < all.Length; i++) all[i].Put(added);
         }
     }
