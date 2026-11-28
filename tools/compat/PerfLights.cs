@@ -23,7 +23,39 @@ using UnityEngine;
 //        list8     the same with 8
 //   -mrb-light-tiles <units>     with list / list8: lit sprites larger than this are drawn as tiles of at most that
 //                                size, each with its own lights (PerfSpriteTiles.cs); default 0 (off)
-//   -mrb-scene-lit <scene=mode,...>  a different -mrb-lit in scenes whose name contains scene (5-2=list8); the
+//   -mrb-list-update lazy|lazy-full|game
+//                                with list / list8: when a sprite's lights are ranked and written again
+//                                (PerfLightList.cs). lazy (default): when it moved or a light that reaches it changed,
+//                                over the lights that reached it and those that changed, and only the values that
+//                                differ; lazy-full: the same over every light; game: the first version, every visible
+//                                sprite every frame while any light moves
+//   -mrb-list-values-hz <hz>     lazy: how often a light's new colour, intensity or range is passed on (15; 0 every frame)
+//   -mrb-list-skip on|game       with list / list8: on (default) lays each list out by place, and the shader skips a
+//                                group of 4 lights where none reaches the pixel (exactly what they'd add: 0); game: rank
+//                                order, no skipping
+//   -mrb-light-ab <s> -mrb-light-ab-b <flag,value,...>
+//                                every s seconds (from 20 s into a level), the same moment twice: time stopped
+//                                (Time.timeScale 0), a screenshot with the settings in force (<shots>/ab-<n>-a-...),
+//                                then with these flags added (commas for spaces), a second one (-b-), and back. For
+//                                before/after pictures of a lighting change; a test switch (each pair stops the game
+//                                for a few seconds). Several variants separated by |: one shot each (-b1-, -b2-).
+//                                -mrb-light-ab-hold <s> holds each state s seconds, logging MRB_LIGHTS ab hold (for
+//                                Vita3K, whose screenshots are taken from outside)
+//   -mrb-light-alt <s> -mrb-light-alt-b <flag,value,...>
+//                                in a level, every s seconds between the settings in force (a) and those with these
+//                                flags added (b, commas for spaces), logging MRB_LIGHTS alt a|b: an A/B over the same
+//                                stretch of a level (tools/perf_alt.py groups the heartbeats). For timing runs. Several
+//                                variants separated by | go a, b1, a, b2, ... (alt b1, alt b2)
+//   -mrb-list-slice <n>          lazy: a sprite whose list changes only because lights moved is updated on every n-th frame
+//                                (round robin) rather than each frame; default 1. Moving pools lag by up to n - 1 frames
+//   -mrb-list-refresh <s>        how often the scene is searched for new lit sprites (1 s; the search takes 7.5-8.5 ms)
+//   -mrb-list-verify on          lazy: check every visible sprite's list against a ranking from scratch each frame
+//                                (counts in MRB_LIGHTS list stats; costs a full ranking, for tests)
+//   -mrb-list-min <score>        with list / list8: a light must give a sprite more than this to be in its list (default
+//                                0: 1e-4, as before)
+//   -mrb-list-rel <fraction>     with list8: lights after the 4th only if they give at least this fraction of the first's
+//                                score (default 0: all 8)
+//   -mrb-scene-lit <scene=mode,...>  a different -mrb-lit in scenes whose name contains scene (5-2=list); the
 //                  PS Vita default is DefaultSceneLit (the levels with the most point and spot lights)
 //   -mrb-pixel-lights <n>        QualitySettings.pixelLightCount (the game's Fantastic level has 4)
 //   -mrb-light-mode game|auto|vertex|pixel
@@ -58,10 +90,11 @@ namespace MrbCompat
         const int GameLod = 300, TintLod = 250, OnePassLod = 200;
         static readonly string[] LitShaders = { "Sprites/Diffuse", "Sprites/Pixel-Tint - Diffuse" };
         // Levels with the most point and spot lights (light_survey.py: 5-2 99, 7-3 32, 8-1 24), where onepass
-        // loses the lights at the sides of large sprites (docs/lighting.md).
+        // loses the lights at the sides of large sprites (docs/lighting.md). 5-2 takes the 4 strongest (list): with 8 it
+        // ran 33-40 fps on the console, with 4 51-53, and the owner chose that (2026-11-28; it loses some floor pools).
         // (2-2 was in it: its sprites get at most 9 point and spot lights, which onepass nearly covers, and its fires
         // flicker every frame; the console ran it at 12.5 fps with list8. docs/lighting.md.)
-        public const string DefaultSceneLit = "5-2=list8,7-3=list8,8-1=list8";
+        public const string DefaultSceneLit = "5-2=list,7-3=list8,8-1=list8";
         readonly HashSet<Shader> litShaders = new HashSet<Shader>();
         string lit = "game";  // settings.lit, or the scene's override
         const string TintShader = "Sprites/Pixel-Tint - Diffuse";
@@ -102,6 +135,12 @@ namespace MrbCompat
             // -mrb-light-tiles: with list / list8, sprites larger than this are tiled (0 off). Off by default: list8
             // without tiles is what was checked in the real Level 5-2 (build 25); tiles are an option to measure.
             public float tiles = 0f;
+            public string listUpdate = "lazy";
+            public float listValuesHz = 15f, listMin, listRel;
+            public bool listVerify;
+            public int listSlice = 1;
+            public float listRefresh = 1f;
+            public string listSkip = "on";
             public float shadowDistance = -1f;
             public string[] words = new string[0];  // all of them, for DiagLights
 
@@ -110,6 +149,8 @@ namespace MrbCompat
                 return "lit=" + lit + " pixel_lights=" + (pixelLights < 0 ? "quality" : pixelLights.ToString()) + " light_mode=" + mode +
                        (scenes != null ? " scenes=" + string.Join(",", scenes) : "") + (names != null ? " names=" + string.Join(",", names) : "") +
                        " types=" + string.Join(",", types) + (cullMask != 0 ? " cull=" + cullText : "") + " min=" + min.ToString(Inv) + " baked=" + baked + " scene_lit=" + (sceneLit.Length > 0 ? sceneLit : "-") + " tiles=" + tiles.ToString(Inv) +
+                       " list_update=" + listUpdate + " list_skip=" + listSkip + " list_values_hz=" + listValuesHz.ToString(Inv) +
+                       (listSlice > 1 ? " list_slice=" + listSlice : "") + (listRefresh != 1f ? " list_refresh=" + listRefresh.ToString(Inv) : "") + (listVerify ? " list_verify=on" : "") + (listMin > 0f ? " list_min=" + listMin.ToString(Inv) : "") + (listRel > 0f ? " list_rel=" + listRel.ToString(Inv) : "") +
                        (shadowDistance >= 0f ? " shadow_distance=" + shadowDistance.ToString(Inv) : "");
             }
         }
@@ -156,6 +197,14 @@ namespace MrbCompat
             if ((v = Value(words, "-mrb-light-min")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.min = f;
             if ((v = Value(words, "-mrb-light-baked")) != null) s.baked = v.ToLowerInvariant();
             if ((v = Value(words, "-mrb-light-tiles")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.tiles = f;
+            if ((v = Value(words, "-mrb-list-update")) != null) s.listUpdate = v.ToLowerInvariant() == "game" ? "game" : v.ToLowerInvariant() == "lazy-full" ? "lazy-full" : "lazy";
+            if ((v = Value(words, "-mrb-list-values-hz")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listValuesHz = f;
+            if ((v = Value(words, "-mrb-list-skip")) != null) s.listSkip = v.ToLowerInvariant() == "game" ? "game" : "on";
+            if ((v = Value(words, "-mrb-list-refresh")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listRefresh = Math.Max(0.1f, f);
+            if ((v = Value(words, "-mrb-list-slice")) != null && int.TryParse(v, NumberStyles.Integer, Inv, out n)) s.listSlice = Math.Max(1, n);
+            if ((v = Value(words, "-mrb-list-verify")) != null) s.listVerify = v.ToLowerInvariant() == "on";
+            if ((v = Value(words, "-mrb-list-min")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listMin = f;
+            if ((v = Value(words, "-mrb-list-rel")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listRel = f;
             if ((v = Value(words, "-mrb-scene-lit")) != null) s.sceneLit = v == "-" || v == "none" ? "" : v.ToLowerInvariant();
             if ((v = Value(words, "-mrb-shadow-distance")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.shadowDistance = f;
             return s;
@@ -199,6 +248,101 @@ namespace MrbCompat
             return words.ToArray();
         }
 
+        float nextAb;
+        int abCount;
+        bool abRunning;
+        Settings altBase;  // -mrb-light-alt's a while b is in force
+        int altVariant = -1;
+        float nextAlt;
+
+        // -mrb-light-alt: see the top.
+        void AltTick()
+        {
+            Settings a = altBase ?? settings;
+            float every = 0f;
+            string text = Value(a.words, "-mrb-light-alt");
+            if (text == null || !float.TryParse(text, NumberStyles.Float, Inv, out every) || every <= 0f || abRunning) return;
+            if (scene.IndexOf("Level", StringComparison.OrdinalIgnoreCase) < 0 && scene.IndexOf("Survival", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                nextAlt = 0f;
+                return;
+            }
+            float now = Time.realtimeSinceStartup;
+            if (nextAlt == 0f) nextAlt = now + every;
+            if (now < nextAlt) return;
+            nextAlt = now + every;
+            if (altBase == null)
+            {
+                // the next variant: -mrb-light-alt-b holds one, or several separated by |
+                string[] variants = (Value(settings.words, "-mrb-light-alt-b") ?? "").Split('|');
+                altVariant = (altVariant + 1) % variants.Length;
+                altBase = settings;
+                Apply(Parse(Merge(altBase.words, variants[altVariant].Replace(',', ' '))), variants.Length > 1 ? "alt b" + (altVariant + 1) : "alt b");
+            }
+            else
+            {
+                Settings back = altBase;
+                altBase = null;
+                Apply(back, "alt a");
+            }
+        }
+
+        // -mrb-light-ab: see the top.
+        void AbTick()
+        {
+            float every = 0f;
+            string text = Value(settings.words, "-mrb-light-ab");
+            if (text == null || !float.TryParse(text, NumberStyles.Float, Inv, out every) || every <= 0f || abRunning) return;
+            if (scene.IndexOf("Level", StringComparison.OrdinalIgnoreCase) < 0 && scene.IndexOf("Survival", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                nextAb = 0f;
+                return;
+            }
+            float now = Time.realtimeSinceStartup;
+            if (nextAb == 0f) nextAb = now + 20f;
+            if (now < nextAb) return;
+            nextAb = now + every;
+            StartCoroutine(Ab());
+        }
+
+        System.Collections.IEnumerator Ab()
+        {
+            abRunning = true;
+            string[] variants = (Value(settings.words, "-mrb-light-ab-b") ?? "").Split('|');
+            Settings before = settings;
+            float scale = Time.timeScale;
+            Time.timeScale = 0f;
+            string name = "ab-" + (++abCount).ToString("D2") + "-";
+            string where = scene.Replace(' ', '_').Replace('+', '_');
+            float hold = 0f;
+            string holdText = Value(settings.words, "-mrb-light-ab-hold");
+            if (holdText != null) float.TryParse(holdText, NumberStyles.Float, Inv, out hold);
+            for (int i = 0; i < 4; i++) yield return null;
+            DiagShots.Take(name + "a-" + where, "read");
+            if (hold > 0f)
+            {
+                // Vita3K gives no pixels back to the game: these holds are for its own screenshots, taken from outside.
+                Debug.Log("MRB_LIGHTS ab hold " + name + "a for " + hold.ToString(Inv) + " s");
+                for (float until = Time.realtimeSinceStartup + hold; Time.realtimeSinceStartup < until;) yield return null;
+            }
+            for (int v = 0; v < variants.Length; v++)
+            {
+                for (int i = 0; i < 4; i++) yield return null;
+                Apply(Parse(Merge(before.words, variants[v].Replace(',', ' '))), "ab b");
+                for (int i = 0; i < 6; i++) yield return null;
+                DiagShots.Take(name + (variants.Length > 1 ? "b" + (v + 1) : "b") + "-" + where, "read");
+                if (hold > 0f)
+                {
+                    Debug.Log("MRB_LIGHTS ab hold " + name + (variants.Length > 1 ? "b" + (v + 1) : "b") + " for " + hold.ToString(Inv) + " s");
+                    for (float until = Time.realtimeSinceStartup + hold; Time.realtimeSinceStartup < until;) yield return null;
+                }
+                for (int i = 0; i < 4; i++) yield return null;
+                Apply(before, "ab a");
+            }
+            Time.timeScale = scale;
+            abRunning = false;
+        }
+
         void Start()
         {
             ReadLive(true);
@@ -212,6 +356,12 @@ namespace MrbCompat
 
         void SceneChanged()
         {
+            if (altBase != null)
+            {
+                settings = altBase;
+                altBase = null;
+            }
+            nextAlt = 0f;
             originals.Clear();
             DiagLights.SceneChanged();
             PerfLightList.SceneChanged();
@@ -256,13 +406,23 @@ namespace MrbCompat
                 FadeLights();
             }
             DiagLights.Tick(lights, Selected);
+            AbTick();
+            AltTick();
         }
 
         // After the game's Updates (sprites and lights where they'll be drawn): the per-sprite light lists.
         void LateUpdate()
         {
             if (lit == "list" || lit == "list8")
-                PerfLightList.Tick(lights, litShaders, lit == "list8" ? 8 : 4, settings.tiles);
+            {
+                PerfLightList.Verify = settings.listVerify;
+                PerfLightList.Skip = settings.listSkip != "game";
+                PerfLightList.Incremental = settings.listUpdate != "lazy-full";
+                PerfLightList.Slice = settings.listSlice;
+                PerfLightList.Refresh = settings.listRefresh;
+                PerfLightList.Tick(lights, litShaders, lit == "list8" ? 8 : 4, settings.tiles, settings.listUpdate != "game",
+                    Mathf.Max(1e-4f, settings.listMin), settings.listRel, settings.listValuesHz);
+            }
         }
 
         void ReadLive(bool first)
@@ -275,6 +435,7 @@ namespace MrbCompat
                     if (liveText.Length > 0)
                     {
                         liveText = "";
+                        altBase = null;  // -mrb-light-alt starts again from these settings
                         Apply(Parse(Platform.Args), "live file removed");
                     }
                     return;
@@ -283,6 +444,7 @@ namespace MrbCompat
                 string text = File.ReadAllText(path).Trim();
                 if (!first && text == liveText) return;
                 liveText = text;
+                altBase = null;  // -mrb-light-alt starts again from these settings
                 Apply(Parse(Merge(Platform.Args, text)), "live file");
             }
             catch (Exception exception)
