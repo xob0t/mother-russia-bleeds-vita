@@ -15,13 +15,30 @@ using UnityEngine;
 //       sprites= opaque=<sprites whose texture has no alpha (DXT1, RGB24, RGB565) and whose colour alpha is 1>
 //       lit=<drawn with a Diffuse shader: one more pass per pixel light with the game's lighting> particles=<count>/<fill>
 //       ui=<visible UI Graphics>/<their rects' fill> (canvases draw with their camera, or over everything if overlay)
-//       top=<the largest: name[shader]:screens,...>
+//       top=<the largest: name[shader(,particles)/sorting layer]:screens,...> (-mrb-gpu-probe-top <n>, 8 by default)
+//       layers=<sorting layer:visible renderers/screens,...>
 namespace MrbCompat
 {
     public static class PerfGpuProbe
     {
         static readonly Dictionary<Type, bool> effectTypes = new Dictionary<Type, bool>();
         static ParticleSystem.Particle[] particles = new ParticleSystem.Particle[1000];
+        // -mrb-gpu-probe-top <n>: how many of the largest renderers the line names (8)
+        static int topCount = -1;
+
+        static int TopCount
+        {
+            get
+            {
+                if (topCount < 0)
+                {
+                    int n;
+                    string v = Platform.Value("-mrb-gpu-probe-top");
+                    topCount = v != null && int.TryParse(v, out n) && n > 0 ? n : 8;
+                }
+                return topCount;
+            }
+        }
 
         static bool IsImageEffect(Type type)
         {
@@ -97,6 +114,8 @@ namespace MrbCompat
             double fill = 0, sprites = 0, opaque = 0, lit = 0, particleFill = 0;
             int visible = 0, particleCount = 0;
             var top = new List<KeyValuePair<string, double>>();
+            var layers = new Dictionary<string, double>();
+            var layerCounts = new Dictionary<string, int>();
             float halfHeight = cam != null && cam.orthographic ? cam.orthographicSize : 1f;
             float aspect = cam != null ? cam.aspect : 1.7647f;
             foreach (Renderer r in cam != null ? UnityEngine.Object.FindObjectsOfType<Renderer>() : new Renderer[0])
@@ -143,7 +162,16 @@ namespace MrbCompat
                 }
                 fill += area;
                 if (isLit) lit += area;
-                top.Add(new KeyValuePair<string, double>(r.name.Replace(' ', '_') + "[" + shader.Replace(' ', '_') + "]", area));
+                string layer = r.sortingLayerName;
+                double sum;
+                layers.TryGetValue(layer, out sum);
+                layers[layer] = sum + area;
+                int k;
+                layerCounts.TryGetValue(layer, out k);
+                layerCounts[layer] = k + 1;
+                SpriteRenderer spriteR = r as SpriteRenderer;
+                string verts = spriteR != null && spriteR.sprite != null ? ",v" + spriteR.sprite.vertices.Length + ",t" + spriteR.sprite.texture.width + "x" + spriteR.sprite.texture.height : "";
+                top.Add(new KeyValuePair<string, double>(r.name.Replace(' ', '_') + "[" + shader.Replace(' ', '_') + (pr != null ? ",particles" : "") + verts + "/" + layer + "]", area));
             }
             int uiCount = 0;
             double uiFill = 0;
@@ -176,7 +204,8 @@ namespace MrbCompat
                 .Append(" opaque=").Append(PerfGpu.F(opaque, 2)).Append(" lit=").Append(PerfGpu.F(lit, 2))
                 .Append(" particles=").Append(particleCount).Append('/').Append(PerfGpu.F(particleFill, 2))
                 .Append(" ui=").Append(uiCount).Append('/').Append(PerfGpu.F(uiFill, 2)).Append(" top=")
-                .Append(string.Join(",", top.OrderByDescending(p => p.Value).Take(8).Select(p => p.Key + ":" + PerfGpu.F(p.Value, 2)).ToArray()));
+                .Append(string.Join(",", top.OrderByDescending(p => p.Value).Take(TopCount).Select(p => p.Key + ":" + PerfGpu.F(p.Value, 2)).ToArray()))
+                .Append(" layers=").Append(string.Join(",", layers.OrderByDescending(p => p.Value).Select(p => p.Key + ":" + layerCounts[p.Key] + "/" + PerfGpu.F(p.Value, 2)).ToArray()));
             PerfGpu.LastLine = line.ToString();
             Debug.Log(PerfGpu.LastLine);
         }
