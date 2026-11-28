@@ -51,6 +51,7 @@ namespace MrbCompat
         {
             public SpriteRenderer renderer;
             public int id;  // the renderer's instance id (byId's key)
+            public int cap = 8;  // -mrb-list-cap: at most this many lights for this sprite
             public MaterialPropertyBlock block;
             public int count = -1;  // lights written; -1 before the first write
             public int[] chosen = new int[8];  // their light instance ids
@@ -223,6 +224,7 @@ namespace MrbCompat
         {
             if (renderer == null || byId.ContainsKey(renderer.GetInstanceID())) return;
             Target target = new Target { renderer = renderer, id = renderer.GetInstanceID(), block = new MaterialPropertyBlock(), gameObject = renderer.gameObject, transform = renderer.transform };
+            target.cap = CapFor(renderer.name);
             targets.Add(target);
             byId[target.id] = target;
         }
@@ -290,6 +292,7 @@ namespace MrbCompat
             if (!renderer.gameObject.activeInHierarchy) return false;
             Material material = renderer.sharedMaterial;
             if (material == null || !litShaders.Contains(material.shader)) return false;
+            if (Off(renderer)) return false;  // -mrb-list-off
             List<SpriteRenderer> tileList = null;
             try
             {
@@ -770,6 +773,7 @@ namespace MrbCompat
                 }
                 collected = false;
             }
+            if (releaseOff) ReleaseOff();
             int frame = Time.frameCount;
             // A frame without a Tick (another lighting mode, a scene change) or another way of finding: collect again.
             if (frame - lastTickFrame > 1 || Find != lastFind) collected = false;
@@ -882,7 +886,7 @@ namespace MrbCompat
                 bool moved = target.count < 0 || target.bounds != bounds || target.geometry != geometryState;
                 if (moved || rankAll)
                 {
-                    int found = Rank(candidates, ref box, perSprite, floor, relative);
+                    int found = Rank(candidates, ref box, Capped(target, perSprite), floor, relative);
                     ranked++;
                     target.bounds = bounds;
                     target.geometry = geometryState;
@@ -900,7 +904,7 @@ namespace MrbCompat
                         if (!candidateById.TryGetValue(target.chosen[j], out index)) missing = true;
                         else best[found++] = index;
                     }
-                    if (missing) found = Rank(candidates, ref box, perSprite, floor, relative);
+                    if (missing) found = Rank(candidates, ref box, Capped(target, perSprite), floor, relative);
                     WriteRanked(target, found, layer, false);
                 }
             }
@@ -968,7 +972,7 @@ namespace MrbCompat
                 long start = System.Diagnostics.Stopwatch.GetTimestamp();
                 if (rank && (full || !Incremental))
                 {
-                    found = Rank(live, ref box, perSprite, floor, relative, target.reach);
+                    found = Rank(live, ref box, Capped(target, perSprite), floor, relative, target.reach);
                     ranked++;
                     target.bounds = bounds;
                     target.layer = layer;
@@ -993,7 +997,7 @@ namespace MrbCompat
                         }
                         union[at] = c;
                     }
-                    found = Rank(union, ref box, perSprite, floor, relative, target.reach);
+                    found = Rank(union, ref box, Capped(target, perSprite), floor, relative, target.reach);
                     ranked++;
                     incrementalCount++;
                     target.bounds = bounds;
@@ -1045,7 +1049,7 @@ namespace MrbCompat
                 if (target.renderer == null || !target.visible || target.written == null) continue;
                 int layer = target.gameObject.layer;
                 Box box = new Box(target.renderer.bounds, layer);
-                int found = Rank(live, ref box, perSprite, floor, relative);
+                int found = Rank(live, ref box, Capped(target, perSprite), floor, relative);
                 verifyChecked++;
                 bool same = found == target.count;
                 for (int j = 0; same && j < found; j++) same = live[best[j]] == target.picked[j];
@@ -1261,6 +1265,86 @@ namespace MrbCompat
         }
 
         // Back to no list: the property blocks go.
+        // -mrb-list-cap <name=n,...>: sprites whose name contains name get at most n lights (list8 then evaluates one
+        // group of 4 per pixel for them: MrbLit.cginc skips the second group when the count is 4 or less).
+        // -mrb-list-off <name,...>: sprites whose name contains one of these get no list (lit per vertex by Unity's 8
+        // lights, MrbLit.cginc's fallback). For large, evenly lit sprites in rooms of many lights (7-3's wall over the
+        // bear doors). Empty by default.
+        static string capText = "", offText = "";
+        static readonly List<KeyValuePair<string, int>> caps = new List<KeyValuePair<string, int>>();
+        static readonly List<string> offs = new List<string>();
+
+        public static void SetCaps(string cap, string off)
+        {
+            cap = cap ?? "";
+            off = off ?? "";
+            if (cap == capText && off == offText) return;
+            capText = cap;
+            offText = off;
+            caps.Clear();
+            foreach (string entry in cap.Split(','))
+            {
+                int eq = entry.IndexOf('='), n;
+                if (eq > 0 && int.TryParse(entry.Substring(eq + 1), out n)) caps.Add(new KeyValuePair<string, int>(entry.Substring(0, eq), n));
+            }
+            offs.Clear();
+            foreach (string entry in off.Split(','))
+                if (entry.Length > 0) offs.Add(entry);
+            foreach (Target target in targets)
+            {
+                if (target.renderer == null) continue;
+                target.cap = CapFor(target.renderer.name);
+                target.count = -1;  // ranked and written again
+                target.written = null;
+            }
+            releaseOff = true;
+        }
+
+        static int CapFor(string name)
+        {
+            foreach (KeyValuePair<string, int> c in caps)
+                if (name.IndexOf(c.Key, System.StringComparison.Ordinal) >= 0) return c.Value;
+            return 8;
+        }
+
+        static int Capped(Target target, int perSprite)
+        {
+            return target.cap < perSprite ? target.cap : perSprite;
+        }
+
+        static bool Off(SpriteRenderer r)
+        {
+            if (offs.Count == 0) return false;
+            string name = r.name;
+            foreach (string o in offs)
+                if (name.IndexOf(o, System.StringComparison.Ordinal) >= 0) return true;
+            return false;
+        }
+
+        // -mrb-list-off changed: the sprites it names lose their lists, and every sprite is collected again.
+        static bool releaseOff;
+
+        static void ReleaseOff()
+        {
+            releaseOff = false;
+            collected = false;
+            for (int i = targets.Count - 1; i >= 0; i--)
+            {
+                Target target = targets[i];
+                if (target.renderer == null || !Off(target.renderer)) continue;
+                if (target.count >= 0 || target.written != null)
+                {
+                    MaterialPropertyBlock block = target.block;
+                    target.renderer.GetPropertyBlock(block);
+                    block.SetFloat(ids[24], 0f);
+                    block.SetFloat(ids[29], 0f);
+                    target.renderer.SetPropertyBlock(block);
+                }
+                byId.Remove(target.id);
+                targets.RemoveAt(i);
+            }
+        }
+
         public static void Clear()
         {
             foreach (Target target in targets)

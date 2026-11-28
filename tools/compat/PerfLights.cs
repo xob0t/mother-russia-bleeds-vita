@@ -153,6 +153,7 @@ namespace MrbCompat
             public int listSlice = 1;
             public float listRefresh = 1f;
             public string listFind = "hooks";
+            public string listCap = "", listOff = "";
             // -mrb-lit-far: per scene (like -mrb-scene-lit) or for all, the range past which onepass lights a point or
             // spot light per vertex instead of per pixel.
             // 8-5 (Nekro's throne room): its four range-100 FireLight 5s light every lit pixel of the room, and the GPU
@@ -169,7 +170,7 @@ namespace MrbCompat
                        (scenes != null ? " scenes=" + string.Join(",", scenes) : "") + (names != null ? " names=" + string.Join(",", names) : "") +
                        " types=" + string.Join(",", types) + (cullMask != 0 ? " cull=" + cullText : "") + " min=" + min.ToString(Inv) + " baked=" + baked + " scene_lit=" + (sceneLit.Length > 0 ? sceneLit : "-") + " tiles=" + tiles.ToString(Inv) +
                        " list_update=" + listUpdate + " list_skip=" + listSkip + " list_values_hz=" + listValuesHz.ToString(Inv) +
-                       (listSlice > 1 ? " list_slice=" + listSlice : "") + (listRefresh != 1f ? " list_refresh=" + listRefresh.ToString(Inv) : "") + (listFind != "hooks" ? " list_find=" + listFind : "") + (litFar.Length > 0 ? " lit_far=" + litFar : "") + (listVerify ? " list_verify=on" : "") + (listMin > 0f ? " list_min=" + listMin.ToString(Inv) : "") + (listRel > 0f ? " list_rel=" + listRel.ToString(Inv) : "") +
+                       (listSlice > 1 ? " list_slice=" + listSlice : "") + (listRefresh != 1f ? " list_refresh=" + listRefresh.ToString(Inv) : "") + (listFind != "hooks" ? " list_find=" + listFind : "") + (listCap.Length > 0 ? " list_cap=" + listCap : "") + (listOff.Length > 0 ? " list_off=" + listOff : "") + (litFar.Length > 0 ? " lit_far=" + litFar : "") + (listVerify ? " list_verify=on" : "") + (listMin > 0f ? " list_min=" + listMin.ToString(Inv) : "") + (listRel > 0f ? " list_rel=" + listRel.ToString(Inv) : "") +
                        (shadowDistance >= 0f ? " shadow_distance=" + shadowDistance.ToString(Inv) : "");
             }
         }
@@ -221,6 +222,8 @@ namespace MrbCompat
             if ((v = Value(words, "-mrb-list-skip")) != null) s.listSkip = v.ToLowerInvariant() == "game" ? "game" : "on";
             if ((v = Value(words, "-mrb-list-refresh")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listRefresh = Math.Max(0.1f, f);
             if ((v = Value(words, "-mrb-lit-far")) != null) s.litFar = v == "-" || v == "off" || v == "game" ? "" : v.ToLowerInvariant();
+            if ((v = Value(words, "-mrb-list-cap")) != null) s.listCap = v == "-" || v == "off" ? "" : v;
+            if ((v = Value(words, "-mrb-list-off")) != null) s.listOff = v == "-" || v == "off" ? "" : v;
             if ((v = Value(words, "-mrb-list-find")) != null) s.listFind = v.ToLowerInvariant() == "scan" || v.ToLowerInvariant() == "game" ? "scan" : v.ToLowerInvariant() == "check" ? "check" : "hooks";
             if ((v = Value(words, "-mrb-list-slice")) != null && int.TryParse(v, NumberStyles.Integer, Inv, out n)) s.listSlice = Math.Max(1, n);
             if ((v = Value(words, "-mrb-list-verify")) != null) s.listVerify = v.ToLowerInvariant() == "on";
@@ -481,6 +484,7 @@ namespace MrbCompat
                 PerfLightList.Incremental = settings.listUpdate != "lazy-full";
                 PerfLightList.Slice = settings.listSlice;
                 PerfLightList.Refresh = settings.listRefresh;
+                PerfLightList.SetCaps(settings.listCap, settings.listOff);
                 PerfLightList.Find = settings.listFind == "scan" ? PerfLightList.FindScan : settings.listFind == "check" ? PerfLightList.FindCheck : PerfLightList.FindHooks;
                 PerfLightList.Tick(lights, litShaders, lit == "list8" ? 8 : 4, settings.tiles, settings.listUpdate != "game",
                     Mathf.Max(1e-4f, settings.listMin), settings.listRel, settings.listValuesHz);
