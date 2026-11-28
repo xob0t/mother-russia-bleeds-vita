@@ -48,7 +48,17 @@ using UnityEngine;
 //                                variants separated by | go a, b1, a, b2, ... (alt b1, alt b2)
 //   -mrb-list-slice <n>          lazy: a sprite whose list changes only because lights moved is updated on every n-th frame
 //                                (round robin) rather than each frame; default 1. Moving pools lag by up to n - 1 frames
-//   -mrb-list-refresh <s>        how often the scene is searched for new lit sprites (1 s; the search takes 7.5-8.5 ms)
+//   -mrb-list-refresh <s>        how often a sprite not yet lit by a list is looked at again (1 s)
+//   -mrb-lit-far <range>|<scene=range,...>|off
+//                                onepass: point and spot lights whose range is past this are lit per vertex instead of
+//                                per pixel (MrbLit.cginc _MrbFarK); a sprite with no nearer light among its first four
+//                                skips the per-pixel lighting. PS Vita default DefaultLitFar (8-5=20); off: all per pixel
+//   -mrb-list-find hooks|scan|check
+//                                how new lit sprites are found (PerfLightList.cs). hooks (default): a registry of the
+//                                scene's sprites, collected once a scene and fed by the rewriter's Instantiate and
+//                                AddComponent hooks (PerfSpawn.cs); scan: FindObjectsOfType every -mrb-list-refresh
+//                                seconds (7.5-8.5 ms on the console: one long frame a second); check: hooks, and the
+//                                scan to count what the registry missed (a test)
 //   -mrb-list-verify on          lazy: check every visible sprite's list against a ranking from scratch each frame
 //                                (counts in MRB_LIGHTS list stats; costs a full ranking, for tests)
 //   -mrb-list-min <score>        with list / list8: a light must give a sprite more than this to be in its list (default
@@ -95,6 +105,7 @@ namespace MrbCompat
         // (2-2 was in it: its sprites get at most 9 point and spot lights, which onepass nearly covers, and its fires
         // flicker every frame; the console ran it at 12.5 fps with list8. docs/lighting.md.)
         public const string DefaultSceneLit = "5-2=list,7-3=list8,8-1=list8";
+        public const string DefaultLitFar = "8-5=20";
         readonly HashSet<Shader> litShaders = new HashSet<Shader>();
         string lit = "game";  // settings.lit, or the scene's override
         const string TintShader = "Sprites/Pixel-Tint - Diffuse";
@@ -116,6 +127,7 @@ namespace MrbCompat
         Settings settings;
         string liveText = "";
         float nextScan, nextLive, nextFade, nextScene;
+        readonly bool orderCheck = Array.IndexOf(Platform.Args, "-mrb-light-order-check") >= 0;
         string scene = "";
 
         public class Settings
@@ -140,6 +152,13 @@ namespace MrbCompat
             public bool listVerify;
             public int listSlice = 1;
             public float listRefresh = 1f;
+            public string listFind = "hooks";
+            // -mrb-lit-far: per scene (like -mrb-scene-lit) or for all, the range past which onepass lights a point or
+            // spot light per vertex instead of per pixel.
+            // 8-5 (Nekro's throne room): its four range-100 FireLight 5s light every lit pixel of the room, and the GPU
+            // limits the level (console 2026-11-28: 34 fps; per vertex, 51-53; 2-9% of the pixels change by more than
+            // 8/255, the floor's edges a little darker). docs/perf.md.
+            public string litFar = DefaultLitFar;
             public string listSkip = "on";
             public float shadowDistance = -1f;
             public string[] words = new string[0];  // all of them, for DiagLights
@@ -150,7 +169,7 @@ namespace MrbCompat
                        (scenes != null ? " scenes=" + string.Join(",", scenes) : "") + (names != null ? " names=" + string.Join(",", names) : "") +
                        " types=" + string.Join(",", types) + (cullMask != 0 ? " cull=" + cullText : "") + " min=" + min.ToString(Inv) + " baked=" + baked + " scene_lit=" + (sceneLit.Length > 0 ? sceneLit : "-") + " tiles=" + tiles.ToString(Inv) +
                        " list_update=" + listUpdate + " list_skip=" + listSkip + " list_values_hz=" + listValuesHz.ToString(Inv) +
-                       (listSlice > 1 ? " list_slice=" + listSlice : "") + (listRefresh != 1f ? " list_refresh=" + listRefresh.ToString(Inv) : "") + (listVerify ? " list_verify=on" : "") + (listMin > 0f ? " list_min=" + listMin.ToString(Inv) : "") + (listRel > 0f ? " list_rel=" + listRel.ToString(Inv) : "") +
+                       (listSlice > 1 ? " list_slice=" + listSlice : "") + (listRefresh != 1f ? " list_refresh=" + listRefresh.ToString(Inv) : "") + (listFind != "hooks" ? " list_find=" + listFind : "") + (litFar.Length > 0 ? " lit_far=" + litFar : "") + (listVerify ? " list_verify=on" : "") + (listMin > 0f ? " list_min=" + listMin.ToString(Inv) : "") + (listRel > 0f ? " list_rel=" + listRel.ToString(Inv) : "") +
                        (shadowDistance >= 0f ? " shadow_distance=" + shadowDistance.ToString(Inv) : "");
             }
         }
@@ -201,6 +220,8 @@ namespace MrbCompat
             if ((v = Value(words, "-mrb-list-values-hz")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listValuesHz = f;
             if ((v = Value(words, "-mrb-list-skip")) != null) s.listSkip = v.ToLowerInvariant() == "game" ? "game" : "on";
             if ((v = Value(words, "-mrb-list-refresh")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listRefresh = Math.Max(0.1f, f);
+            if ((v = Value(words, "-mrb-lit-far")) != null) s.litFar = v == "-" || v == "off" || v == "game" ? "" : v.ToLowerInvariant();
+            if ((v = Value(words, "-mrb-list-find")) != null) s.listFind = v.ToLowerInvariant() == "scan" || v.ToLowerInvariant() == "game" ? "scan" : v.ToLowerInvariant() == "check" ? "check" : "hooks";
             if ((v = Value(words, "-mrb-list-slice")) != null && int.TryParse(v, NumberStyles.Integer, Inv, out n)) s.listSlice = Math.Max(1, n);
             if ((v = Value(words, "-mrb-list-verify")) != null) s.listVerify = v.ToLowerInvariant() == "on";
             if ((v = Value(words, "-mrb-list-min")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listMin = f;
@@ -252,6 +273,17 @@ namespace MrbCompat
         int abCount;
         bool abRunning;
         Settings altBase;  // -mrb-light-alt's a while b is in force
+        // The words -mrb-light-alt adds while b is in force ("" in a), and a count of its switches: PerfGpu applies
+        // them too, so its flags (-mrb-gpu-res, -mrb-gpu-hide, ...) alternate the same way.
+        public static string AltExtra = "";
+        public static int AltVersion;
+
+        static void SetAltExtra(string extra)
+        {
+            if (extra == AltExtra) return;
+            AltExtra = extra;
+            AltVersion++;
+        }
         int altVariant = -1;
         float nextAlt;
 
@@ -277,12 +309,14 @@ namespace MrbCompat
                 string[] variants = (Value(settings.words, "-mrb-light-alt-b") ?? "").Split('|');
                 altVariant = (altVariant + 1) % variants.Length;
                 altBase = settings;
+                SetAltExtra(variants[altVariant].Replace(',', ' '));
                 Apply(Parse(Merge(altBase.words, variants[altVariant].Replace(',', ' '))), variants.Length > 1 ? "alt b" + (altVariant + 1) : "alt b");
             }
             else
             {
                 Settings back = altBase;
                 altBase = null;
+                SetAltExtra("");
                 Apply(back, "alt a");
             }
         }
@@ -354,13 +388,20 @@ namespace MrbCompat
             SceneChanged();
         }
 
+        // From a scene change to the level's start (GameManager.InitStart), the level's objects arrive over several
+        // frames of its load, after the light registry's collect: the lights come from the search then, as before (a
+        // long frame or two more inside the load), and from the registry once the level has started.
+        int loadingEpoch = -1;
+
         void SceneChanged()
         {
+            loadingEpoch = PerfFind.LevelEpoch;
             if (altBase != null)
             {
                 settings = altBase;
                 altBase = null;
             }
+            SetAltExtra("");
             nextAlt = 0f;
             originals.Clear();
             DiagLights.SceneChanged();
@@ -379,7 +420,16 @@ namespace MrbCompat
             return string.Join("+", names);
         }
 
+        static readonly int costUpdate = PerfCost.Id("PerfLights.Update");
+
         void Update()
+        {
+            long costStart = PerfCost.Start();
+            try { UpdateTimed(); }
+            finally { PerfCost.Stop(costUpdate, costStart); }
+        }
+
+        void UpdateTimed()
         {
             float now = Time.realtimeSinceStartup;
             if (now >= nextScene)
@@ -397,8 +447,10 @@ namespace MrbCompat
                 // New lights (spawned, activated) get the settings within a second.
                 nextScan = now + 1f;
                 ScanLights();
-                // A lit sprite shader loaded since (a prefab's material) gets the SubShader choice too.
-                if (lit != "game") ApplyShaders();
+                // A lit sprite shader loaded since (a prefab's material) gets the SubShader choice too. -mrb-scans
+                // cached: only when one may have come (a scene change or level start, or an object the game made with
+                // a lit shader not seen yet), not Resources.FindObjectsOfTypeAll every second (8 ms on the console).
+                if (lit != "game" && ShadersMayHaveChanged()) ApplyShaders();
             }
             if (settings.min > 0f && now >= nextFade)
             {
@@ -411,7 +463,16 @@ namespace MrbCompat
         }
 
         // After the game's Updates (sprites and lights where they'll be drawn): the per-sprite light lists.
+        static readonly int costLateUpdate = PerfCost.Id("PerfLights.LateUpdate");
+
         void LateUpdate()
+        {
+            long costStart = PerfCost.Start();
+            try { LateUpdateTimed(); }
+            finally { PerfCost.Stop(costLateUpdate, costStart); }
+        }
+
+        void LateUpdateTimed()
         {
             if (lit == "list" || lit == "list8")
             {
@@ -420,6 +481,7 @@ namespace MrbCompat
                 PerfLightList.Incremental = settings.listUpdate != "lazy-full";
                 PerfLightList.Slice = settings.listSlice;
                 PerfLightList.Refresh = settings.listRefresh;
+                PerfLightList.Find = settings.listFind == "scan" ? PerfLightList.FindScan : settings.listFind == "check" ? PerfLightList.FindCheck : PerfLightList.FindHooks;
                 PerfLightList.Tick(lights, litShaders, lit == "list8" ? 8 : 4, settings.tiles, settings.listUpdate != "game",
                     Mathf.Max(1e-4f, settings.listMin), settings.listRel, settings.listValuesHz);
             }
@@ -436,6 +498,7 @@ namespace MrbCompat
                     {
                         liveText = "";
                         altBase = null;  // -mrb-light-alt starts again from these settings
+                        SetAltExtra("");
                         Apply(Parse(Platform.Args), "live file removed");
                     }
                     return;
@@ -445,6 +508,7 @@ namespace MrbCompat
                 if (!first && text == liveText) return;
                 liveText = text;
                 altBase = null;  // -mrb-light-alt starts again from these settings
+                SetAltExtra("");
                 Apply(Parse(Merge(Platform.Args, text)), "live file");
             }
             catch (Exception exception)
@@ -492,6 +556,21 @@ namespace MrbCompat
             return settings.lit;
         }
 
+        // -mrb-lit-far: a range for all scenes, or the entry of scene=range,... whose scene part the scene's name
+        // contains; 0 for none.
+        float LitFar()
+        {
+            float range;
+            foreach (string entry in List(settings.litFar) ?? new string[0])
+            {
+                int eq = entry.IndexOf('=');
+                if (eq < 0 && float.TryParse(entry, NumberStyles.Float, Inv, out range)) return range;
+                if (eq > 0 && scene.IndexOf(entry.Substring(0, eq), StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    float.TryParse(entry.Substring(eq + 1), NumberStyles.Float, Inv, out range)) return range;
+            }
+            return 0f;
+        }
+
         static readonly string[] Keywords = { "MRB_LIT_PIXEL0", "MRB_LIT_LIST", "MRB_LIT_LIST8" };
 
         int ApplyShaders()
@@ -516,9 +595,14 @@ namespace MrbCompat
                 if (k == keyword) Shader.EnableKeyword(k);
                 else Shader.DisableKeyword(k);
             }
+            float far = LitFar();
+            Shader.SetGlobalFloat("_MrbFarK", far > 0f ? 25f / (far * far) : 0f);
             litShaders.Clear();
             int count = 0;
-            foreach (Shader shader in Resources.FindObjectsOfTypeAll<Shader>())
+            long scan = PerfCost.Start();
+            Shader[] allShaders = Resources.FindObjectsOfTypeAll<Shader>();
+            PerfCost.Stop("scanAll Shader", scan);
+            foreach (Shader shader in allShaders)
             {
                 if (Array.IndexOf(LitShaders, shader.name) < 0) continue;
                 // tint only changes Pixel-Tint; Sprites/Diffuse would otherwise fall through to the one-pass LOD.
@@ -570,10 +654,91 @@ namespace MrbCompat
             originals.Clear();
         }
 
+        // -mrb-scans cached: the lights from a registry (PerfSpawn.cs) instead of FindObjectsOfType<Light> every second
+        // (8 ms on the console, in every level). FindObjectsOfType gives the lights of active GameObjects, in instance
+        // id order (checked on the console with -mrb-light-order-check: the list's light order breaks ties in its
+        // ranking), so the registry's are filtered and sorted the same way.
+        static PerfFind lightFind;
+        static readonly List<Light> found = new List<Light>();
+        static readonly Comparison<Light> ById = (a, b) => a.GetInstanceID().CompareTo(b.GetInstanceID());
+        int orderChecks, orderDiffers, orderLogged;
+
+        void FindLights(List<Light> into)
+        {
+            into.Clear();
+            if (lightFind == null) lightFind = new PerfFind(typeof(Light));
+            List<Component> all = lightFind.All();
+            for (int i = 0; i < all.Count; i++)
+            {
+                Light light = all[i] as Light;
+                if (light != null && light.gameObject.activeInHierarchy) into.Add(light);
+            }
+            into.Sort(ById);
+        }
+
+        // -mrb-light-order-check: both ways, compared (MRB_LIGHTS order line every 10 checks).
+        void CheckOrder(Light[] scanned)
+        {
+            FindLights(found);
+            orderChecks++;
+            bool same = found.Count == scanned.Length;
+            for (int i = 0; same && i < scanned.Length; i++) same = found[i] == scanned[i];
+            if (!same)
+            {
+                orderDiffers++;
+                if (orderLogged++ < 5)
+                {
+                    var a = new System.Text.StringBuilder();
+                    for (int i = 0; i < scanned.Length && i < 12; i++) a.Append(scanned[i].GetInstanceID()).Append(',');
+                    var b = new System.Text.StringBuilder();
+                    for (int i = 0; i < found.Count && i < 12; i++) b.Append(found[i].GetInstanceID()).Append(',');
+                    Debug.Log("MRB_LIGHTS order differs: scan " + scanned.Length + " [" + a + "] registry " + found.Count + " [" + b + "]");
+                }
+            }
+            if (orderChecks % 10 == 0) Debug.Log("MRB_LIGHTS order check: " + orderChecks + " checks, " + orderDiffers + " differ");
+        }
+
+        int shaderEpoch = -1;
+        PerfSpawn.Feed shaderFeed;
+
+        bool ShadersMayHaveChanged()
+        {
+            if (!PerfFind.Enabled) return true;
+            if (shaderFeed == null) shaderFeed = PerfSpawn.Open();
+            bool changed = !shaderFeed.Continuous || shaderFeed.Overflowed() || shaderEpoch != PerfFind.LevelEpoch;
+            shaderEpoch = PerfFind.LevelEpoch;
+            shaderFeed.Want();
+            List<UnityEngine.Object> made = shaderFeed.Take();
+            for (int i = 0; i < made.Count && !changed; i++)
+            {
+                // (PerfSpawn hands over every component of a clone: the renderers among them)
+                Renderer r = made[i] as Renderer;
+                if (r == null) continue;
+                foreach (Material m in r.sharedMaterials)
+                {
+                    Shader shader = m != null ? m.shader : null;
+                    if (shader != null && !litShaders.Contains(shader) && Array.IndexOf(LitShaders, shader.name) >= 0)
+                    {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            return changed;
+        }
+
         void ScanLights()
         {
             lights.Clear();
-            lights.AddRange(FindObjectsOfType<Light>());
+            long scan = PerfCost.Start();
+            if (PerfFind.Enabled && !orderCheck && loadingEpoch != PerfFind.LevelEpoch) FindLights(lights);
+            else
+            {
+                Light[] scanned = FindObjectsOfType<Light>();
+                lights.AddRange(scanned);
+                if (orderCheck && loadingEpoch != PerfFind.LevelEpoch) CheckOrder(scanned);  // (the registry isn't used while loading)
+            }
+            PerfCost.Stop(PerfFind.Enabled && !orderCheck && loadingEpoch != PerfFind.LevelEpoch ? "registry Light" : "scan Light", scan);
             if (settings == null) return;
             foreach (Light light in lights)
             {

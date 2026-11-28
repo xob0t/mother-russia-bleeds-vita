@@ -60,6 +60,7 @@ namespace MrbCompat
         // GameManager.InitStart: a scene's start, or a restart from a checkpoint.
         public static void SceneStart()
         {
+            PerfFind.LevelStarted();  // the registries of the scene's components collect again (PerfSpawn.cs)
             if (held) Collect("scene", (long)(LevelMinMB * MB));
         }
 
@@ -95,7 +96,16 @@ namespace MrbCompat
 
     public class PerfGcCap : MonoBehaviour
     {
+        static readonly int costLateUpdate = PerfCost.Id("PerfGcCap.LateUpdate");
+
         void LateUpdate()
+        {
+            long costStart = PerfCost.Start();
+            try { LateUpdateTimed(); }
+            finally { PerfCost.Stop(costLateUpdate, costStart); }
+        }
+
+        void LateUpdateTimed()
         {
             PerfGc.CheckCap();
         }

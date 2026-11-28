@@ -735,7 +735,7 @@ def print_log(lines, prev):
     sys.stdout.flush()
 
 
-def pull(to: Path | None):
+def pull(to: Path | None, skip=(), keep=()):
     to = to or OUT / 'pull' / time.strftime('%Y%m%d-%H%M%S')
     with ftp() as connection:
         try:
@@ -743,7 +743,7 @@ def pull(to: Path | None):
         except ftplib.error_perm:
             sys.exit(f'No {DATA} on the console')
         for name, (size, _) in sorted(listed.items()):
-            if name.endswith(PART):
+            if name.endswith(PART) or (any(name.startswith(prefix) for prefix in skip) and not any(part in name for part in keep)):
                 continue
             download(connection, f'{DATA}/{name}', to / name)
             print(f'{size:>10}  {name}')
@@ -953,6 +953,8 @@ def main():
     parser.add_argument('--show', action='store_true', help='args: print args.txt, change nothing')
     parser.add_argument('--prev', action='store_true', help="log: the run before's log")
     parser.add_argument('--to', type=Path, help='pull: the folder to copy into')
+    parser.add_argument('--skip', action='append', default=[], help='pull: leave out paths starting with this (shots/); repeatable')
+    parser.add_argument('--keep', action='append', default=[], help='pull: with --skip, still copy paths containing this; repeatable')
     parser.add_argument('--pull', action='store_true', help='crashes: fetch the newest dump and symbolize it')
     parser.add_argument('--name', help='crashes --pull: this dump instead of the newest')
     parser.add_argument('--dump', type=Path, help='crashes: symbolize this local dump (no console)')
@@ -995,7 +997,7 @@ def dispatch(args, rest):
     elif args.command == 'log':
         print_log(int(rest[0]) if rest else 40, args.prev)
     elif args.command == 'pull':
-        pull(args.to)
+        pull(args.to, args.skip, args.keep)
     elif args.command == 'crashes':
         crashes(args.pull, args.name, args.build)
     elif args.command == 'shot':

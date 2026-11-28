@@ -194,7 +194,16 @@ namespace MrbCompat
             get { return DiagLevels.Scene ?? SceneManager.GetActiveScene().name; }
         }
 
+        static readonly int costUpdate = PerfCost.Id("DiagHeartbeat.Update");
+
         void Update()
+        {
+            long costStart = PerfCost.Start();
+            try { UpdateTimed(); }
+            finally { PerfCost.Stop(costUpdate, costStart); }
+        }
+
+        void UpdateTimed()
         {
             double now = clock.Elapsed.TotalMilliseconds;
             if (lastFrame >= 0)

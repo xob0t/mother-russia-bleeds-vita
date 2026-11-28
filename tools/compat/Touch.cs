@@ -49,7 +49,16 @@ namespace MrbCompat
 
         // Each frame, before or at the first read (whichever comes first): the game's reads in a frame all see
         // the same state.
+        static readonly int costUpdate = PerfCost.Id("TouchZones.Update");
+
         void Update()
+        {
+            long costStart = PerfCost.Start();
+            try { UpdateTimed(); }
+            finally { PerfCost.Stop(costUpdate, costStart); }
+        }
+
+        void UpdateTimed()
         {
             Advance();
         }

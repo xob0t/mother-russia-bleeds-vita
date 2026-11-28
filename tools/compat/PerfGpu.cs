@@ -234,6 +234,7 @@ namespace MrbCompat
         Settings settings;
         string liveText = "";
         float nextLive, nextEffects, nextParticles, nextHide, nextProbe;
+        int altSeen;
 
         // BrightnessContrastGamma and SunshaftEffect, found by name: MrbCompat doesn't reference the game.
         Type bcgType, sunshaftType;
@@ -327,7 +328,16 @@ namespace MrbCompat
             }
         }
 
+        static readonly int costLateUpdate = PerfCost.Id("PerfGpu.LateUpdate");
+
         void LateUpdate()
+        {
+            long costStart = PerfCost.Start();
+            try { LateUpdateTimed(); }
+            finally { PerfCost.Stop(costLateUpdate, costStart); }
+        }
+
+        void LateUpdateTimed()
         {
             if (settings == null) return;
             GammaTest(Time.realtimeSinceStartup);
@@ -343,6 +353,12 @@ namespace MrbCompat
             {
                 nextLive = now + 2f;
                 ReadLive(false);
+            }
+            if (PerfLights.AltVersion != altSeen)
+            {
+                // -mrb-light-alt switched (PerfLights): its added words apply to these flags too.
+                altSeen = PerfLights.AltVersion;
+                Apply(Parse(Merge(Merge(Platform.Args, liveText), PerfLights.AltExtra), Platform.Vita), PerfLights.AltExtra.Length > 0 ? "alt b" : "alt a");
             }
             if (now >= nextEffects)
             {
@@ -465,6 +481,8 @@ namespace MrbCompat
         // 19 in Vita3K the effect stayed off after GAMMA went 100 -> 101 -> 100 -> 99). The ids touched are kept only to
         // enable them again when the setting goes back to game.
         readonly Dictionary<int, Behaviour> bcgTouched = new Dictionary<int, Behaviour>();
+        PerfFind bcgFind;
+        readonly List<UnityEngine.Object> bcgList = new List<UnityEngine.Object>();
         string bcgLast = "";
 
         void Prune()
@@ -484,7 +502,20 @@ namespace MrbCompat
             {
                 if (autoBcg)
                 {
-                    foreach (UnityEngine.Object o in Resources.FindObjectsOfTypeAll(bcgType))
+                    long scan = PerfCost.Start();
+                    // -mrb-scans cached: from a registry of the type (PerfSpawn.cs), which holds the same objects as
+                    // this search, instead of walking every loaded object 4 times a second.
+                    IList<UnityEngine.Object> effects;
+                    if (PerfFind.Enabled)
+                    {
+                        if (bcgFind == null) bcgFind = new PerfFind(bcgType);
+                        bcgList.Clear();
+                        foreach (Component c in bcgFind.All()) bcgList.Add(c);
+                        effects = bcgList;
+                    }
+                    else effects = Resources.FindObjectsOfTypeAll(bcgType);
+                    PerfCost.Stop("scanAll BrightnessContrastGamma", scan);
+                    foreach (UnityEngine.Object o in effects)
                     {
                         Behaviour b = o as Behaviour;
                         if (b == null || !b.gameObject.scene.IsValid()) continue;  // assets and prefabs

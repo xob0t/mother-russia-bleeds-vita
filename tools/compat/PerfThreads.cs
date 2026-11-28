@@ -107,7 +107,16 @@ namespace MrbCompat
 
         static long Wide(int low, int hi) { return ((long)(uint)hi << 32) | (uint)low; }
 
+        static readonly int costUpdate = PerfCost.Id("PerfThreads.Update");
+
         void Update()
+        {
+            long costStart = PerfCost.Start();
+            try { UpdateTimed(); }
+            finally { PerfCost.Stop(costUpdate, costStart); }
+        }
+
+        void UpdateTimed()
         {
             frames++;
             if (!started) return;

@@ -50,6 +50,7 @@ namespace MrbCompat
         class Target
         {
             public SpriteRenderer renderer;
+            public int id;  // the renderer's instance id (byId's key)
             public MaterialPropertyBlock block;
             public int count = -1;  // lights written; -1 before the first write
             public int[] chosen = new int[8];  // their light instance ids
@@ -100,6 +101,33 @@ namespace MrbCompat
         // -mrb-list-refresh <s>: how often the scene's sprites are searched for new lit ones (FindObjectsOfType, 7.5-8.5
         // ms on the console); 1 s by default. A new lit sprite is lit by Unity's 8 lights per vertex until found.
         public static float Refresh = 1f;
+        // -mrb-list-find hooks|scan|check: how new lit sprites are found.
+        // - scan (the first version): FindObjectsOfType<SpriteRenderer> every Refresh seconds, 7.5-8.5 ms on the console
+        //   (it walks every loaded object, assets included): one long frame a second.
+        // - hooks (default): a registry. At a scene's start (or when the lists start again) every SpriteRenderer of the
+        //   loaded scenes, inactive ones too, and the active ones FindObjectsOfType sees (kept over loads) are collected
+        //   once; after that the sprites the game makes come from PerfSpawn (the rewriter's hooks on Instantiate and
+        //   AddComponent), taken each frame. A registered sprite that isn't a target yet is looked at again once every
+        //   Refresh seconds, a few each frame, and becomes one as the scan would make it: active in the hierarchy, with a
+        //   lit material (the game swaps materials). So a sprite is a target no later than with the scan, and a new one
+        //   from its first frame.
+        // - check: hooks, and the scan every Refresh seconds as well: a lit active sprite the scan finds that the
+        //   registry has never seen counts as missed (MRB_LIGHTS list find missed: the first names), one it holds but
+        //   hasn't made a target yet as late. For tests.
+        public const int FindScan = 0, FindHooks = 1, FindCheck = 2;
+        public static int Find = FindHooks;
+        static readonly List<SpriteRenderer> pending = new List<SpriteRenderer>();  // registered, not targets
+        static readonly List<int> pendingIds = new List<int>();
+        static readonly HashSet<int> known = new HashSet<int>();  // registered: pending and targets
+        static readonly List<SpriteRenderer> found = new List<SpriteRenderer>();
+        static int pendingCursor, lastTickFrame = -10, lastFind = -1;
+        static float sliceCarry;
+        static bool collected;
+        static int levelEpoch = -1;
+        static readonly PerfSpawn.Feed feed = PerfSpawn.Open();
+        static double collectMaxMs, hooksMs, hooksMaxMs;
+        static int spawnedObjects, sliceChecks, collects, missedCount, missedLoading, lateCount, missedLogged;
+        static bool started;  // the scene's level started since its last collect (PerfFind.LevelStarted)
         static int sliceFrame;
         static readonly List<Candidate> union = new List<Candidate>();
         static int unionStamp;
@@ -169,6 +197,10 @@ namespace MrbCompat
             liveDirectionals.Clear();
             directionalState.Clear();
             nextRefresh = 0f;
+            collected = false;
+            started = false;
+            levelEpoch = -2;
+            missedLogged = 0;
         }
 
         // Unity's default spot cookie as MrbLit.cginc fits it (mrb_cone_constants): a smoothstep over cos^2.
@@ -190,9 +222,23 @@ namespace MrbCompat
         static void Add(SpriteRenderer renderer)
         {
             if (renderer == null || byId.ContainsKey(renderer.GetInstanceID())) return;
-            Target target = new Target { renderer = renderer, block = new MaterialPropertyBlock(), gameObject = renderer.gameObject, transform = renderer.transform };
+            Target target = new Target { renderer = renderer, id = renderer.GetInstanceID(), block = new MaterialPropertyBlock(), gameObject = renderer.gameObject, transform = renderer.transform };
             targets.Add(target);
-            byId[renderer.GetInstanceID()] = target;
+            byId[target.id] = target;
+        }
+
+        // The targets whose sprite was destroyed go, from the list and from byId (which would keep their property blocks
+        // until the scene changes: in hooks mode every short-lived lit sprite becomes a target).
+        static void PruneTargets()
+        {
+            for (int i = targets.Count - 1; i >= 0; i--)
+            {
+                if (targets[i].renderer != null) continue;
+                Target gone = targets[i];
+                Target listed;
+                if (byId.TryGetValue(gone.id, out listed) && listed == gone) byId.Remove(gone.id);
+                targets.RemoveAt(i);
+            }
         }
 
         static void RefreshTargets(HashSet<Shader> litShaders, float tileSize, bool lazy)
@@ -202,6 +248,7 @@ namespace MrbCompat
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             SpriteRenderer[] all = Object.FindObjectsOfType<SpriteRenderer>();
             findMs = System.Math.Max(findMs, Ms(start));
+            PerfCost.Stop("scan SpriteRenderer (list)", start);
             foreach (SpriteRenderer renderer in all)
             {
                 if (renderer == null) continue;
@@ -226,7 +273,151 @@ namespace MrbCompat
                 else
                     Add(renderer);
             }
-            targets.RemoveAll(t => t.renderer == null);
+            PruneTargets();
+        }
+
+        // The scan's test for one sprite, for the registry: a tile isn't kept (false, dropped); an inactive or unlit
+        // sprite isn't a target yet (false, kept); an active lit one becomes a target (or its tiles), as RefreshTargets
+        // makes it (true).
+        static bool Promote(SpriteRenderer renderer, HashSet<Shader> litShaders, float tileSize, bool tiles, out bool drop)
+        {
+            drop = false;
+            if (tiles && PerfSpriteTiles.IsTile(renderer))
+            {
+                drop = true;
+                return false;
+            }
+            if (!renderer.gameObject.activeInHierarchy) return false;
+            Material material = renderer.sharedMaterial;
+            if (material == null || !litShaders.Contains(material.shader)) return false;
+            List<SpriteRenderer> tileList = null;
+            try
+            {
+                if (tileSize > 0f && renderer.enabled) tileList = PerfSpriteTiles.Tile(renderer, tileSize);
+            }
+            catch (System.Exception exception)
+            {
+                Debug.LogWarning("MRB_LIGHTS tiling " + renderer.name + ": " + exception.Message);
+            }
+            if (tileList != null)
+                foreach (SpriteRenderer tile in tileList)
+                {
+                    known.Add(tile.GetInstanceID());
+                    Add(tile);
+                }
+            else
+                Add(renderer);
+            return true;
+        }
+
+        // A sprite seen for the first time: a target now, or registered for the slice to look at again.
+        static void Consider(SpriteRenderer renderer, HashSet<Shader> litShaders, float tileSize, bool tiles)
+        {
+            if (renderer == null) return;
+            int id = renderer.GetInstanceID();
+            if (!known.Add(id) || byId.ContainsKey(id)) return;
+            bool drop;
+            if (Promote(renderer, litShaders, tileSize, tiles, out drop) || drop) return;
+            pending.Add(renderer);
+            pendingIds.Add(id);
+        }
+
+        // hooks: every sprite of the loaded scenes, inactive ones and those kept over loads too. Again at each scene
+        // change and level start (GameManager.InitStart): a level's objects come in over several frames of its load.
+        static void Collect(HashSet<Shader> litShaders, float tileSize, bool tiles)
+        {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            pending.Clear();
+            pendingIds.Clear();
+            known.Clear();
+            pendingCursor = 0;
+            PruneTargets();
+            foreach (Target target in targets) known.Add(target.renderer.GetInstanceID());
+            // Every SpriteRenderer of the scenes, inactive ones and those kept over loads too (PerfFind.SceneComponents).
+            foreach (Component c in PerfFind.SceneComponents(typeof(SpriteRenderer))) Consider((SpriteRenderer)c, litShaders, tileSize, tiles);
+            found.Clear();
+            collects++;
+            collectMaxMs = System.Math.Max(collectMaxMs, Ms(start));
+            PerfCost.Stop("collect SpriteRenderer (list)", start);
+        }
+
+        // hooks: the objects the game made since the last frame.
+        static void Spawned(HashSet<Shader> litShaders, float tileSize, bool tiles)
+        {
+            List<Object> made = feed.Take();
+            for (int i = 0; i < made.Count; i++)
+            {
+                Object o = made[i];
+                if (o == null) continue;  // destroyed since
+                spawnedObjects++;
+                // (PerfSpawn hands over every component of a clone, and the component AddComponent added)
+                SpriteRenderer sprite = o as SpriteRenderer;
+                if (sprite == null) continue;
+                if (PerfSpawn.Logging) Debug.Log("MRB_SPAWN sprite " + sprite.name + "#" + sprite.GetInstanceID());
+                Consider(sprite, litShaders, tileSize, tiles);
+            }
+            found.Clear();
+        }
+
+        // hooks: every registered sprite that isn't a target looked at once per Refresh, a share of them each frame.
+        static void CheckSome(HashSet<Shader> litShaders, float tileSize, bool tiles)
+        {
+            int count = pending.Count;
+            if (count == 0) return;
+            sliceCarry += count * Mathf.Clamp(Time.unscaledDeltaTime, 0f, 0.25f) / Refresh;
+            int n = (int)sliceCarry;
+            if (n <= 0) return;
+            sliceCarry -= n;
+            if (n > count) n = count;
+            for (int k = 0; k < n && pending.Count > 0; k++)
+            {
+                if (pendingCursor >= pending.Count)
+                {
+                    pendingCursor = 0;
+                    PruneTargets();
+                }
+                int at = pendingCursor;
+                SpriteRenderer renderer = pending[at];
+                sliceChecks++;
+                bool drop = renderer == null, promoted = false;
+                if (!drop) promoted = Promote(renderer, litShaders, tileSize, tiles, out drop);
+                if (drop || promoted)
+                {
+                    if (renderer == null) known.Remove(pendingIds[at]);
+                    int last = pending.Count - 1;
+                    pending[at] = pending[last];
+                    pendingIds[at] = pendingIds[last];
+                    pending.RemoveAt(last);
+                    pendingIds.RemoveAt(last);
+                }
+                else pendingCursor++;
+            }
+        }
+
+        // check: the scan, against the registry.
+        static void CheckScan(HashSet<Shader> litShaders, float tileSize, bool tiles)
+        {
+            foreach (SpriteRenderer renderer in Object.FindObjectsOfType<SpriteRenderer>())
+            {
+                if (renderer == null) continue;
+                int id = renderer.GetInstanceID();
+                if (byId.ContainsKey(id) || (tiles && PerfSpriteTiles.IsTile(renderer))) continue;
+                Material material = renderer.sharedMaterial;
+                if (material == null || !litShaders.Contains(material.shader)) continue;
+                if (known.Contains(id))
+                {
+                    lateCount++;
+                    continue;
+                }
+                // Before the level starts (GameManager.InitStart, which collects again) the load is still bringing in
+                // the scene's objects: those count apart.
+                if (!started) missedLoading++;
+                else missedCount++;
+                if (started && missedLogged++ < 20)
+                    Debug.Log("MRB_LIGHTS list find missed: " + renderer.name + "#" + id + " (parent " + (renderer.transform.parent != null ? renderer.transform.parent.name : "-") +
+                              ", root " + renderer.transform.root.name + " id " + renderer.transform.root.gameObject.GetInstanceID() + ", parent id " + (renderer.transform.parent != null ? renderer.transform.parent.gameObject.GetInstanceID() : 0) + ", scene " + renderer.gameObject.scene.name + ", material " + renderer.sharedMaterial.name + ")");
+                Consider(renderer, litShaders, tileSize, tiles);  // counted once
+            }
         }
 
         static void PrepareLights(List<Light> lights)
@@ -577,13 +768,48 @@ namespace MrbCompat
                     byId.Clear();
                     nextRefresh = 0f;
                 }
+                collected = false;
+            }
+            int frame = Time.frameCount;
+            // A frame without a Tick (another lighting mode, a scene change) or another way of finding: collect again.
+            if (frame - lastTickFrame > 1 || Find != lastFind) collected = false;
+            lastTickFrame = frame;
+            lastFind = Find;
+            bool tilesAround = !lazy || tileSize > 0f || PerfSpriteTiles.Any;
+            if (Find != FindScan)
+            {
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (!feed.Continuous || feed.Overflowed()) collected = false;
+                if (levelEpoch != PerfFind.LevelEpoch)
+                {
+                    // a level start since the last Tick; the first Tick of a scene only takes the count
+                    collected = false;
+                    started = levelEpoch != -2;
+                }
+                levelEpoch = PerfFind.LevelEpoch;
+                feed.Want();
+                if (!collected)
+                {
+                    feed.Take();  // Collect sees them
+                    Collect(litShaders, tileSize, tilesAround);
+                    collected = true;
+                }
+                else
+                {
+                    Spawned(litShaders, tileSize, tilesAround);
+                    CheckSome(litShaders, tileSize, tilesAround);
+                }
+                double spent = Ms(start);
+                hooksMs += spent;
+                if (spent > hooksMaxMs) hooksMaxMs = spent;
             }
             if (now >= nextRefresh)
             {
                 nextRefresh = now + Refresh;
                 part.Reset();
                 part.Start();
-                RefreshTargets(litShaders, tileSize, lazy);
+                if (Find == FindScan) RefreshTargets(litShaders, tileSize, lazy);
+                else if (Find == FindCheck) CheckScan(litShaders, tileSize, tilesAround);
                 PruneRecords();
                 part.Stop();
                 refreshMaxMs = System.Math.Max(refreshMaxMs, part.Elapsed.TotalMilliseconds);
@@ -624,11 +850,17 @@ namespace MrbCompat
                               " ms, write " + (writeMs / frames).ToString("F2") +
                               " ms, moved " + ((float)movedSum / frames).ToString("F1") + "/frame, values " + (valuesSum / seconds).ToString("F0") +
                               "/s, update " + (lazy ? (Incremental ? "lazy" : "lazy-full") : "game") + (lazy ? ", incremental " + (incrementalCount / seconds).ToString("F0") + "/s" : "") + ", per sprite " + perSprite +
-                              (Verify && lazy ? ", verify " + verifyChecked + " checked, lights differ " + verifyLights + ", values differ " + verifyValues : ""));
+                              (Verify && lazy ? ", verify " + verifyChecked + " checked, lights differ " + verifyLights + ", values differ " + verifyValues : "") +
+                              ", find " + (Find == FindScan ? "scan" : (Find == FindCheck ? "check" : "hooks") + " (registry " + pending.Count + " + " + targets.Count +
+                              ", spawned " + (spawnedObjects / seconds).ToString("F1") + "/s, checked " + (sliceChecks / seconds).ToString("F0") + "/s, " +
+                              (hooksMs / frames).ToString("F3") + " ms/frame, max " + hooksMaxMs.ToString("F2") + " ms, collects " + collects + ", collect max " +
+                              collectMaxMs.ToString("F1") + " ms" + (Find == FindCheck ? ", missed " + missedCount + " (" + missedLoading + " while loading), late " + lateCount : "") + ")"));
                 }
                 nextStats = now + 10f;
                 ranked = written = frames = 0;
                 totalMs = maxMs = prepareMs = refreshMaxMs = findMs = rankMs = writeMs = 0.0;
+                hooksMs = hooksMaxMs = collectMaxMs = 0.0;
+                spawnedObjects = sliceChecks = collects = 0;
                 movedSum = valuesSum = incrementalCount = 0;
                 verifyChecked = verifyLights = verifyValues = 0;
             }

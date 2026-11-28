@@ -75,7 +75,16 @@ namespace MrbCompat
             typeof(AudioChorusFilter), typeof(AudioDistortionFilter), typeof(AudioReverbZone)
         };
 
+        static readonly int costUpdate = PerfCost.Id("PerfAudio.Update");
+
         void Update()
+        {
+            long costStart = PerfCost.Start();
+            try { UpdateTimed(); }
+            finally { PerfCost.Stop(costUpdate, costStart); }
+        }
+
+        void UpdateTimed()
         {
             float now = Time.unscaledTime;
             if (fxOff && now >= nextFx)
