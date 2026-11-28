@@ -169,7 +169,7 @@ namespace MrbCompat
                 else if (!stop && !a.enabled && stoppedByUs.Remove(id)) a.enabled = true;
                 if (nest && !hide && nested.Add(a.GetInstanceID()) && a.GetComponent<Canvas>() == null)
                 {
-                    a.gameObject.AddComponent<Canvas>();
+                    PerfSpawn.Added(a.gameObject.AddComponent<Canvas>());  // (the registries hear of it like the game's)
                     nestedNow++;
                 }
             }

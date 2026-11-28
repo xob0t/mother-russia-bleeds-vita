@@ -365,7 +365,9 @@ namespace MrbCompat
                 if (PerfSpawn.Logging)
                 {
                     go.GetComponentsInChildren<SpriteRenderer>(true, found);
-                    Debug.Log("MRB_SPAWN sprites of " + go.name + ": " + children.Length + " (list overload " + found.Count + ")");
+                    var names = new System.Text.StringBuilder();
+                    foreach (SpriteRenderer c in children) names.Append(' ').Append(c.name).Append('#').Append(c.GetInstanceID()).Append(known.Contains(c.GetInstanceID()) ? "(known)" : "");
+                    Debug.Log("MRB_SPAWN sprites of " + go.name + ": " + children.Length + " (list overload " + found.Count + "):" + names);
                 }
                 for (int k = 0; k < children.Length; k++) Consider(children[k], litShaders, tileSize, tiles);
             }
@@ -427,7 +429,7 @@ namespace MrbCompat
                 if (!started) missedLoading++;
                 else missedCount++;
                 if (started && missedLogged++ < 20)
-                    Debug.Log("MRB_LIGHTS list find missed: " + renderer.name + " (parent " + (renderer.transform.parent != null ? renderer.transform.parent.name : "-") +
+                    Debug.Log("MRB_LIGHTS list find missed: " + renderer.name + "#" + id + " (parent " + (renderer.transform.parent != null ? renderer.transform.parent.name : "-") +
                               ", root " + renderer.transform.root.name + " id " + renderer.transform.root.gameObject.GetInstanceID() + ", parent id " + (renderer.transform.parent != null ? renderer.transform.parent.gameObject.GetInstanceID() : 0) + ", scene " + renderer.gameObject.scene.name + ", material " + renderer.sharedMaterial.name + ")");
                 Consider(renderer, litShaders, tileSize, tiles);  // counted once
             }
