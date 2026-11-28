@@ -388,8 +388,14 @@ namespace MrbCompat
             SceneChanged();
         }
 
+        // From a scene change to the level's start (GameManager.InitStart), the level's objects arrive over several
+        // frames of its load, after the light registry's collect: the lights come from the search then, as before (a
+        // long frame or two more inside the load), and from the registry once the level has started.
+        int loadingEpoch = -1;
+
         void SceneChanged()
         {
+            loadingEpoch = PerfFind.LevelEpoch;
             if (altBase != null)
             {
                 settings = altBase;
@@ -725,14 +731,14 @@ namespace MrbCompat
         {
             lights.Clear();
             long scan = PerfCost.Start();
-            if (PerfFind.Enabled && !orderCheck) FindLights(lights);
+            if (PerfFind.Enabled && !orderCheck && loadingEpoch != PerfFind.LevelEpoch) FindLights(lights);
             else
             {
                 Light[] scanned = FindObjectsOfType<Light>();
                 lights.AddRange(scanned);
-                if (orderCheck) CheckOrder(scanned);
+                if (orderCheck && loadingEpoch != PerfFind.LevelEpoch) CheckOrder(scanned);  // (the registry isn't used while loading)
             }
-            PerfCost.Stop(PerfFind.Enabled && !orderCheck ? "registry Light" : "scan Light", scan);
+            PerfCost.Stop(PerfFind.Enabled && !orderCheck && loadingEpoch != PerfFind.LevelEpoch ? "registry Light" : "scan Light", scan);
             if (settings == null) return;
             foreach (Light light in lights)
             {
