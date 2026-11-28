@@ -242,6 +242,27 @@ namespace MrbCompat
         public static Transform FindChild(Transform parent, string name)
         {
             if (!cacheOn || parent == null || name == null) return parent.FindChild(name);
+            // Character.FixedUpdate asks for the same child twice in a row (FindChild("Impact1") != null &&
+            // FindChild("Impact1").gameObject.activeSelf): the last answer, by reference, before the tables (10 us a
+            // call on the console with them). The memo answers only the call right after the one that filled it
+            // (Object.Destroy takes effect at the frame's end, so the child found can't have gone in between).
+            if ((object)parent == (object)lastParent && (object)name == (object)lastName)
+            {
+                lastParent = null;
+                return lastFound;
+            }
+            Transform found = FindChildCached(parent, name);
+            lastParent = parent;
+            lastName = name;
+            lastFound = found;
+            return found;
+        }
+
+        static Transform lastParent, lastFound;
+        static string lastName;
+
+        static Transform FindChildCached(Transform parent, string name)
+        {
             Dictionary<int, Child> byParent;
             if (!children.TryGetValue(name, out byParent)) children[name] = byParent = new Dictionary<int, Child>();
             int id = parent.GetInstanceID();
@@ -278,6 +299,7 @@ namespace MrbCompat
         public static void SceneChanged()
         {
             children.Clear();
+            lastParent = lastFound = null;
         }
 
         // -mrb-fixed-profile: Character.FixedUpdate's time by section (PerfPhysicsPasses.ProfileSections).

@@ -9,7 +9,8 @@ using UnityEngine;
 // (Transform.position, localPosition, rotation, localRotation, localScale set in Character and the types derived
 // from it, Weapon, ShadowMaker and Corpse) here: a value equal in every component to the one the transform has is
 // not written again. Equal means equal floats (not Vector3 ==, which is approximate), so the transform ends where
-// the game's write would leave it.
+// the game's write would leave it. SpriteRenderer.sprite set to the sprite it shows is skipped the same way (the shadows
+// take their character's sprite every frame; AnimatedSprite sets its frame's sprite every frame).
 namespace MrbCompat
 {
     public static class PerfCrowdXf
@@ -47,6 +48,17 @@ namespace MrbCompat
                 Written++;
             }
             t.localScale = v;
+        }
+
+        // SpriteRenderer.sprite: the same sprite object (Unity keeps one managed object per native one).
+        public static void SetSprite(SpriteRenderer r, Sprite s)
+        {
+            if (PerfCrowdGate.Xf)
+            {
+                if ((object)r.sprite == (object)s) { Skipped++; return; }
+                Written++;
+            }
+            r.sprite = s;
         }
 
         public static void SetRotation(Transform t, Quaternion q)

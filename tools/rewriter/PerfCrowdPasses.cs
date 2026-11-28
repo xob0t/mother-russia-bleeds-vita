@@ -196,7 +196,8 @@ partial class MrbRewriter
     static int HookSameTransformWrites(ModuleDefinition module)
     {
         var helpers = TransformSetters.ToDictionary(e => e.Key, e => CompatMethod(module, "PerfCrowdXf", e.Value));
-        var owners = new HashSet<string> { "Weapon", "ShadowMaker", "Corpse" };
+        var owners = new HashSet<string> { "Weapon", "ShadowMaker", "Corpse", "AnimatedSprite" };
+        MethodReference setSprite = CompatMethod(module, "PerfCrowdXf", "SetSprite");
         var byType = new Dictionary<string, int>();
         foreach (TypeDefinition type in AllTypes(module.Types).ToArray())
         {
@@ -207,7 +208,9 @@ partial class MrbRewriter
                 {
                     var called = (MethodReference)call.Operand;
                     MethodReference helper;
-                    if (called.DeclaringType.FullName != "UnityEngine.Transform" || called.Parameters.Count != 1 || !helpers.TryGetValue(called.Name, out helper)) continue;
+                    if (called.DeclaringType.FullName == "UnityEngine.SpriteRenderer" && called.Name == "set_sprite") helper = setSprite;
+                    else if (outer.Name == "AnimatedSprite" || called.DeclaringType.FullName != "UnityEngine.Transform" || called.Parameters.Count != 1 ||
+                             !helpers.TryGetValue(called.Name, out helper)) continue;
                     if (call.Previous != null && call.Previous.OpCode.OpCodeType == OpCodeType.Prefix) continue;
                     call.OpCode = OpCodes.Call;
                     call.Operand = helper;
@@ -220,6 +223,41 @@ partial class MrbRewriter
         Count("crowd xf-same transform writes", sites);
         report.Add("crowd xf-same: " + sites + " transform writes (" + string.Join(", ", byType.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
         return sites;
+    }
+
+    // -mrb-cast-reuse (PerfCrowdCast.cs): Character.FixedUpdate's two Physics2D.LinecastNonAlloc calls into
+    // security_hits become PerfCrowdCast.Security(start, end, security_hits, mask, ref mrb_s<k>x, ref mrb_s<k>y,
+    // ref mrb_s<k>n), k the site.
+    static int HookSecurityCasts(ModuleDefinition module)
+    {
+        TypeDefinition character = GameType(module, "Character");
+        if (character == null) return 0;
+        MethodDefinition fixedUpdate = MenuMethod(character, "FixedUpdate");
+        FieldDefinition hits = character.Fields.Single(f => f.Name == "security_hits");
+        MethodReference reuse = CompatMethod(module, "PerfCrowdCast", "Security");
+        int site = 0;
+        foreach (Instruction call in fixedUpdate.Body.Instructions.Where(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+                                                                               Calls(i, "UnityEngine.Physics2D", "LinecastNonAlloc")).ToArray())
+        {
+            // The results argument is security_hits, loaded within the 20 instructions before the call (the physics
+            // profile's Begin sits between them and the call).
+            bool security = false;
+            int back = 0;
+            for (Instruction at = call.Previous; at != null && back++ < 20 && !Calls(at, "UnityEngine.Physics2D", "LinecastNonAlloc"); at = at.Previous)
+                if (at.OpCode == OpCodes.Ldfld && ((FieldReference)at.Operand).Resolve() == hits) { security = true; break; }
+            if (!security || ((MethodReference)call.Operand).Parameters.Count != 4) continue;
+            var fields = new[] { "x", "y" }.Select(a => AddCounter(module, character, "mrb_s" + site + a, module.TypeSystem.Single)).ToList();
+            fields.Add(AddCounter(module, character, "mrb_s" + site + "n", module.TypeSystem.Int32));
+            var pushes = new List<Instruction>();
+            foreach (FieldDefinition f in fields) { pushes.Add(Instruction.Create(OpCodes.Ldarg_0)); pushes.Add(Instruction.Create(OpCodes.Ldflda, f)); }
+            InsertBeforeRetarget(fixedUpdate, call, pushes.ToArray());
+            call.OpCode = OpCodes.Call;
+            call.Operand = reuse;
+            site++;
+        }
+        if (site != 2) throw new InvalidOperationException("cast-reuse: " + site + " security linecasts in Character.FixedUpdate, expected 2");
+        Count("crowd cast-reuse security linecasts", site);
+        return site;
     }
 
     // -mrb-crowd-profile (PerfCrowdProfile.cs): Begin(id)/End(id) around the engine and class-library calls of the

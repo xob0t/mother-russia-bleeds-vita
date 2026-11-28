@@ -13,6 +13,8 @@ using UnityEngine;
 //                               Weapon.LateUpdate one frame in n (PerfCrowdWeapon.cs). PS Vita default 4.
 //   -mrb-xf-same on|game        the characters', weapons' and shadows' transform writes skip a value the transform
 //                               already has (PerfCrowdXf.cs). PS Vita default on.
+//   -mrb-cast-reuse <n>|game    a character's two "security" linecasts that found nothing are not cast again while it
+//                               stays exactly where it was, for up to n-1 steps (PerfCrowdCast.cs). PS Vita default 4.
 //   -mrb-crowd-profile <s>      measurement: every s seconds MRB_CROWD_PROF, the engine calls made from the game's
 //                               character, weapon and AI code and the physics callbacks, by caller and callee
 //                               (PerfCrowdProfile.cs).
@@ -32,7 +34,7 @@ namespace MrbCompat
     public class PerfCrowd : MonoBehaviour
     {
         static bool installed;
-        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-crowd-profile", "-mrb-crowd-alt" };
+        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-cast-reuse", "-mrb-crowd-profile", "-mrb-crowd-alt" };
 
         // The settings; null = not given (start: the PS Vita default).
         sealed class Settings
@@ -40,9 +42,10 @@ namespace MrbCompat
             public string AnimHash = "game";
             public int WeaponRest;
             public string XfSame = "game";
+            public int CastReuse;
             public string Text()
             {
-                return "anim-hash=" + AnimHash + " weapon-rest=" + (WeaponRest > 1 ? WeaponRest.ToString() : "game") + " xf-same=" + XfSame;
+                return "anim-hash=" + AnimHash + " weapon-rest=" + (WeaponRest > 1 ? WeaponRest.ToString() : "game") + " xf-same=" + XfSame + " cast-reuse=" + (CastReuse > 1 ? CastReuse.ToString() : "game");
             }
         }
 
@@ -85,7 +88,7 @@ namespace MrbCompat
         static Settings Read(string[] words, Settings from, bool start)
         {
             bool vita = Platform.Vita;
-            var s = new Settings { AnimHash = from.AnimHash, WeaponRest = from.WeaponRest, XfSame = from.XfSame };
+            var s = new Settings { AnimHash = from.AnimHash, WeaponRest = from.WeaponRest, XfSame = from.XfSame, CastReuse = from.CastReuse };
             string anim = Value(words, "-mrb-anim-hash") ?? (start ? (vita ? "on" : "game") : null);
             if (anim != null) s.AnimHash = anim == "on" ? "on" : "game";
             string rest = Value(words, "-mrb-weapon-rest") ?? (start ? (vita ? "4" : "game") : null);
@@ -93,6 +96,8 @@ namespace MrbCompat
             if (rest != null) s.WeaponRest = int.TryParse(rest, out n) && n > 1 ? n : 0;
             string xf = Value(words, "-mrb-xf-same") ?? (start ? (vita ? "on" : "game") : null);
             if (xf != null) s.XfSame = xf == "on" ? "on" : "game";
+            string cast = Value(words, "-mrb-cast-reuse") ?? (start ? (vita ? "4" : "game") : null);
+            if (cast != null) s.CastReuse = int.TryParse(cast, out n) && n > 1 ? n : 0;
             return s;
         }
 
@@ -101,6 +106,7 @@ namespace MrbCompat
             PerfCrowdGate.Anim = s.AnimHash == "on";
             PerfCrowdGate.Xf = s.XfSame == "on";
             PerfCrowdWeapon.Configure(s.WeaponRest);
+            PerfCrowdCast.Configure(s.CastReuse);
         }
 
         static void Apply(Settings s, string why)
@@ -130,6 +136,10 @@ namespace MrbCompat
                     Debug.Log("MRB_CROWD xf-same " + Scene() + ": per frame written=" + DiagFlags.F((double)PerfCrowdXf.Written / Math.Max(1, frames), 1) +
                               " skipped=" + DiagFlags.F((double)PerfCrowdXf.Skipped / Math.Max(1, frames), 1));
                 PerfCrowdXf.Written = PerfCrowdXf.Skipped = 0;
+                if (PerfCrowdCast.Cast + PerfCrowdCast.Reused > 0)
+                    Debug.Log("MRB_CROWD cast-reuse " + Scene() + ": per frame cast=" + DiagFlags.F((double)PerfCrowdCast.Cast / Math.Max(1, frames), 1) +
+                              " reused=" + DiagFlags.F((double)PerfCrowdCast.Reused / Math.Max(1, frames), 1));
+                PerfCrowdCast.Cast = PerfCrowdCast.Reused = 0;
                 frames = 0;
             }
             if (!Platform.Vita || Time.unscaledTime < nextLive) return;
@@ -141,7 +151,8 @@ namespace MrbCompat
                 if (text == liveText) return;
                 liveText = text;
                 string[] words = text.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                if (Array.IndexOf(words, "-mrb-anim-hash") < 0 && Array.IndexOf(words, "-mrb-weapon-rest") < 0 && Array.IndexOf(words, "-mrb-xf-same") < 0) return;
+                if (Array.IndexOf(words, "-mrb-anim-hash") < 0 && Array.IndexOf(words, "-mrb-weapon-rest") < 0 && Array.IndexOf(words, "-mrb-xf-same") < 0 &&
+                    Array.IndexOf(words, "-mrb-cast-reuse") < 0) return;
                 current = Read(words, current, false);
                 altBase = null;
                 Apply(current, "live (perf.txt)");

@@ -15,6 +15,9 @@ namespace MrbCompat
         static Camera main;
         static int mainFrame = -1;
         static readonly Dictionary<string, int> layers = new Dictionary<string, int>();
+        static readonly string[] seenNames = new string[16];
+        static readonly int[] seenLayers = new int[16];
+        static int seenCount;
 
         static bool On
         {
@@ -40,7 +43,21 @@ namespace MrbCompat
         public static int NameToLayer(string name)
         {
             if (!On || name == null) return LayerMask.NameToLayer(name);
+            // The game passes string literals: the same few string objects every time. Found by reference first (a
+            // Dictionary lookup hashes the string: 3.75 us a call on the console, 38 calls a frame in Level 2-2).
+            string[] seen = seenNames;
+            for (int i = 0; i < seenCount; i++)
+                if ((object)seen[i] == (object)name) return seenLayers[i];
             int layer;
+            if (layers.TryGetValue(name, out layer))
+            {
+                if (seenCount < seen.Length)
+                {
+                    seen[seenCount] = name;
+                    seenLayers[seenCount++] = layer;
+                }
+                return layer;
+            }
             if (!layers.TryGetValue(name, out layer)) layers[name] = layer = LayerMask.NameToLayer(name);
             return layer;
         }
