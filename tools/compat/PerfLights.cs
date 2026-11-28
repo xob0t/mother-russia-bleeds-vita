@@ -705,22 +705,17 @@ namespace MrbCompat
             List<UnityEngine.Object> made = shaderFeed.Take();
             for (int i = 0; i < made.Count && !changed; i++)
             {
-                UnityEngine.Object o = made[i];
-                if (o == null) continue;
-                GameObject go = o as GameObject ?? (o is Component ? ((Component)o).gameObject : null);
-                if (go == null) continue;
-                foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true))
+                // (PerfSpawn hands over every component of a clone: the renderers among them)
+                Renderer r = made[i] as Renderer;
+                if (r == null) continue;
+                foreach (Material m in r.sharedMaterials)
                 {
-                    foreach (Material m in r.sharedMaterials)
+                    Shader shader = m != null ? m.shader : null;
+                    if (shader != null && !litShaders.Contains(shader) && Array.IndexOf(LitShaders, shader.name) >= 0)
                     {
-                        Shader shader = m != null ? m.shader : null;
-                        if (shader != null && !litShaders.Contains(shader) && Array.IndexOf(LitShaders, shader.name) >= 0)
-                        {
-                            changed = true;
-                            break;
-                        }
+                        changed = true;
+                        break;
                     }
-                    if (changed) break;
                 }
             }
             return changed;

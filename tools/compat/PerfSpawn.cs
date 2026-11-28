@@ -53,7 +53,7 @@ namespace MrbCompat
             internal void Put(Object o)
             {
                 if (wantedUntil < 0f || Time.realtimeSinceStartup > wantedUntil) return;
-                if (queue.Count >= 4096)
+                if (queue.Count >= 16384)
                 {
                     dropped++;  // nobody took them: the consumer collects the scene again
                     return;
@@ -97,13 +97,24 @@ namespace MrbCompat
             Debug.Log("MRB_SPAWN " + how + " " + o.GetType().Name + " " + (go != null ? go.name + " id " + go.GetInstanceID() : "-"));
         }
 
+        // The clone's components are taken here, at once: the game often moves part of a clone elsewhere right after
+        // (an enemy's Instantiate'd weapon goes under its hand: Level 5-2's champagne bottle, whose Body the walk of the
+        // clone's hierarchy a frame later no longer found). Each feed gets every component (inactive ones too).
         public static void Instantiated(Object created)
         {
             Feed[] all = feeds;
             if (all.Length == 0 || (object)created == null) return;
+            bool wanted = false;
+            for (int i = 0; i < all.Length && !wanted; i++) wanted = all[i].Continuous;
+            if (!wanted) return;
             Made++;
             LogMade("instantiate", created);
-            for (int i = 0; i < all.Length; i++) all[i].Put(created);
+            Component component = created as Component;
+            GameObject go = created as GameObject ?? (component != null ? component.gameObject : null);
+            if (go == null) return;
+            Component[] parts = go.GetComponentsInChildren<Component>(true);
+            for (int i = 0; i < all.Length; i++)
+                for (int k = 0; k < parts.Length; k++) all[i].Put(parts[k]);
         }
 
         // After GameObject.AddComponent (any overload): the component added.
@@ -208,10 +219,8 @@ namespace MrbCompat
                 Object o = made[i];
                 if (o == null) continue;
                 Component component = o as Component;
-                if (component != null && type.IsInstanceOfType(component)) Keep(component);  // and its GameObject's below
-                GameObject go = o as GameObject ?? (component != null ? component.gameObject : null);
-                if (go == null) continue;
-                foreach (Component c in go.GetComponentsInChildren(type, true)) Keep(c);
+                // (PerfSpawn hands over every component of a clone, and the component AddComponent added)
+                if (component != null && type.IsInstanceOfType(component)) Keep(component);
             }
             if (made.Count > 0 || (frame & 63) == 0) Prune();
             if (Checking) Check();

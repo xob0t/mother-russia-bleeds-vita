@@ -350,26 +350,11 @@ namespace MrbCompat
                 Object o = made[i];
                 if (o == null) continue;  // destroyed since
                 spawnedObjects++;
+                // (PerfSpawn hands over every component of a clone, and the component AddComponent added)
                 SpriteRenderer sprite = o as SpriteRenderer;
-                if (sprite != null) Consider(sprite, litShaders, tileSize, tiles);  // and its GameObject's children below
-                GameObject go = o as GameObject;
-                if (go == null)
-                {
-                    Component component = o as Component;
-                    if (component == null || component is Light) continue;
-                    go = component.gameObject;
-                }
-                // (the array overload: the list one, GetComponentsInChildren<T>(bool, List<T>), left out the inactive Body of
-                // Level 5-2's champagne bottle in Vita3K)
-                SpriteRenderer[] children = go.GetComponentsInChildren<SpriteRenderer>(true);
-                if (PerfSpawn.Logging)
-                {
-                    go.GetComponentsInChildren<SpriteRenderer>(true, found);
-                    var names = new System.Text.StringBuilder();
-                    foreach (SpriteRenderer c in children) names.Append(' ').Append(c.name).Append('#').Append(c.GetInstanceID()).Append(known.Contains(c.GetInstanceID()) ? "(known)" : "");
-                    Debug.Log("MRB_SPAWN sprites of " + go.name + ": " + children.Length + " (list overload " + found.Count + "):" + names);
-                }
-                for (int k = 0; k < children.Length; k++) Consider(children[k], litShaders, tileSize, tiles);
+                if (sprite == null) continue;
+                if (PerfSpawn.Logging) Debug.Log("MRB_SPAWN sprite " + sprite.name + "#" + sprite.GetInstanceID());
+                Consider(sprite, litShaders, tileSize, tiles);
             }
             found.Clear();
         }
