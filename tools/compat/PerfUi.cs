@@ -339,9 +339,12 @@ namespace MrbCompat
             }
             else allCanvases.AddRange(FindObjectsOfType<Canvas>());
             PerfCost.Stop("scan Canvas (PerfUi)", scan);
+            loaderCanvases.Clear();
+            long part = PerfCost.Start();
             foreach (Canvas c in allCanvases)
             {
                 if (!c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera) continue;
+                if (PerfFind.Enabled && UnderLoader(c.transform)) loaderCanvases.Add(c);
                 if (!OverlayNamed(c.name))
                 {
                     if (IsScore(c)) scores.Add(c);
@@ -353,7 +356,10 @@ namespace MrbCompat
                 overlaid[c.GetInstanceID()] = c;
                 changed++;
             }
+            PerfCost.Stop("PerfUi canvases", part);
+            part = PerfCost.Start();
             changed += LoaderOverlay(names);
+            PerfCost.Stop("PerfUi loader", part);
             foreach (Canvas c in scores)
             {
                 OverlayAbove(c, c.transform.parent.name + "/", names);
@@ -368,12 +374,28 @@ namespace MrbCompat
         // the menus showed a black screen while it waited (docs/perf.md). It becomes an overlay sorted above every other
         // overlaid canvas once its camera is Camera.main (or gone), not before: until then LoadingCamera draws it with
         // the CRT filter. GameLoader destroys _Loader with it when START is pressed.
+        // -mrb-scans cached: the root camera-space canvases under an object named _Loader, from the canvas registry's
+        // pass above, instead of GameObject.Find("_Loader") (a search of every active object by name) 4 times a second.
+        readonly List<Canvas> loaderCanvases = new List<Canvas>();
+
+        static bool UnderLoader(Transform t)
+        {
+            for (; t != null; t = t.parent)
+                if (t.name == "_Loader") return true;
+            return false;
+        }
+
         int LoaderOverlay(List<string> names)
         {
-            GameObject loader = GameObject.Find("_Loader");
-            if (loader == null) return 0;
+            IEnumerable<Canvas> canvases = loaderCanvases;
+            if (!PerfFind.Enabled)
+            {
+                GameObject loader = GameObject.Find("_Loader");
+                if (loader == null) return 0;
+                canvases = loader.GetComponentsInChildren<Canvas>();
+            }
             int changed = 0;
-            foreach (Canvas c in loader.GetComponentsInChildren<Canvas>())
+            foreach (Canvas c in canvases)
             {
                 if (!c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera) continue;
                 if (c.worldCamera != null && c.worldCamera != Camera.main) continue;
