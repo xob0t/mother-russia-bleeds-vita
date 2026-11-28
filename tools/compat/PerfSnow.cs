@@ -14,8 +14,10 @@ using UnityEngine;
 // density everywhere. Unity then culls the tiles off screen. The systems start again then, prewarmed as the game
 // starts them, in the scene's first frames.
 // Flags, from Platform.Args and again from ux0:data/MRB/lights.txt every 2 s (PerfLights.LiveFile, its flags win):
-//   -mrb-snow tiles<w>|game     tiles8: the PS Vita's default; game: the game's systems as they are
-//   -mrb-snow-amount <f>        the flakes times f (emission rate and particle cap; default 1): fewer flakes
+//   -mrb-snow tiles<w>|game     tiles8: the PS Vita's default; game: the game's systems as they are (amount 1 too)
+//   -mrb-snow-amount <f>        the flakes times f (emission rate and particle cap): the PS Vita's default with tiles is
+//                               0.5 (half the flakes: 3-1 in fights 51 -> 56 fps, hard to tell apart on the console's
+//                               screenshots, docs/perf.md), 1 with game and off the PS Vita
 //   -mrb-snow-unlit on|off      the snow drawn with Sprites/Default (no lights) instead of the game's Sprites/Diffuse
 //   -mrb-snow-log <s>           an MRB_SNOW line every s seconds: the tiles drawn and the flakes in them
 // Off the PS Vita nothing runs unless -mrb-snow is given (the PC copy, for testing).
@@ -25,7 +27,7 @@ namespace MrbCompat
     {
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         static PerfSnow instance;
-        public const float DefaultWidth = 8f;
+        public const float DefaultWidth = 8f, DefaultAmount = 0.5f;
         const string TileMark = " (MrbTile ";
 
         // From a RuntimeInitializeOnLoadMethod on the PS Vita, and from PerfGpu.Install (GameManager.Awake and
@@ -109,6 +111,7 @@ namespace MrbCompat
                 if (v.StartsWith("tiles", StringComparison.Ordinal) && float.TryParse(v.Substring(5), NumberStyles.Float, Inv, out f) && f >= 0.5f) s.width = f;
                 else if (v != "game") Debug.LogWarning("MRB_SNOW unknown -mrb-snow " + v + " (game)");
             }
+            if (Platform.Vita && s.width > 0f) s.amount = DefaultAmount;
             v = Last(words, "-mrb-snow-amount");
             if (v != null && float.TryParse(v, NumberStyles.Float, Inv, out f) && f > 0f && f <= 1f) s.amount = f;
             s.unlit = Last(words, "-mrb-snow-unlit") == "on";
