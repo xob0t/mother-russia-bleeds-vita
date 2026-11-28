@@ -204,14 +204,18 @@ def compare_builds(before: Path, after: Path, repacked):
                 stats['missing'] += 1
                 continue
             stats['sprites'] += 1
-            cut = []
+            cut, inner = [], []
             for rec, images in ((o, old_images), (n, new_images)):
-                t = rec['trect']
-                x, y, w, h = (round(t[k]) for k in ('x', 'y', 'width', 'height'))
-                cut.append(images(rec['handle'])[y : y + h, x : x + w].astype(np.int16))
-            rx, ry, rw, rh = (int(v) for v in ref_rects[name])
-            r = ref[ry : ry + rh, rx : rx + rw].astype(np.int16)
-            if cut[0].shape != cut[1].shape or cut[0].shape != r.shape:
+                # the texels the sprite draws: its texture rect (a 5.3 Sprite's is the bounds of its tight mesh, inside
+                # its rect and often smaller), placed relative to the rect
+                image = images(rec['handle'])
+                u0, v0, u1, v1 = sprite_audit.region(rec, image)
+                cut.append(image[v0:v1, u0:u1].astype(np.int16))
+                inner.append((u0 - round(rec['rect']['x']), v0 - round(rec['rect']['y'])))
+            rx, ry = (int(v) for v in ref_rects[name][:2])
+            h, w = cut[0].shape[:2]
+            r = ref[ry + inner[0][1] : ry + inner[0][1] + h, rx + inner[0][0] : rx + inner[0][0] + w].astype(np.int16)
+            if cut[0].shape != cut[1].shape or cut[0].shape != r.shape or inner[0] != inner[1]:
                 stats['size differs'] += 1
                 continue
             drawn = r[..., 3] > 8
