@@ -965,6 +965,23 @@ That is a slight downgrade for +12-18 fps, so by the owner's rule it is the defa
 7-3 now runs 38.7 fps median on the defaults (`s2-73-clock`, the first 70 s at stock clocks), against 29.4 (`l8j-73one`) before. The runs follow different fights, so only the A/Bs above compare like with like.
 **Not done, for the owner:** the spectators are the largest single item left. The candidates are all visible changes and need same-moment pictures and a decision: their shadows off, fewer of them animated or at a lower rate, or an unlit material for them. Each needs a console A/B; `-mrb-gpu-hide AnimatedDecor` measures the most there is to gain.
 
+### On the final defaults (build 20261128-1327-0ab4edae, `s4-sweep`)
+
+`-mrb-sweep 100 -mrb-sweep-list 8-1,7-3,8-5,5-2,4-3 -mrb-autoplay -mrb-god -mrb-heartbeat 2 -mrb-phases -mrb-threads 5 -mrb-fps-lock off`, the same flags as the 2026-11-27 sweep. fps is the median (p10) of the 2-s beats in play:
+
+| Level | 2026-11-27 sweep, or the run named | **now** | what changed it here |
+|---|--:|--:|---|
+| 8-5 | 37.9 (33.5) | **53.0** (45.9) | `-mrb-lit-far 8-5=20` |
+| 7-3 | 29.4 (15.6) (`l8j-73one`, list8) | **43.3** (37.3) | the searches gone; the bot's fights differ between runs |
+| 8-1 | 45.4 (43.3) | 46.4 (40.9) | the searches gone (the worst frames; see above) |
+| 5-2 | 45.2 (40.0) with list8; 49.8 with `list` (`l8fin-sweep`) | 52.8 (37.3) | the searches gone, on top of `list` |
+| 4-3 | 59.5 (57.9) | 55.6 (47.4) | this run's fights: the main thread at 96% against 82%, Character.LateUpdate 0.79 against 0.62 ms |
+
+- The sweep follows the bot, so like-for-like numbers are the A/Bs above. In 4-3, the A/Bs on these builds gave 59.8-59.9 fps with the registries and 57.4-59.4 with the searches (`s2-43-scans`, `s3-43-clean`).
+- At 60 fps the time the registries save turns into waiting: with them, 4-3's `update` and `late` drop by 0.5-0.7 ms each and `prerender` (the wait for the render thread) grows by 0.9, with the same 16.8-17.0 ms frame.
+- PerfUi's overlay pass on the console in 7-3 (`s4-73-ui`, MRB_COST): its canvas loop 0.12-0.22 ms a frame, against 0.7-1.9 before the ordinal names (`s3-73-gpu`). Its A/B against `-mrb-scans game` was within the fights' noise in fps (-0.2, 10 windows).
+- No exception and no crash dump in session 4. Install: 2026-11-28 13:27:24-13:41:09 `mrb-vita-20261128-1327-0ab4edae.vpk`.
+
 ### Vita3K notes
 
 - **Install the VPK whole.** `vita3k shot <vpk> 5 1` cut the install short, because the install runs inside the shot's 5 s. The files were truncated, and the game then drew magenta particles and no background in 8-5, failed to load FMOD sounds, and threw "The thing you want to instantiate is null" many times a second. For a while those looked like bugs of this work. Install with a long first run (`shot <vpk> 90 1`), and compare the app folder's size with the VPK's before trusting a run.
@@ -978,12 +995,13 @@ That is a slight downgrade for +12-18 fps, so by the owner's rule it is the defa
 
 ### Runs and installs
 
-Runs (`work/perf/runs/`): `s1-81-find`, `s1-73-var`, `s1-85-gpu`, `s1-43-scans` (cut short), `s2-81-find`, `s2-43-scans`, `s2-85-far`, `s2-85-shots`, `s2-73-clock`, `s3-73-gpu`, `s3-81-clean`, `s3-43-clean`, `s3-85-def`. Scripts: `work/scan73/session1-3.sh`, `hbstate.py` (the worst frame by alt state) and `bystate.py` (phase and method medians by alt state).
+Runs (`work/perf/runs/`): `s1-81-find`, `s1-73-var`, `s1-85-gpu`, `s1-43-scans` (cut short), `s2-81-find`, `s2-43-scans`, `s2-85-far`, `s2-85-shots`, `s2-73-clock`, `s3-73-gpu`, `s3-81-clean`, `s3-43-clean`, `s3-85-def`, `s4-73-ui`, `s4-sweep`. Scripts: `work/scan73/session1-4.sh`, `hbstate.py` (the worst frame by alt state) and `bystate.py` (phase and method medians by alt state).
 `s1-81-find-wrongbuild` ran on another agent's build and doesn't count: the install was refused, because the build came from another checkout.
 Console installs (each with `tools/vita.py install`, the versioned VPK):
 - 2026-11-28 08:21:42-08:35:03 `mrb-vita-20261128-0802-5ee05363.vpk` (session 1);
 - 10:42:01-10:55:48 `mrb-vita-20261128-1025-0f5bc2c9.vpk` (session 2);
-- 11:54:55-12:08:26 `mrb-vita-20261128-1136-67207abd.vpk` (session 3).
+- 11:54:55-12:08:26 `mrb-vita-20261128-1136-67207abd.vpk` (session 3);
+- 13:27:24-13:41:09 `mrb-vita-20261128-1327-0ab4edae.vpk` (session 4).
 
 At the end of each session the game was closed, args.txt was empty, the live files were removed (perf.py), and the device lock was released.
 Vita3K: instance 37, title MRBP00001 (retitled copies, `work/scan73/retitle.py`).
