@@ -66,10 +66,11 @@ namespace MrbCompat
                 return (width > 0f ? "tiles" + Text(width) : "game") + (amount != 1f ? "+amount" + Text(amount) : "") + (unlit ? "+unlit" : "");
             }
 
-            // IL2CPP prints 8f as 7.999999: rounded, as a double.
+            // In hundredths through an int: the PS Vita's IL2CPP prints 8f as 7.99999923706055, even rounded.
             static string Text(float value)
             {
-                return Math.Round((double)value, 2).ToString(Inv);
+                int c = (int)Math.Floor(value * 100f + 0.5f);
+                return c % 100 == 0 ? (c / 100).ToString(Inv) : (c / 100).ToString(Inv) + "." + (c % 100).ToString("00", Inv).TrimEnd('0');
             }
 
             public bool Same(Settings other)
