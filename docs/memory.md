@@ -166,7 +166,8 @@ Since 2026-11-28 a halved (painted) sheet is repacked whenever that gives a smal
 What changes and what doesn't:
 
 - The cut is the same: each sprite on the texture's 2x2 grid, rects on whole texels. Only each rect's x and y move. Its size, its pivot (a fraction of the rect), its border and its outline (both relative to the rect) stay as they were in place.
-- Frames cut from the same source box (sprites that share a rect) share one place.
+- Frames cut from the same source texels (sprites that share a rect) share one place. Two rects that only widen to the same 2x2 box keep a place each: their edge texels differ.
+- When no packing fits in 4096 on a side, the sheet stays in place (if its rects overlap there, it takes the old 1-texel packing). `tools/budget/packtest.py` tests these cases on made-up sheets.
 - The packing is made for DXT. Each box gets its own 4x4 blocks: no block holds texels of two boxes, and there is at least one transparent texel between any two boxes. So neither a DXT block nor a bilinear tap brings a neighbour into a sprite's edge.
 - Each box keeps its in-place offset within its 4x4 blocks (up to 3 texels into its first block). The halved art still holds the PC game's own DXT blocks, 2x2 once halved. A first try put every box at a block's corner. A sprite moved by an odd number of texels was then cut across those blocks, and the build's repacked sprites came out with 12% more DXT error than in place (1.62 against 1.44 levels a channel; etcpak gave the same). With the offset, each block holds the texels it held in place.
 - Mipmapped sheets (8, none with more than one sprite) stay in place.
