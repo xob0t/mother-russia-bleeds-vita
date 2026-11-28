@@ -166,7 +166,8 @@ Since 2026-11-28 a halved (painted) sheet is repacked whenever that gives a smal
 What changes and what doesn't:
 
 - The cut is the same: each sprite on the texture's 2x2 grid, rects on whole texels. Only each rect's x and y move. Its size, its pivot (a fraction of the rect), its border and its outline (both relative to the rect) stay as they were in place.
-- Frames cut from the same source box (sprites that share a rect) share one place.
+- Frames cut from the same source texels (sprites that share a rect) share one place. Two rects that only widen to the same 2x2 box keep a place each: their edge texels differ.
+- When no packing fits in 4096 on a side, the sheet stays in place (if its rects overlap there, it takes the old 1-texel packing). `tools/budget/packtest.py` tests these cases on made-up sheets.
 - The packing is made for DXT. Each box gets its own 4x4 blocks: no block holds texels of two boxes, and there is at least one transparent texel between any two boxes. So neither a DXT block nor a bilinear tap brings a neighbour into a sprite's edge.
 - Each box keeps its in-place offset within its 4x4 blocks (up to 3 texels into its first block). The halved art still holds the PC game's own DXT blocks, 2x2 once halved. A first try put every box at a block's corner. A sprite moved by an odd number of texels was then cut across those blocks, and the build's repacked sprites came out with 12% more DXT error than in place (1.62 against 1.44 levels a channel; etcpak gave the same). With the offset, each block holds the texels it held in place.
 - Mipmapped sheets (8, none with more than one sprite) stay in place.
@@ -271,7 +272,7 @@ What full-resolution fences and blood would cost, estimated from the build (each
 
 This change leaves the fences and blood as they were.
 
-In Vita3K (instance 34, own title IDs `MRBG00001` for master's build and `MRBH00001` for the repacked one), both builds ran all 45 scenes with no crash. Levels 4-3, 6-1, 7-3, 5-5, 8-5 and Survival 4 also ran 2 minutes each with the bot, with no exception. The repacked build's sweep logged 4 NullReferenceExceptions, each within half a second after the sweep ended a scene (Tutorial, Survival 2, Survival 6), while going back to the menu. Two more runs of those three scenes on each build logged none. `docs/img/repack-halved/v3k-levels.jpg`: Level 6-1's burning wreck at 1 s and 55 s, and Survival 4 with explosions, before and after.
+In Vita3K (instance 34, own title IDs `MRBG00001` for master's build and `MRBH00001` for the repacked one), both builds ran all 45 scenes with no crash. Levels 4-3, 6-1, 7-3, 5-5, 8-5 and Survival 4 also ran 2 minutes each with the bot, with no exception. The repacked build's sweep logged 7 NullReferenceExceptions in 4 bursts (1, 2, 3 and 1), each after the sweep ended a scene and while it went back to the menu: Tutorial, Survival 2 twice (the second burst 0.78 s after the scene ended) and Survival 6. The first repacked build (13:00, block corners) logged one, in Survival 6. Two more runs of those three scenes on each build logged none. They come from the game, not the repack: sweeps from 2026-11-24 (`work/sweep/s1-i34`, `s3-i34`, `s5-i34`) log the same exceptions right after Survival 6, Survival 2 and Level 8-4 end, and so does the console's long run `work/perf/runs/long28` after 8-4. `docs/img/repack-halved/v3k-levels.jpg`: Level 6-1's burning wreck at 1 s and 55 s, and Survival 4 with explosions, before and after.
 
 Why uncompressed for the 4x art: at 1/4 it costs the same memory as DXT5 at 1/2 (`art` and `hlfdxt` in the table below), and it is exact.
 

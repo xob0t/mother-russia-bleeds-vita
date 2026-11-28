@@ -39,6 +39,7 @@ RECT_BLOCK = re.compile(
 EDGE = 1e-3  # texels: a rect edge closer than this to a texel boundary is on it
 BLOCK = 4  # DXT's block: a repacked halved sheet's sprites each start on one, and no block holds two (block_pack)
 GUTTER = 1  # transparent texels at least between two repacked halved sprites: bilinear filtering's reach
+MAX_TEXTURE = 4096  # rules.VITA_MAX_TEXTURE: block_pack makes nothing larger
 ALIGNMENT_PIVOTS = {
     0: (0.5, 0.5), 1: (0, 1), 2: (0.5, 1), 3: (1, 1), 4: (0, 0.5), 5: (1, 0.5), 6: (0, 0), 7: (0.5, 0), 8: (1, 0),
 }
@@ -172,7 +173,8 @@ def block_pack(sizes, offsets=None):
     texels as in place.
     Tried in rows and in columns, in three orders (by height, width, area), at each power-of-two width: the one whose
     power-of-two extent is smallest, then squarest. Returns (positions, (width, height)), the extent the boxes' own
-    (no gutter past the last ones: the texture's edge clamps)."""
+    (no gutter past the last ones: the texture's edge clamps), or None when no packing fits in VITA_MAX_TEXTURE on
+    both sides: the caller keeps the sheet in place."""
     offsets = offsets or [(0, 0)] * len(sizes)
     cells = [(ox + w, oy + h) for (w, h), (ox, oy) in zip(sizes, offsets, strict=True)]
     best = None
@@ -188,9 +190,13 @@ def block_pack(sizes, offsets=None):
                     pos = [(y, x) for x, y in pos]
                 ext = (max(x + w for (x, _), (w, _) in zip(pos, cells, strict=True)),
                        max(y + h for (_, y), (_, h) in zip(pos, cells, strict=True)))
+                if max(ext) > MAX_TEXTURE:  # the importer would scale it down
+                    continue
                 key = (_pot(ext[0]) * _pot(ext[1]), max(_pot(ext[0]), _pot(ext[1])), ext[0] * ext[1])
                 if best is None or key < best[0]:
                     best = (key, pos, ext)
+    if best is None:
+        return None
     pos = [(x + ox, y + oy) for (x, y), (ox, oy) in zip(best[1], offsets, strict=True)]
     return pos, best[2]
 
@@ -250,10 +256,11 @@ def _per_sprite(a, meta, k, painted=False, extent=None, repack=None):
     otherwise it stays in place (a painted sheet at the whole sheet's size / k, `extent`). Painted sheets are DXT, so
     they are repacked in 4-texel blocks with a gutter (block_pack): no block or bilinear tap reaches a neighbour,
     and each sprite keeps its place within its blocks, so its blocks hold the same texels as in place.
-    Sprites cut from the same box (frames that share a rect) share one place in the packing. A repacked sprite's
-    texels are the same as in place, only its rect's x and y move: the rect's size, the pivot (a fraction of it),
-    borders and outlines (relative to the rect) are the same either way. repack (painted only): None as above,
-    False only on overlap, True always."""
+    Sprites cut from the same source texels (frames that share a rect) share one place in the packing. A repacked
+    sprite's texels are the same as in place, only its rect's x and y move: the rect's size, the pivot (a fraction
+    of it), borders and outlines (relative to the rect) are the same either way. When no packing fits in
+    MAX_TEXTURE, the sheet stays in place (or, if rects overlap there, takes the 1-texel packing). repack (painted
+    only): None as above, False only on overlap, True always."""
     h, w = a.shape[:2]
     pieces = []
     for m in RECT_BLOCK.finditer(meta):
@@ -274,17 +281,19 @@ def _per_sprite(a, meta, k, painted=False, extent=None, repack=None):
         box[py : py + y1 - y0, px : px + x1 - x0] = sub
         inside[py : py + y1 - y0, px : px + x1 - x0] = True
         small = _downscale(box, k, None if painted else inside)
-        pieces.append({'m': m, 'x0': x0 - px, 'y0': y0 - py, 'small': small, 'w': bw, 'h': bh,
+        pieces.append({'m': m, 'x0': x0 - px, 'y0': y0 - py, 'cut': (x0, y0, x1, y1), 'small': small, 'w': bw, 'h': bh,
                        'pivot': (float(m[12]), float(m[14])), 'rect': (x, y, sw, sh)})
     boxes = []
     for p in pieces:  # in place, / k
         nx, ny = max(0, round(p['x0'] / k)), max(0, round(p['y0'] / k))
         boxes.append((nx, ny, nx + p['w'] // k, ny + p['h'] // k))
-    # painted: one place per distinct box, as frames cut from the same source box hold the same texels (the pixel
-    # art keeps one per sprite, as it had: its grid is the sprite's own, and its packing is unchanged)
+    # painted: one place per distinct cut, as frames cut from the same source texels hold the same texels. The key is
+    # the cut, not the widened box: two rects that widen to the same box but start or end on another source column
+    # hold other texels (one's edge column is half covered, the other's whole). The pixel art keeps one place per
+    # sprite, as it had: its grid is the sprite's own, and its packing is unchanged.
     index, slot_of, sizes, distinct = {}, [], [], []
     for i, p in enumerate(pieces):
-        key = (p['x0'], p['y0'], p['w'], p['h']) if painted else i
+        key = p['cut'] if painted else i
         if key not in index:
             index[key] = len(sizes)
             sizes.append((p['w'] // k, p['h'] // k))
@@ -298,9 +307,15 @@ def _per_sprite(a, meta, k, painted=False, extent=None, repack=None):
     in_w, in_h = max(b[2] for b in boxes), max(b[3] for b in boxes)
     if extent:
         in_w, in_h = max(in_w, extent[0]), max(in_h, extent[1])
-    pos, (pw, ph) = block_pack(sizes, phases) if painted else best_pack(sizes)
-    smaller = _pot(pw) * _pot(ph) < _pot(in_w) * _pot(in_h)
-    repacked = overlap or (smaller if repack is None or not painted else repack)
+    packed = block_pack(sizes, phases) if painted else best_pack(sizes)
+    if packed is None and overlap:  # nothing fits in blocks: the 1-texel packing, as before 2026-11-28
+        packed = best_pack(sizes)
+    if packed is None:  # no packing fits in MAX_TEXTURE: in place
+        repacked = False
+    else:
+        pos, (pw, ph) = packed
+        smaller = _pot(pw) * _pot(ph) < _pot(in_w) * _pot(in_h)
+        repacked = overlap or (smaller if repack is None or not painted else repack)
     if repacked:
         boxes = [(pos[s][0], pos[s][1], pos[s][0] + p['w'] // k, pos[s][1] + p['h'] // k)
                  for s, p in zip(slot_of, pieces, strict=True)]
