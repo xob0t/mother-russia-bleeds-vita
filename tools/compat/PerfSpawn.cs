@@ -123,6 +123,16 @@ namespace MrbCompat
         static int altSeen = -1;
         static bool enabled;
 
+        // A flag's value: -mrb-light-alt's added words while they are in force (PerfLights.AltExtra), else args.txt.
+        public static string Flag(string flag)
+        {
+            string value = Platform.Value(flag);
+            string[] extra = PerfLights.AltExtra.Split(' ');
+            for (int i = 0; i + 1 < extra.Length; i++)
+                if (extra[i] == flag) value = extra[i + 1];
+            return value;
+        }
+
         public static bool Enabled
         {
             get
@@ -130,10 +140,7 @@ namespace MrbCompat
                 if (altSeen != PerfLights.AltVersion)
                 {
                     altSeen = PerfLights.AltVersion;
-                    string value = Platform.Value("-mrb-scans");
-                    string[] extra = PerfLights.AltExtra.Split(' ');
-                    for (int i = 0; i + 1 < extra.Length; i++)
-                        if (extra[i] == "-mrb-scans") value = extra[i + 1];
+                    string value = Flag("-mrb-scans");
                     enabled = Platform.Vita ? value != "game" : value == "cached";
                 }
                 return enabled;

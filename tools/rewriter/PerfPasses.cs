@@ -219,6 +219,30 @@ partial class MrbRewriter
         return count;
     }
 
+    // PerfCorpse (-mrb-corpse-rest): Corpse.FixedUpdate starts with
+    //   if (PerfCorpse.SkipStep(this, this.ejected, this.slide_speed, this.ground_body)) return;
+    // and Corpse.LateUpdate with
+    //   if (PerfCorpse.SkipLate(this, this.sprite_renderer, this.ground_body)) return;
+    static int HookCorpseRest(ModuleDefinition module)
+    {
+        TypeDefinition corpse = GameType(module, "Corpse");
+        if (corpse == null) return 0;
+        Func<string, FieldDefinition> field = name => corpse.Fields.Single(f => f.Name == name);
+        ReturnAtStartIf(MenuMethod(corpse, "FixedUpdate"), OpCodes.Brtrue,
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("ejected")),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("slide_speed")),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("ground_body")),
+                        Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCorpse", "SkipStep")));
+        ReturnAtStartIf(MenuMethod(corpse, "LateUpdate"), OpCodes.Brtrue,
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("sprite_renderer")),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("ground_body")),
+                        Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCorpse", "SkipLate")));
+        Count("perf Corpse.FixedUpdate and LateUpdate", 2);
+        return 2;
+    }
+
     // PerfSpawn (what the game creates, for PerfLightList's sprite registry instead of FindObjectsOfType): every
     // Object.Instantiate of the game, any overload, generic or not, is followed by
     //   dup; call PerfSpawn.Instantiated(Object)
