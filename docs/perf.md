@@ -877,7 +877,7 @@ Before this change, in every level (console, `s1-*` and `s2-*` runs, the old sea
 | `Resources.FindObjectsOfTypeAll<Shader>` | PerfLights, every level | 1/s | 6.7-8.2 |
 | `Resources.FindObjectsOfTypeAll(BrightnessContrastGamma)` | PerfGpu (`-mrb-gpu-bcg auto`), every level | 4/s | 11-13 |
 | `FindObjectsOfType<Canvas>`, `<Animator>` | PerfUi (overlay HUD, UI Animators), every level | 4/s each | 6.7-8.4, 4.7-5.9 |
-| `GameObject.Find("_Loader")` | PerfUi (loading screen overlay), every level | 4/s | not timed alone: the rest of PerfUi's overlay pass took 6-9 ms a call in 7-3, 0.5-2 in 8-1 |
+| PerfUi's overlay pass itself (each camera-space root canvas's name against the overlay names, culture-aware `StartsWith`/`EndsWith`) | PerfUi, every level | 4/s | 6-9 in 7-3 (13-20 such canvases), 0.5-2 in 8-1 |
 | `FindObjectsOfType<CanvasGroup>` | PerfScriptUi | 0.5/s | 7.9-8.3 |
 
 So PerfLights.Update alone made a 16-20 ms frame once a second in every level, and PerfGpu, PerfUi and PerfScriptUi added 6-13 ms frames several times a second.
@@ -891,6 +891,7 @@ So PerfLights.Update alone made a 16-20 ms frame once a second in every level, a
 - **Lights** (`-mrb-scans cached|game`, PerfLights.cs): from a Light registry, filtered to active GameObjects and sorted by instance id. The order matters: it breaks ties in the list ranking. `-mrb-light-order-check` runs both and compares: 560 checks over 5-2, 7-3 and 8-1 in Vita3K, 0 differed, so `FindObjectsOfType<Light>` gives instance-id order and the lists see the same lights in the same order.
 - **Lit shaders**: searched only when one may have come (a scene change, a level start, or an object the game made that renders with a lit shader not seen yet), not every second.
 - **PerfGpu** (BrightnessContrastGamma), **PerfUi** (Animators, Canvases, and the loading screen's canvases from the canvas pass instead of `GameObject.Find("_Loader")`) and **PerfScriptUi** (CanvasGroups) take their components from registries.
+- **PerfUi's overlay pass** tests the canvas names ordinally: the culture-aware `EndsWith("*")`/`StartsWith` took 0.2-0.3 ms a canvas under IL2CPP (Vita3K, cost sites on each step of the loop), most of the pass. In Vita3K the name test went from 0.17-0.30 to 0.01-0.04 ms a frame in 7-3, and the pass from 0.22-0.32 to 0.06-0.08. The GameScore check is kept per canvas, and Camera.main read once a frame (PerfCache).
 - `-mrb-scans game` and `-mrb-list-find scan` give the searches back. With either, nothing else changes.
 - What it costs: the sprite registry 0.03-0.06 ms a frame (`find hooks (..., 0.03 ms/frame)` in the stats line), and a collect of 2-10 ms per type at a scene change or level start, behind the load or the level's first frame.
 
@@ -908,7 +909,7 @@ So PerfLights.Update alone made a 16-20 ms frame once a second in every level, a
 - In 4-3, a 60-fps level, the searches made the only long frames: with the registries, two beats in three have none.
 - In 8-1 (list8, 44-50 fps in these runs) the frames are long anyway. The searches' 16-20 ms frame shows in the worst frame (p90 60 -> 42 ms), not in the median fps.
 - In 7-3 (`s1-73-var`, build 20261128-0802-5ee05363, 8-s windows) the searches cost about 2.5-3 fps: `-mrb-scans game` -2.4 fps and `-mrb-list-find scan` -2.9 fps against the defaults, over neighbouring windows.
-- MRB_COST on the defaults: the sprite registry costs 0.03-0.06 ms a frame and the light registry under 0.01. PerfUi's overlay pass cost 0.9-1.3 ms a frame in 7-3 with the registries already in (`s2-73-clock`); its remaining search, `GameObject.Find("_Loader")` 4 times a second, now comes from the canvas pass. Not yet timed on the console with that change.
+- MRB_COST on the defaults: the sprite registry costs 0.03-0.06 ms a frame and the light registry under 0.01. PerfUi's overlay pass still cost 0.9-1.3 ms a frame in 7-3 with the registries in (`s2-73-clock`, `s3-73-gpu`: about 9.5 ms a call, 4 a second), from its name tests (above).
 
 ### Level 8-5: four lights per pixel over the whole room (`-mrb-lit-far`, MrbLit.cginc)
 
