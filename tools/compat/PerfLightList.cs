@@ -1282,13 +1282,13 @@ namespace MrbCompat
             capText = cap;
             offText = off;
             caps.Clear();
-            foreach (string entry in cap.Split(','))
+            foreach (string entry in cap.Split(',', '+'))
             {
                 int eq = entry.IndexOf('='), n;
                 if (eq > 0 && int.TryParse(entry.Substring(eq + 1), out n)) caps.Add(new KeyValuePair<string, int>(entry.Substring(0, eq), n));
             }
             offs.Clear();
-            foreach (string entry in off.Split(','))
+            foreach (string entry in off.Split(',', '+'))
                 if (entry.Length > 0) offs.Add(entry);
             foreach (Target target in targets)
             {
