@@ -117,8 +117,12 @@ namespace MrbCompat
         {
             Live();
             if (SceneManager.GetActiveScene().name == "Menu") return;
+            long part = PerfCost.Start();
             Layouts();
+            PerfCost.Stop("PerfUi layouts", part);
+            part = PerfCost.Start();
             Overlays();
+            PerfCost.Stop("PerfUi overlays", part);
             if (rate > 1 && Time.frameCount % rate == 0)
             {
                 float dt = Time.deltaTime * rate;
@@ -144,6 +148,7 @@ namespace MrbCompat
                 foreach (Animator a in FindObjectsOfType<Animator>())
                     if (a.transform is RectTransform && a.GetComponentInParent<Canvas>() != null) animators.Add(a);
             PerfCost.Stop("scan Animator (PerfUi)", scan);
+            long loop = PerfCost.Start();
             int count = 0, nestedNow = 0;
             hiddenNow.Clear();
             foreach (Animator a in animators)
@@ -167,6 +172,7 @@ namespace MrbCompat
                     nestedNow++;
                 }
             }
+            PerfCost.Stop("PerfUi animators", loop);
             string line = SceneManager.GetActiveScene().name + ": " + count + " UI animators active, " + hiddenNow.Count + " paused as hidden" +
                           (rate > 1 ? ", the rest stepped every " + rate + " frames" : "");
             if (line != lastLine || nestedNow > 0)

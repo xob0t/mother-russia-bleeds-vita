@@ -108,7 +108,9 @@ def run(options):
                 if still * (10 if live else 20) >= 100:
                     print(f'[{time.strftime("%H:%M:%S")}] {options.name}: the log stopped at {last}; ending the run', flush=True)
                     break
-        vita('pull', '--to', str(out / 'pull'))
+        # --no-shots: the shots folder holds every run's pictures (other agents' too) and takes 20 minutes at 1.7 MB/s
+        vita('pull', '--to', str(out / 'pull'), *(['--skip', 'shots/', '--skip', 'pivot-'] if options.no_shots or options.shots_with else []),
+              *[w for k in options.shots_with for w in ('--keep', k)])
         crashes = vita('crashes', check=False).strip().splitlines()
         (out / 'crashes.txt').write_text('\n'.join(crashes) + '\n', encoding='utf-8')
         print('crash dumps, newest: ' + ' | '.join(c for c in crashes[-2:]), flush=True)
@@ -257,6 +259,8 @@ def main():
     r.add_argument('--seconds', type=int, default=120)
     r.add_argument('--wait', type=int, default=3600)
     r.add_argument('--live', action='append', default=[])
+    r.add_argument('--no-shots', action='store_true', help="don't pull ux0:data/MRB/shots (and the pivot test folders)")
+    r.add_argument('--shots-with', action='append', default=[], help='pull only the shots whose path contains this; repeatable')
     p = sub.add_parser('report')
     p.add_argument('paths', nargs='+')
     p.add_argument('--from', dest='skip', type=float, default=0)
