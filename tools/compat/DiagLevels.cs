@@ -134,7 +134,7 @@ namespace MrbCompat
             if (!on) return;
             Loading = true;
             loadingScene = scene;
-            loadStarted = Now;
+            loadStarted = Now - PerfLoad.HeldMs() / 1000.0;  // a held LoadLevel counts from the game's first call
             if (target >= 0 && startedAt >= 0 && scene == Scene) reloads++;
         }
 

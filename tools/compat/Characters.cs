@@ -127,6 +127,7 @@ namespace MrbCompat
             }
             else cache[index] = Resources.Load(Folder + name, typeof(GameObject)) as GameObject;
             (spawn ? preloadSpawns : preloads)[index] = null;
+            resident[index] = true;
             Debug.Log("MRB_CHARACTERS loaded " + name + " in " + ((Time.realtimeSinceStartup - started) * 1000f).ToString("F0") + " ms" + how +
                       (cache[index] == null ? " (MISSING from Resources/" + Folder + ")" : ""));
             return cache[index];
@@ -149,14 +150,70 @@ namespace MrbCompat
         // Menu.ValidatePlayer, at its end: a player (or a bot) confirmed a fighter (PlayerPrefs Player<n>).
         public static void Chosen()
         {
-            if (Early) PreloadChosen("at the fighter's selection");
+            if (Early) PreloadChosen("at the fighter's selection", true);
         }
 
-        static void PreloadChosen(string why)
+        // The early preload's budget. Confirming and cancelling fighters on the menu adds them up: what a request read
+        // stays in memory until the next Single load (START), referenced or not. -mrb-chars-early-max <n> (default 3)
+        // is how many fighters may be in memory on the menu, counting the new one; -mrb-chars-early-free <MB> (default
+        // 120) the free main memory an early preload needs. Over either, the fighter loads behind the level instead
+        // (Preload), as with -mrb-chars-early game. resident: the fighters read since the last Single load, whatever
+        // still references them (ResetResident, from the Loading scene's Awake).
+        static readonly bool[] resident = new bool[4];
+        static int earlyMax = -1;
+        static float earlyFree = -1f;
+
+        public static void ResetResident()
+        {
+            for (int i = 0; i < resident.Length; i++) resident[i] = loaded[i] != null || preloads[i] != null || loadedSpawns[i] != null || preloadSpawns[i] != null;
+        }
+
+        static string BudgetSkips(System.Collections.Generic.List<int> wanted)
+        {
+            if (earlyMax < 0)
+            {
+                earlyMax = (int)DiagFlags.Number("-mrb-chars-early-max", 3f);
+                earlyFree = DiagFlags.Number("-mrb-chars-early-free", 120f);
+            }
+            int count = 0;
+            for (int i = 0; i < resident.Length; i++) if (resident[i] || wanted.Contains(i)) count++;
+            if (count > earlyMax) return count + " fighters would be in memory on the menu (at most " + earlyMax + ")";
+            if (Platform.Vita)
+            {
+                double free = DiagHeartbeat.Free(0) / 1048576.0;
+                if (free < earlyFree) return "free main memory " + free.ToString("F0") + " MB (below " + earlyFree.ToString("F0") + ")";
+            }
+            return null;
+        }
+
+        static string MemoryNow()
+        {
+            if (!Platform.Vita) return "";
+            return " (free main " + (DiagHeartbeat.Free(0) / 1048576.0).ToString("F1") + " MB, cdram " + (DiagHeartbeat.Free(1) / 1048576.0).ToString("F1") + " MB)";
+        }
+
+        static void PreloadChosen(string why, bool early = false)
         {
             try
             {
                 if (Simulate || Platform.Value("-mrb-chars-preload") == "off") return;
+                reading.RemoveAll(r => r == null || r.isDone);
+                var wanted = new System.Collections.Generic.List<int>();
+                for (int player = 1; player <= 4; player++)
+                {
+                    int index = PlayerPrefs.GetInt("Player" + player, -1) - 1;
+                    if (index >= 0 && index < Prefabs.Length && !resident[index] && (loaded[index] == null || loadedSpawns[index] == null) && !wanted.Contains(index)) wanted.Add(index);
+                }
+                if (early && wanted.Count > 0)
+                {
+                    string skip = BudgetSkips(wanted);
+                    if (skip != null)
+                    {
+                        Debug.Log("MRB_CHARACTERS early preload of " + string.Join(", ", wanted.Select(i => Prefabs[i]).ToArray()) + " skipped: " + skip +
+                                  "; it loads behind the level" + MemoryNow());
+                        return;
+                    }
+                }
                 var started = new System.Collections.Generic.List<string>();
                 for (int player = 1; player <= 4; player++)
                 {
@@ -165,17 +222,19 @@ namespace MrbCompat
                     if (loaded[index] == null && preloads[index] == null)
                     {
                         preloads[index] = Resources.LoadAsync(Folder + Prefabs[index], typeof(GameObject));
+                        resident[index] = true;
                         reading.Add(preloads[index]);
                         started.Add(Prefabs[index]);
                     }
                     if (loadedSpawns[index] == null && preloadSpawns[index] == null)
                     {
                         preloadSpawns[index] = Resources.LoadAsync(Folder + Spawns[index], typeof(GameObject));
+                        resident[index] = true;
                         reading.Add(preloadSpawns[index]);
                         started.Add(Spawns[index]);
                     }
                 }
-                if (started.Count > 0) Debug.Log("MRB_CHARACTERS preloading " + string.Join(", ", started.ToArray()) + " " + why);
+                if (started.Count > 0) Debug.Log("MRB_CHARACTERS preloading " + string.Join(", ", started.ToArray()) + " " + why + MemoryNow());
             }
             catch (System.Exception exception)
             {

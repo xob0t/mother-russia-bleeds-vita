@@ -84,6 +84,7 @@ partial class MrbRewriter
     //   if (PerfLoad.Hold(name, with_loading)) return;
     // before every other hook in it (this pass runs after the diag passes' LoadStarted): a held call runs none of
     // them, and PerfLoad makes the call again once the port's background loads have read (-mrb-load-hold).
+    // Menu.Update starts with "if (PerfLoad.MenuHeld()) return;", so the menu takes no input while its START is held.
     static int HookLoadHold(ModuleDefinition module)
     {
         TypeDefinition manager = GameType(module, "GameManager");
@@ -92,7 +93,11 @@ partial class MrbRewriter
         ReturnAtStartIf(load, OpCodes.Brtrue, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldarg_1),
                         Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfLoad", "Hold")));
         Count("perf load GameManager.LoadLevel hold", 1);
-        return 1;
+        TypeDefinition menu = GameType(module, "Menu");
+        if (menu == null) return 1;
+        ReturnAtStartIf(MenuMethod(menu, "Update"), OpCodes.Brtrue, Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfLoad", "MenuHeld")));
+        Count("perf load Menu.Update held", 1);
+        return 2;
     }
 
     static readonly string[] LoadMessages = { "Awake", "OnEnable", "Start" };

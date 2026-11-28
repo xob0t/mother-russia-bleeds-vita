@@ -184,8 +184,10 @@ namespace MrbCompat
             Install();
             if (resuming)
             {
+                // The held call: what finished reading meanwhile moves to the loaded prefabs, and the fighters no player
+                // chose go before the Single load (the choice can't change while held: MenuHeld).
                 resuming = false;
-                Characters.Settle();
+                Characters.Trim(current, scene ?? "");
                 return false;
             }
             if (holding)
@@ -198,6 +200,9 @@ namespace MrbCompat
             }
             try
             {
+                // The test flags' PlayerPrefs (-mrb-chars-cycle, -mrb-chars-bot) first, so Trim sees the final choice;
+                // once per LoadLevel, held or not (it was a hook of LoadLevel's own before).
+                Characters.TestBot(scene);
                 Characters.Trim(current, scene ?? "");
                 if (!hold || runner == null || !(Characters.Reading || residentsReading)) return false;
                 holding = true;
@@ -220,6 +225,21 @@ namespace MrbCompat
 
         static string heldScene;
         static bool heldWithLoading;
+
+        // Menu.Update starts with "if (PerfLoad.MenuHeld()) return;": while a LoadLevel is held the menu takes no
+        // input (it reads Rewired itself), so a press can't undo the choice (Circle: PlayerPrefs Player<n> = -1, or
+        // back a screen) or add a bot under the load the player started. Its Animators and coroutines run on.
+        public static bool MenuHeld()
+        {
+            return holding;
+        }
+
+        // How long the LoadLevel being made now was held, in ms (0 for one that wasn't): DiagLevels.LoadStarted counts
+        // the harness's MRB_LOAD and MRB_START from the game's first call.
+        public static double HeldMs()
+        {
+            return heldFrom >= 0 ? Now - heldFrom : 0;
+        }
 
         static IEnumerator HoldThenLoad()
         {
@@ -346,6 +366,7 @@ namespace MrbCompat
             try
             {
                 ClearDeadCameras("loader.Awake");
+                Characters.ResetResident();  // the Single load has unloaded what nothing references
             }
             catch (Exception exception)
             {
