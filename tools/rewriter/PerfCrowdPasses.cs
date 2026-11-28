@@ -262,6 +262,51 @@ partial class MrbRewriter
         return site;
     }
 
+    // -mrb-crowd-shadows (PerfCrowdShadow.cs): ShadowMaker.Animate and ShadowMaker.MrbSprite (added by
+    // HookCharacterLateUpdate) start with
+    //   if (PerfCrowdGate.Shadow && PerfCrowdShadow.Animate|Sprite(this, sprite_renderer, reflection_renderer,
+    //       (int)shadow_type, ref mrb_hide)) return;
+    static int HookShadows(ModuleDefinition module)
+    {
+        TypeDefinition shadowMaker = GameType(module, "ShadowMaker");
+        if (shadowMaker == null) return 0;
+        FieldReference gate = CrowdGate(module, "Shadow");
+        FieldDefinition hidden = AddCounter(module, shadowMaker, "mrb_hide", module.TypeSystem.Int32);
+        Func<string, FieldDefinition> field = name => shadowMaker.Fields.Single(f => f.Name == name);
+        int count = 0;
+        foreach (var hook in new[] { Tuple.Create("Animate", "Animate"), Tuple.Create("MrbSprite", "Sprite") })
+        {
+            MethodDefinition method = shadowMaker.Methods.Single(m => m.Name == hook.Item1 && m.HasBody);
+            Instruction first = method.Body.Instructions[0];
+            Instruction ret = method.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
+            Prepend(method,
+                    Instruction.Create(OpCodes.Ldsfld, gate), Instruction.Create(OpCodes.Brfalse, first),
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("sprite_renderer")),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("reflection_renderer")),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("shadow_type")),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, hidden),
+                    Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCrowdShadow", hook.Item2)),
+                    Instruction.Create(OpCodes.Brtrue, ret));
+            count++;
+        }
+        // Character.LateUpdate starts with: if (PerfCrowdGate.Shadow) PerfCrowdShadow.CountCharacter(this, current_life);
+        // (before the physics agent's idle gate, so an idle character counts in the frames its LateUpdate is skipped).
+        TypeDefinition characterType = GameType(module, "Character");
+        MethodDefinition late = MenuMethod(characterType, "LateUpdate");
+        Instruction lateFirst = late.Body.Instructions[0];
+        Prepend(late,
+                Instruction.Create(OpCodes.Ldsfld, gate), Instruction.Create(OpCodes.Brfalse, lateFirst),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, characterType.Fields.Single(f => f.Name == "current_life")),
+                Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCrowdShadow", "CountCharacter")));
+        count++;
+        int character = Convert.ToInt32(field("shadow_type").FieldType.Resolve().Fields.Single(f => f.Name == "CHARACTER").Constant);
+        if (character != 1) throw new InvalidOperationException("ShadowMaker.ShadowType.CHARACTER is " + character + ", PerfCrowdShadow expects 1");
+        Count("crowd shadows ShadowMaker hooks", count);
+        return count;
+    }
+
     // -mrb-crowd-profile (PerfCrowdProfile.cs): Begin(id)/End(id) around the engine and class-library calls of the
     // crowd's code, and around every physics callback of every behaviour. Id 0 is the timer's own calibration.
     static readonly string[] ProfiledTypes =

@@ -38,13 +38,13 @@ namespace MrbCompat
     // Read by the rewriter's hooks with one ldsfld each (no static constructor).
     public static class PerfCrowdGate
     {
-        public static bool Anim, Weapon, Xf, Profile;
+        public static bool Anim, Weapon, Xf, Shadow, Profile;
     }
 
     public class PerfCrowd : MonoBehaviour
     {
         static bool installed;
-        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-cast-reuse", "-mrb-crowd-sleep", "-mrb-crowd-ko", "-mrb-crowd-hz", "-mrb-crowd-hz-load", "-mrb-crowd-ab", "-mrb-crowd-profile", "-mrb-crowd-alt" };
+        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-cast-reuse", "-mrb-crowd-sleep", "-mrb-crowd-ko", "-mrb-crowd-hz", "-mrb-crowd-hz-load", "-mrb-crowd-shadows", "-mrb-crowd-ab", "-mrb-crowd-profile", "-mrb-crowd-alt" };
 
         // The settings; null = not given (start: the PS Vita default).
         sealed class Settings
@@ -55,9 +55,10 @@ namespace MrbCompat
             public int CastReuse;
             public string Ko = "";
             public int Hz, HzLoad;
+            public string Shadows = "game";
             public string Text()
             {
-                return "anim-hash=" + AnimHash + " weapon-rest=" + (WeaponRest > 1 ? WeaponRest.ToString() : "game") + " xf-same=" + XfSame + " cast-reuse=" + (CastReuse > 1 ? CastReuse.ToString() : "game") + (Ko.Length > 0 ? " ko=" + Ko : "") + (Hz > 0 ? " hz=" + Hz : "") + (HzLoad > 0 ? " hz-load=" + HzLoad : "");
+                return "anim-hash=" + AnimHash + " weapon-rest=" + (WeaponRest > 1 ? WeaponRest.ToString() : "game") + " xf-same=" + XfSame + " cast-reuse=" + (CastReuse > 1 ? CastReuse.ToString() : "game") + (Ko.Length > 0 ? " ko=" + Ko : "") + (Hz > 0 ? " hz=" + Hz : "") + (HzLoad > 0 ? " hz-load=" + HzLoad : "") + " shadows=" + Shadows;
             }
         }
 
@@ -104,7 +105,7 @@ namespace MrbCompat
         static Settings Read(string[] words, Settings from, bool start)
         {
             bool vita = Platform.Vita;
-            var s = new Settings { AnimHash = from.AnimHash, WeaponRest = from.WeaponRest, XfSame = from.XfSame, CastReuse = from.CastReuse, Ko = from.Ko, Hz = from.Hz, HzLoad = from.HzLoad };
+            var s = new Settings { AnimHash = from.AnimHash, WeaponRest = from.WeaponRest, XfSame = from.XfSame, CastReuse = from.CastReuse, Ko = from.Ko, Hz = from.Hz, HzLoad = from.HzLoad, Shadows = from.Shadows };
             string anim = Value(words, "-mrb-anim-hash") ?? (start ? (vita ? "on" : "game") : null);
             if (anim != null) s.AnimHash = anim == "on" ? "on" : "game";
             string rest = Value(words, "-mrb-weapon-rest") ?? (start ? (vita ? "4" : "game") : null);
@@ -118,6 +119,8 @@ namespace MrbCompat
             if (ko != null) s.Ko = ko == "none" ? "" : ko;
             string hz = Value(words, "-mrb-crowd-hz");
             if (hz != null) s.Hz = int.TryParse(hz, out n) && n > 0 ? n : 0;
+            string shadows = Value(words, "-mrb-crowd-shadows") ?? (start ? (vita ? "8:5" : "game") : null);
+            if (shadows != null) s.Shadows = shadows;
             string load = Value(words, "-mrb-crowd-hz-load");
             if (load != null) s.HzLoad = int.TryParse(load, out n) && n > 0 ? n : 0;
             return s;
@@ -130,6 +133,10 @@ namespace MrbCompat
             PerfCrowdWeapon.Configure(s.WeaponRest);
             PerfCrowdCast.Configure(s.CastReuse);
             PerfCrowdKo.Set(s.Ko);
+            int hideAt = 0, showAt = 0;
+            string[] pair = s.Shadows.Split(':');
+            if (pair.Length == 2 && int.TryParse(pair[0], out hideAt) && int.TryParse(pair[1], out showAt)) PerfCrowdShadow.Configure(hideAt, showAt);
+            else PerfCrowdShadow.Configure(0, 0);
             hzLoad = s.HzLoad;
             hzFixed = s.Hz;
             PerfPhysicsStep.ForceHz(s.Hz > 0 ? s.Hz : loaded ? 30 : 0);
@@ -158,6 +165,7 @@ namespace MrbCompat
             {
                 castHandle = sceneHandle;
                 castEpoch = PerfFind.LevelEpoch;
+                PerfCrowdShadow.LevelStarted();
                 PerfCrowdCast.SceneStarted(scene);
             }
             frames++;
@@ -180,6 +188,10 @@ namespace MrbCompat
                     Debug.Log("MRB_CROWD xf-same " + Scene() + ": per frame written=" + DiagFlags.F((double)PerfCrowdXf.Written / Math.Max(1, frames), 1) +
                               " skipped=" + DiagFlags.F((double)PerfCrowdXf.Skipped / Math.Max(1, frames), 1));
                 PerfCrowdXf.Written = PerfCrowdXf.Skipped = 0;
+                if (PerfCrowdShadow.Hidden + PerfCrowdShadow.Switches > 0 || PerfCrowdShadow.HiddenTime > 0f)
+                    Debug.Log("MRB_CROWD shadows " + Scene() + ": hidden " + DiagFlags.F(PerfCrowdShadow.HiddenTime, 1) + " s of the last 10, " + PerfCrowdShadow.Switches + " switches, " + PerfCrowdShadow.Hidden + " shadows hidden");
+                PerfCrowdShadow.HiddenTime = 0f;
+                PerfCrowdShadow.Hidden = PerfCrowdShadow.Switches = 0;
                 if (PerfCrowdCast.Cast + PerfCrowdCast.Reused > 0)
                     Debug.Log("MRB_CROWD cast-reuse " + Scene() + ": per frame cast=" + DiagFlags.F((double)PerfCrowdCast.Cast / Math.Max(1, frames), 1) +
                               " reused=" + DiagFlags.F((double)PerfCrowdCast.Reused / Math.Max(1, frames), 1) + " walls_made=" + PerfCrowdCast.SpawnedWalls);
