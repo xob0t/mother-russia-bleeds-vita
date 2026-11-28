@@ -113,13 +113,16 @@ The fixes are in the project stage (`tools/pipeline/textures.py`):
     - Before the texture rule, each single sprite whose rect or pivot isn't the game's gets the game's values: alignment 9 and `spritePivot` (279 sprites), or a `spriteMode 2` sprite with the game's rect at file ID 21300000 (20 sprites).
     - It also compares the pivot texels of the 12,072 sheet sprites with the game's. All match.
     - It replaces the hand-kept `sprite_pivots.json`.
-- **maxTextureSize follows the image.** After the transform, maxTextureSize is raised to the transformed image's larger side when it was below it (`textures.fit_max_size`, 21 textures). Together they take about 1 MB more (`NuageGaz` 0.4 MB, the rest under 0.1 MB each).
+- **maxTextureSize follows the image.** After the transform, maxTextureSize is raised to the transformed image's larger side when it was below it (`textures.fit_max_size`). That applies to 21 textures; in master's build the audit found the sprites of 19 of them moved. Together they take about 1 MB more (`NuageGaz` 0.4 MB, the rest under 0.1 MB each).
+    - The plan's size and bytes now come from the image as written, so the stage's log total is the transformed images' (1,052 MB), not the rule's estimate (1,062 MB).
+    - The stage stops if a texture meant for DXT would be non-power-of-two (the importer would write it ARGB32, at 4-8 times the memory), or if a transformed one were above 4,096.
 - **Halved sheets are cut a sprite at a time,** like the pixel art (`sheet._per_sprite(painted=True)`):
     - each sprite on the texture's own 2x2 grid, with the texels outside its rect transparent before the box filter;
     - rects on whole texels, the pivot on the same source texel;
-    - sheets stay in place and are repacked only when two widened rects would overlap (a few painted sheets, `Move_ArmeCoup` and the bear boss's `Ours_*`, whose repack comes out smaller).
+    - sheets stay in place, at the whole sheet's size / 2 and always padded to a power of two;
+    - a sheet is repacked only when two widened rects would overlap: 15 painted sheets (`Anime_PluieVitres`, `ChefDealeuse_SlashPunch3`, `Chimiste_Speak`, `ChuteDechets`, `FeuCamp`, `Flammes`, `Fumee_Sol`, `Leader_IdleKalash`, `Leader_SpeakKalash`, `Move_ArmeCoup`, `Move_ArmeRamasse`, `NeonLogo`, `Neons6`, `Table_Destruction`, `TonneauxFeu`).
 
-  All textures, counted once per data file at their power-of-two size, read from the builds: 1,050.5 MB in master's build, 1,039.9 MB in this branch's. Repacking every halved sheet whenever that is smaller, as the pixel art is, would save about 115 MB more (`Explosion2` would go from 8 to 2 MB). That isn't done here because it changes the budget.
+  All textures, counted once per data file at their power-of-two size, read from the builds: 1,050.5 MB in master's build, 1,048.3 MB in this branch's. The fits add about 1 MB; the 15 repacked sheets come out smaller (`Move_ArmeCoup` 1.5 MB, `FeuCamp` and `ChuteDechets` 0.5 MB each). Repacking every halved sheet whenever that is smaller, as the pixel art is, would save about 115 MB more (`Explosion2` would go from 8 to 2 MB). That isn't done here because it changes the budget.
 
 `-mrb-pivot-test` (docs/diag.md) takes the same pictures of a held weapon, the 1-1 glass and a rat on the PC copy and on the console.
 
@@ -140,16 +143,16 @@ The numbers for every sprite go to `work/sprite-audit/<target>.json`. The game s
 | Target | Off by more than half a source px | Not explained | By cause | Drawn more than 8 px past the game's outline |
 |---|--:|--:|---|--:|
 | the export as AssetRipper wrote it | 285 | 285 | the single sprites' lost pivots and rects | |
-| master's build (`mrb-vita-20261128-0131-07c53a52`, commit 91605d8, PR #5 in) | 200 | 91 | 80 importer shrank it (up to 23 px), 6 halved sheets (3-17 px), 5 single-sprite rects (1-2 px); 106 within the halving, 3 redrawn button art | 28 |
+| master's build (`mrb-vita-20261128-0131-07c53a52`, commit 91605d8, PR #5 in) | 200 | 94 | 80 importer shrank it (up to 23 px), 9 halved sheets (1-17 px), 5 single-sprite rects (1-2 px); 103 within the halving, 3 redrawn button art | 28 |
 | this branch, `--project` | 76 | 0 | 76 within the halving | 4 |
-| this branch's build (`mrb-vita-20261128-0614-5d120867`, commit dbf9b67) | 114 | 0 | 111 within the halving, 3 redrawn button art | 8 |
+| this branch's build (`mrb-vita-20261128-0750-9948b4cf`, commit 5e305f9) | 114 | 0 | 111 within the halving, 3 redrawn button art | 8 |
 
 The 8 sprites that still draw past the game's outline in this branch's build are all in place (shift 0):
 - `Crampe-Fat_0`-`3`: the game has two textures of that name with the same sprite names and rects (a lit and a dark version), and the audit pairs across them.
 - `Vitre1_2` and `Vitre_Reflets_5`: translucent glass whose alpha crosses 128 a few texels lower after halving.
 - `BossFouet_4` and `Vitres_6`: soft, blurred art whose faint edges cross 128 after DXT.
 
-On 1/2 art one texel covers 2 source pixels, so its point-sampled texels can line up best 1 source pixel either way. That is the halving's resolution, not a misplacement. The pixel art at 1/4 lines up exactly. The button art that `rewriter/prompt_assets.py` redraws for the PS Vita (`L2`, `R2`, `Options`) differs on purpose.
+On 1/2 art one texel covers 2 source pixels, so its point-sampled texels can line up best 1 source pixel either way. The audit counts such a shift as the halving's only when the port lines up at 0 with the game's own texels halved the ideal way: a 2x2 box filter on the texture's grid, with nothing from outside the sprite's rect. An off-by-one in the cut would fail that test: in master's build 3 of the halved sprites fail it (half-texel rects). It also lists the 1-px shifts by axis and sign. In this branch's build they are x -1: 29, x +1: 56, y -1: 25, y +1: 13, against 25, 55, 19, 12 in master's. All 111 line up at 0 with the ideal halving, so the lean toward x +1 comes from halving these sprites on a 2x2 grid, not from the cut. The pixel art at 1/4 lines up exactly. The button art that `rewriter/prompt_assets.py` redraws for the PS Vita (`L2`, `R2`, `Options`) differs on purpose.
 
 Pictures (game | master | this branch, each sprite drawn from the build's data at the game's scale, the game's outline in cyan): `docs/img/sprite-alignment/sprites-shrunk.png` (the rat, bat and rifle the importer shrank), `sprites-doors.png` (the 1-1 and 5-2 glass, the 5-4 door), `sprites-smoke.png`. In the game, Vita3K, instance 34: `52-doors.png` (Level 5-2's doors on the console before PR #5, the PC game, master and this branch).
 
