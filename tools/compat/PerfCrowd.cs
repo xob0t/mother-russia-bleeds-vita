@@ -146,7 +146,7 @@ namespace MrbCompat
 
         float nextLive, nextReport = 10f;
         float nextSleep = 10f;
-        int castHandle;
+        int castHandle, castEpoch = -1;
         string liveText = "";
         int frames;
 
@@ -154,9 +154,10 @@ namespace MrbCompat
         {
             PerfCrowdProfile.FrameStart(true);
             string scene = Scene();
-            if (sceneHandle != castHandle || PerfCrowdCast.Recheck)
+            if (sceneHandle != castHandle || PerfFind.LevelEpoch != castEpoch || PerfCrowdCast.Recheck)
             {
                 castHandle = sceneHandle;
+                castEpoch = PerfFind.LevelEpoch;
                 PerfCrowdCast.SceneStarted(scene);
             }
             frames++;
@@ -164,6 +165,7 @@ namespace MrbCompat
             AbTick();
             LoadTick();
             PerfCrowdKo.Frame();
+            PerfCrowdCast.Frame();
             if (sleepEvery > 0f && Time.realtimeSinceStartup >= nextSleep)
             {
                 nextSleep = Time.realtimeSinceStartup + sleepEvery;
@@ -180,7 +182,7 @@ namespace MrbCompat
                 PerfCrowdXf.Written = PerfCrowdXf.Skipped = 0;
                 if (PerfCrowdCast.Cast + PerfCrowdCast.Reused > 0)
                     Debug.Log("MRB_CROWD cast-reuse " + Scene() + ": per frame cast=" + DiagFlags.F((double)PerfCrowdCast.Cast / Math.Max(1, frames), 1) +
-                              " reused=" + DiagFlags.F((double)PerfCrowdCast.Reused / Math.Max(1, frames), 1));
+                              " reused=" + DiagFlags.F((double)PerfCrowdCast.Reused / Math.Max(1, frames), 1) + " walls_made=" + PerfCrowdCast.SpawnedWalls);
                 PerfCrowdCast.Cast = PerfCrowdCast.Reused = 0;
                 frames = 0;
             }
@@ -239,7 +241,8 @@ namespace MrbCompat
         // fight then runs fewer fixed steps a frame; a calm stretch near 60 fps keeps the game's 50 Hz. MRB_CROWD hz-load lines.
         static int hzLoad, hzFixed;
         static bool loaded;
-        float loadAvg = 1f / 60f, loadBelow, loadAbove, loadSince;
+        float loadAvg = 1f / 60f, loadBelow, loadAbove, loadSince, loadStart;
+        int loadEpoch = -1;
 
         void LoadTick()
         {
@@ -250,6 +253,9 @@ namespace MrbCompat
             }
             string scene = Scene();
             bool level = scene.StartsWith("Level_") || scene.StartsWith("Survival_");
+            // A level's first seconds (its start and each checkpoint restart: PerfFind.LevelEpoch) have the load's long frames.
+            if (PerfFind.LevelEpoch != loadEpoch) { loadEpoch = PerfFind.LevelEpoch; loadStart = Time.realtimeSinceStartup; }
+            if (Time.realtimeSinceStartup - loadStart < 3f) { loadBelow = loadAbove = 0f; return; }
             float dt = Time.unscaledDeltaTime;
             if (!level || dt <= 0f || dt > 0.5f)
             {

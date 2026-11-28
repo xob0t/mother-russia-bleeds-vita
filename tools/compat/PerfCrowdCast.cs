@@ -12,8 +12,10 @@ using UnityEngine;
 // (the time bound holds whatever skips Character.FixedUpdate in between: -mrb-fixed-idle, controls off). A cast that
 // found something is never reused. The difference from the game: a WallTop or WallBottom collider that moves or
 // appears under a character standing still is found up to n-1 fixed steps (at 50 Hz and n = 4, 60 ms) later. A
-// level where the scan below finds such a wall gets no reuse; what it can't see (a wall in a prefab spawned later,
-// a collider switched from a script elsewhere) is bounded by those n-1 steps.
+// level where the scan below finds such a wall gets no reuse (at each change of the active scene and each level start);
+// a wall in a clone made during play (PerfSpawn) makes every character cast again for n steps, and turns reuse off for
+// the scene when it can move or switch. What neither sees (a collider switched or moved from a script elsewhere) is
+// bounded by those n-1 steps.
 namespace MrbCompat
 {
     public static class PerfCrowdCast
@@ -49,25 +51,64 @@ namespace MrbCompat
             {
                 int layer = wall.gameObject.layer;
                 if (layer != top && layer != bottom || !wall.gameObject.scene.IsValid()) continue;
-                if (wall.GetComponentsInParent<Animator>(true).Length > 0) mover = wall.name + " (Animator)";
-                else if (wall.GetComponentsInParent<Animation>(true).Length > 0) mover = wall.name + " (Animation)";
-                else
-                {
-                    foreach (Rigidbody2D body in wall.GetComponentsInParent<Rigidbody2D>(true))
-                        if (!body.isKinematic) { mover = wall.name + " (a dynamic Rigidbody2D)"; break; }
-                    if (mover == null)
-                        foreach (MonoBehaviour script in wall.GetComponentsInParent<MonoBehaviour>(true))
-                            if (script != null && script.GetType().Name != "Diagonal") { mover = wall.name + " (" + script.GetType().Name + ")"; break; }
-                }
+                mover = Mover(wall);
                 if (mover != null) break;
             }
             sceneOff = mover != null;
             if (sceneOff) Debug.Log("MRB_CROWD cast-reuse off in " + scene + ": a wall can move (" + mover + ")");
         }
 
+        // Walls made while a level runs (PerfSpawn: every Instantiate of the game's): a WallTop or WallBottom collider in a
+        // clone turns reuse off for every character for the next n fixed steps (each casts again), and off for the rest of
+        // the scene when it can move or switch (the same tests as the scan). From PerfCrowd.Update, in levels.
+        static PerfSpawn.Feed feed;
+        static float blockedUntil = -1f;
+        public static int SpawnedWalls;
+
+        public static void Frame()
+        {
+            if (every <= 1 && !PerfCrowdGate.Weapon) return;
+            if (feed == null) feed = PerfSpawn.Open();
+            bool gap = !feed.Continuous;
+            feed.Want();
+            bool overflow = feed.Overflowed();
+            System.Collections.Generic.List<Object> made = feed.Take();
+            if (gap && made.Count == 0 && !overflow) return;
+            int top = LayerMask.NameToLayer("WallTop"), bottom = LayerMask.NameToLayer("WallBottom");
+            bool wall = overflow;
+            for (int i = 0; i < made.Count; i++)
+            {
+                Collider2D c = made[i] as Collider2D;
+                if (c == null) continue;
+                int layer = c.gameObject.layer;
+                if (layer != top && layer != bottom) continue;
+                wall = true;
+                SpawnedWalls++;
+                string mover = Mover(c);
+                if (mover != null && !sceneOff)
+                {
+                    sceneOff = true;
+                    Debug.Log("MRB_CROWD cast-reuse off: a wall made in play can move (" + mover + ")");
+                }
+            }
+            if (wall) blockedUntil = Time.fixedTime + every * Time.fixedDeltaTime;
+        }
+
+        // What could move or switch a wall collider (null: nothing found).
+        static string Mover(Collider2D wall)
+        {
+            if (wall.GetComponentsInParent<Animator>(true).Length > 0) return wall.name + " (Animator)";
+            if (wall.GetComponentsInParent<Animation>(true).Length > 0) return wall.name + " (Animation)";
+            foreach (Rigidbody2D body in wall.GetComponentsInParent<Rigidbody2D>(true))
+                if (!body.isKinematic) return wall.name + " (a dynamic Rigidbody2D)";
+            foreach (MonoBehaviour script in wall.GetComponentsInParent<MonoBehaviour>(true))
+                if (script != null && script.GetType().Name != "Diagonal") return wall.name + " (" + script.GetType().Name + ")";
+            return null;
+        }
+
         public static int Security(Vector2 start, Vector2 end, RaycastHit2D[] results, int layerMask, ref float x, ref float y, ref float at, ref int left)
         {
-            if (every > 1 && !sceneOff && left > 0 && start.x == x && start.y == y)
+            if (every > 1 && !sceneOff && left > 0 && start.x == x && start.y == y && Time.fixedTime > blockedUntil)
             {
                 if (Time.fixedTime - at <= (every - 1) * Time.fixedDeltaTime + 0.0001f)
                 {
