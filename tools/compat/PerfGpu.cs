@@ -328,7 +328,7 @@ namespace MrbCompat
             }
         }
 
-        static readonly int costLateUpdate = PerfCost.Id("ParticleOriginal.LateUpdate");
+        static readonly int costLateUpdate = PerfCost.Id("PerfGpu.LateUpdate");
 
         void LateUpdate()
         {
@@ -481,6 +481,8 @@ namespace MrbCompat
         // 19 in Vita3K the effect stayed off after GAMMA went 100 -> 101 -> 100 -> 99). The ids touched are kept only to
         // enable them again when the setting goes back to game.
         readonly Dictionary<int, Behaviour> bcgTouched = new Dictionary<int, Behaviour>();
+        PerfFind bcgFind;
+        readonly List<UnityEngine.Object> bcgList = new List<UnityEngine.Object>();
         string bcgLast = "";
 
         void Prune()
@@ -501,7 +503,17 @@ namespace MrbCompat
                 if (autoBcg)
                 {
                     long scan = PerfCost.Start();
-                    UnityEngine.Object[] effects = Resources.FindObjectsOfTypeAll(bcgType);
+                    // -mrb-scans cached: from a registry of the type (PerfSpawn.cs), which holds the same objects as
+                    // this search, instead of walking every loaded object 4 times a second.
+                    IList<UnityEngine.Object> effects;
+                    if (PerfFind.Enabled)
+                    {
+                        if (bcgFind == null) bcgFind = new PerfFind(bcgType);
+                        bcgList.Clear();
+                        foreach (Component c in bcgFind.All()) bcgList.Add(c);
+                        effects = bcgList;
+                    }
+                    else effects = Resources.FindObjectsOfTypeAll(bcgType);
                     PerfCost.Stop("scanAll BrightnessContrastGamma", scan);
                     foreach (UnityEngine.Object o in effects)
                     {

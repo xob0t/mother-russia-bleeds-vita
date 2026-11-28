@@ -194,7 +194,7 @@ namespace MrbCompat
             get { return DiagLevels.Scene ?? SceneManager.GetActiveScene().name; }
         }
 
-        static readonly int costUpdate = PerfCost.Id("Frames.Update");
+        static readonly int costUpdate = PerfCost.Id("DiagHeartbeat.Update");
 
         void Update()
         {

@@ -130,10 +130,20 @@ namespace MrbCompat
             next = Time.unscaledTime + 0.25f;
             animators.Clear();
             long scan = PerfCost.Start();
-            Animator[] allAnimators = FindObjectsOfType<Animator>();
+            if (PerfFind.Enabled)
+            {
+                // the registry holds inactive ones too; FindObjectsOfType gave only those on active GameObjects
+                List<Component> all = (animatorFind ?? (animatorFind = new PerfFind(typeof(Animator)))).All();
+                for (int i = 0; i < all.Count; i++)
+                {
+                    Animator a = all[i] as Animator;
+                    if (a != null && a.gameObject.activeInHierarchy && a.transform is RectTransform && a.GetComponentInParent<Canvas>() != null) animators.Add(a);
+                }
+            }
+            else
+                foreach (Animator a in FindObjectsOfType<Animator>())
+                    if (a.transform is RectTransform && a.GetComponentInParent<Canvas>() != null) animators.Add(a);
             PerfCost.Stop("scan Animator (PerfUi)", scan);
-            foreach (Animator a in allAnimators)
-                if (a.transform is RectTransform && a.GetComponentInParent<Canvas>() != null) animators.Add(a);
             int count = 0, nestedNow = 0;
             hiddenNow.Clear();
             foreach (Animator a in animators)
@@ -283,6 +293,11 @@ namespace MrbCompat
             if (letterbox != null && letterbox.enabled != needed) letterbox.enabled = needed;
         }
 
+        // -mrb-scans cached (PerfSpawn.cs): the scene's Animators and Canvases from registries, not FindObjectsOfType
+        // every 0.25 s.
+        static PerfFind animatorFind, canvasFind;
+        readonly List<Canvas> canvasList = new List<Canvas>();
+
         void Overlays()
         {
             if (!overlay && overlaid.Count == 0 && letterbox == null) return;
@@ -305,7 +320,18 @@ namespace MrbCompat
             var names = new List<string>();
             var scores = new List<Canvas>();
             long scan = PerfCost.Start();
-            Canvas[] allCanvases = FindObjectsOfType<Canvas>();
+            List<Canvas> allCanvases = canvasList;
+            allCanvases.Clear();
+            if (PerfFind.Enabled)
+            {
+                List<Component> all = (canvasFind ?? (canvasFind = new PerfFind(typeof(Canvas)))).All();
+                for (int i = 0; i < all.Count; i++)
+                {
+                    Canvas c = all[i] as Canvas;
+                    if (c != null && c.gameObject.activeInHierarchy) allCanvases.Add(c);
+                }
+            }
+            else allCanvases.AddRange(FindObjectsOfType<Canvas>());
             PerfCost.Stop("scan Canvas (PerfUi)", scan);
             foreach (Canvas c in allCanvases)
             {

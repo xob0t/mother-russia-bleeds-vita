@@ -122,6 +122,8 @@ namespace MrbCompat
         static int pendingCursor, lastTickFrame = -10, lastFind = -1;
         static float sliceCarry;
         static bool collected;
+        static int levelEpoch = -1;
+        static readonly PerfSpawn.Feed feed = PerfSpawn.Open();
         static double collectMaxMs, hooksMs, hooksMaxMs;
         static int spawnedObjects, sliceChecks, collects, missedCount, lateCount, missedLogged;
         static int sliceFrame;
@@ -301,7 +303,8 @@ namespace MrbCompat
             pendingIds.Add(id);
         }
 
-        // hooks: every sprite of the loaded scenes, inactive ones too, and the active ones kept over loads.
+        // hooks: every sprite of the loaded scenes, inactive ones and those kept over loads too. Again at each scene
+        // change and level start (GameManager.InitStart): a level's objects come in over several frames of its load.
         static void Collect(HashSet<Shader> litShaders, float tileSize, bool tiles)
         {
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -311,18 +314,10 @@ namespace MrbCompat
             pendingCursor = 0;
             targets.RemoveAll(t => t.renderer == null);
             foreach (Target target in targets) known.Add(target.renderer.GetInstanceID());
-            foreach (SpriteRenderer renderer in Object.FindObjectsOfType<SpriteRenderer>()) Consider(renderer, litShaders, tileSize, tiles);
-            for (int s = 0; s < UnityEngine.SceneManagement.SceneManager.sceneCount; s++)
-            {
-                UnityEngine.SceneManagement.Scene scene = UnityEngine.SceneManagement.SceneManager.GetSceneAt(s);
-                if (!scene.isLoaded) continue;
-                foreach (GameObject root in scene.GetRootGameObjects())
-                {
-                    if (root == null) continue;
-                    root.GetComponentsInChildren<SpriteRenderer>(true, found);
-                    foreach (SpriteRenderer renderer in found) Consider(renderer, litShaders, tileSize, tiles);
-                }
-            }
+            // Every SpriteRenderer Unity has loaded, inactive ones and those kept over loads too; prefabs and other assets
+            // have no valid scene.
+            foreach (SpriteRenderer renderer in Resources.FindObjectsOfTypeAll<SpriteRenderer>())
+                if (renderer != null && renderer.gameObject.scene.IsValid()) Consider(renderer, litShaders, tileSize, tiles);
             found.Clear();
             collects++;
             collectMaxMs = System.Math.Max(collectMaxMs, Ms(start));
@@ -332,7 +327,7 @@ namespace MrbCompat
         // hooks: the objects the game made since the last frame.
         static void Spawned(HashSet<Shader> litShaders, float tileSize, bool tiles)
         {
-            List<Object> made = PerfSpawn.Take();
+            List<Object> made = feed.Take();
             for (int i = 0; i < made.Count; i++)
             {
                 Object o = made[i];
@@ -774,11 +769,12 @@ namespace MrbCompat
             if (Find != FindScan)
             {
                 long start = System.Diagnostics.Stopwatch.GetTimestamp();
-                PerfSpawn.Want();
-                if (PerfSpawn.Overflowed()) collected = false;
+                if (!feed.Continuous || feed.Overflowed() || levelEpoch != PerfFind.LevelEpoch) collected = false;
+                levelEpoch = PerfFind.LevelEpoch;
+                feed.Want();
                 if (!collected)
                 {
-                    PerfSpawn.Take();  // Collect sees them
+                    feed.Take();  // Collect sees them
                     Collect(litShaders, tileSize, tilesAround);
                     collected = true;
                 }

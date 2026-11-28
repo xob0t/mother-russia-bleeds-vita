@@ -401,7 +401,7 @@ namespace MrbCompat
             return string.Join("+", names);
         }
 
-        static readonly int costUpdate = PerfCost.Id("Settings.Update");
+        static readonly int costUpdate = PerfCost.Id("PerfLights.Update");
 
         void Update()
         {
@@ -442,7 +442,7 @@ namespace MrbCompat
         }
 
         // After the game's Updates (sprites and lights where they'll be drawn): the per-sprite light lists.
-        static readonly int costLateUpdate = PerfCost.Id("Settings.LateUpdate");
+        static readonly int costLateUpdate = PerfCost.Id("PerfLights.LateUpdate");
 
         void LateUpdate()
         {

@@ -33,7 +33,7 @@ namespace MrbCompat
             DontDestroyOnLoad(host);
             host.AddComponent<PerfCost>();
             On = true;
-            Debug.Log("MRB_COST every " + every + " s");
+            Debug.Log("MRB_COST every " + every.ToString("0.##", CultureInfo.InvariantCulture) + " s");
         }
 
         public static int Id(string name)

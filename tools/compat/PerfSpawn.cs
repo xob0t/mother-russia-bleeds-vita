@@ -1,77 +1,230 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
+using Object = UnityEngine.Object;
 
-// What the game creates while a scene runs, without searching the scene for it (docs/perf.md, "The list8 sprite
-// scan"). The rewriter (PerfPasses.cs HookSpawns) follows every Object.Instantiate of the game's assemblies with
-// PerfSpawn.Instantiated(result), and every GameObject.AddComponent with PerfSpawn.Added(result). A consumer that
-// wants them (PerfLightList's registry of sprites) sets Wanted for the frames it runs; the objects then queue here
-// until it takes them (Take), at most once a frame. Unwanted, a call is one static bool read.
+// What the game creates while a scene runs, without searching the scene for it (docs/perf.md, "Searches of the
+// scene"). The rewriter (PerfPasses.cs HookSpawns) follows every Object.Instantiate of the game's assemblies with
+// PerfSpawn.Instantiated(result), and every GameObject.AddComponent that can add a SpriteRenderer or a Light with
+// PerfSpawn.Added(result). Each consumer opens a Feed and calls Want() in the frames it runs; the objects made while
+// it wants them queue in its feed until it takes them. With no feed wanting, a call is a loop over the feeds.
 // FindObjectsOfType walks every object Unity has loaded, assets included: 7.5-8.5 ms on the console in a level,
 // whatever the type.
 namespace MrbCompat
 {
     public static class PerfSpawn
     {
-        // The frame up to which a consumer wants the objects (Time.frameCount): set each frame it runs, so a
-        // consumer that stops (another lighting mode, another scene) stops the queueing a frame later.
-        static int wantedUntil = -1;
-        static readonly List<Object> queue = new List<Object>();
-        static readonly List<Object> taking = new List<Object>();
-        public static int Queued, Dropped;
-
-        public static void Want()
+        public sealed class Feed
         {
-            wantedUntil = Time.frameCount + 1;
+            internal float wantedUntil = -1f;  // Time.realtimeSinceStartup
+            internal readonly List<Object> queue = new List<Object>();
+            readonly List<Object> taking = new List<Object>();
+            internal int dropped;
+
+            // Queue what the game makes for the next 5 s; call at least that often while the consumer runs.
+            public void Want()
+            {
+                wantedUntil = Time.realtimeSinceStartup + 5f;
+            }
+
+            // Whether it was wanted without a gap up to now (a consumer that stopped for a while lost objects).
+            public bool Continuous
+            {
+                get { return Time.realtimeSinceStartup <= wantedUntil; }
+            }
+
+            // The objects queued since the last call, in the order they were made; the list is reused.
+            public List<Object> Take()
+            {
+                taking.Clear();
+                taking.AddRange(queue);
+                queue.Clear();
+                return taking;
+            }
+
+            // Whether some were dropped since the last call (the queue was full).
+            public bool Overflowed()
+            {
+                bool any = dropped > 0;
+                dropped = 0;
+                return any;
+            }
+
+            internal void Put(Object o)
+            {
+                if (wantedUntil < 0f || Time.realtimeSinceStartup > wantedUntil) return;
+                if (queue.Count >= 4096)
+                {
+                    dropped++;  // nobody took them: the consumer collects the scene again
+                    return;
+                }
+                queue.Add(o);
+            }
         }
 
-        static bool Wanted
+        static Feed[] feeds = new Feed[0];
+        public static int Made;
+
+        public static Feed Open()
         {
-            get { return wantedUntil >= Time.frameCount; }
+            var feed = new Feed();
+            Feed[] more = new Feed[feeds.Length + 1];
+            Array.Copy(feeds, more, feeds.Length);
+            more[feeds.Length] = feed;
+            feeds = more;
+            return feed;
         }
 
         // After Object.Instantiate (any overload): the new object (a GameObject, or a component of one).
         public static void Instantiated(Object created)
         {
-            if (wantedUntil < 0 || !Wanted) return;
-            if ((object)created == null) return;
-            if (queue.Count >= 4096)
-            {
-                Dropped++;  // nobody took them: the consumer collects the scene again (Overflowed)
-                return;
-            }
-            queue.Add(created);
-            Queued++;
+            Feed[] all = feeds;
+            if (all.Length == 0 || (object)created == null) return;
+            Made++;
+            for (int i = 0; i < all.Length; i++) all[i].Put(created);
         }
 
         // After GameObject.AddComponent (any overload): the component added.
         public static void Added(Component added)
         {
-            if (wantedUntil < 0 || !Wanted) return;
-            if ((object)added == null || !(added is SpriteRenderer || added is Light)) return;
-            if (queue.Count >= 4096)
+            Feed[] all = feeds;
+            if (all.Length == 0 || (object)added == null) return;
+            Made++;
+            for (int i = 0; i < all.Length; i++) all[i].Put(added);
+        }
+    }
+
+    // Every component of one type in the loaded scenes, inactive ones and those kept over loads (DontDestroyOnLoad)
+    // included, kept up to date without searching the scene each time: collected with one
+    // Resources.FindObjectsOfTypeAll when the loaded scenes change or a level starts (GameManager.InitStart: a level's
+    // objects come in over several frames of its load), then the components of what the game makes (PerfSpawn).
+    // Destroyed ones drop out. A replacement for a FindObjectsOfType every so often; a consumer that wants only
+    // active ones tests activeInHierarchy itself.
+    public sealed class PerfFind
+    {
+        static int levelEpoch;
+        public static int LevelEpoch { get { return levelEpoch; } }
+        readonly Type type;
+        readonly string label;
+        readonly PerfSpawn.Feed feed = PerfSpawn.Open();
+        readonly List<Component> items = new List<Component>();
+        readonly HashSet<int> ids = new HashSet<int>();
+        int signature = int.MinValue, epoch = -1, lastFrame = -10;
+        public int Collects;
+
+        public PerfFind(Type type)
+        {
+            this.type = type;
+            label = "collect " + type.Name;
+        }
+
+        // -mrb-scans cached|game: cached (the PS Vita default) gives PerfUi, PerfScriptUi and PerfGpu their components
+        // from registries; game, the FindObjectsOfType searches every 0.25-2 s. Follows -mrb-light-alt.
+        static int altSeen = -1;
+        static bool enabled;
+
+        public static bool Enabled
+        {
+            get
             {
-                Dropped++;
-                return;
+                if (altSeen != PerfLights.AltVersion)
+                {
+                    altSeen = PerfLights.AltVersion;
+                    string value = Platform.Value("-mrb-scans");
+                    string[] extra = PerfLights.AltExtra.Split(' ');
+                    for (int i = 0; i + 1 < extra.Length; i++)
+                        if (extra[i] == "-mrb-scans") value = extra[i + 1];
+                    enabled = Platform.Vita ? value != "game" : value == "cached";
+                }
+                return enabled;
             }
-            queue.Add(added);
-            Queued++;
         }
 
-        // The objects queued since the last call, in the order they were made; the list is reused.
-        public static List<Object> Take()
+        // GameManager.InitStart (through PerfGc.SceneStart): collect again at the next call.
+        public static void LevelStarted()
         {
-            taking.Clear();
-            taking.AddRange(queue);
-            queue.Clear();
-            return taking;
+            levelEpoch++;
         }
 
-        // Whether some were dropped since the last call (the queue was full).
-        public static bool Overflowed()
+        // The loaded scenes, as a number that changes when one is loaded or unloaded.
+        static int Scenes()
         {
-            bool any = Dropped > 0;
-            Dropped = 0;
-            return any;
+            int count = UnityEngine.SceneManagement.SceneManager.sceneCount, sum = count * 7919;
+            for (int i = 0; i < count; i++) sum = sum * 31 + UnityEngine.SceneManagement.SceneManager.GetSceneAt(i).GetHashCode();
+            return sum;
+        }
+
+        // Up to date; call at most once a frame per consumer, from the frames it runs (it may skip frames: then it
+        // collects again).
+        public List<Component> All()
+        {
+            int frame = Time.frameCount;
+            if (frame == lastFrame) return items;
+            bool gap = !feed.Continuous;
+            lastFrame = frame;
+            feed.Want();
+            int scenes = Scenes();
+            if (gap || scenes != signature || epoch != levelEpoch || feed.Overflowed())
+            {
+                signature = scenes;
+                epoch = levelEpoch;
+                feed.Take();
+                Collect();
+                return items;
+            }
+            List<Object> made = feed.Take();
+            for (int i = 0; i < made.Count; i++)
+            {
+                Object o = made[i];
+                if (o == null) continue;
+                Component component = o as Component;
+                if (component != null && type.IsInstanceOfType(component))
+                {
+                    Keep(component);
+                    continue;
+                }
+                GameObject go = o as GameObject ?? (component != null ? component.gameObject : null);
+                if (go == null) continue;
+                foreach (Component c in go.GetComponentsInChildren(type, true)) Keep(c);
+            }
+            if (made.Count > 0 || (frame & 63) == 0) Prune();
+            return items;
+        }
+
+        void Keep(Component c)
+        {
+            if (ids.Add(c.GetInstanceID())) items.Add(c);
+        }
+
+        void Prune()
+        {
+            for (int i = items.Count - 1; i >= 0; i--)
+                if (items[i] == null)
+                {
+                    int last = items.Count - 1;
+                    items[i] = items[last];
+                    items.RemoveAt(last);
+                }
+            if (ids.Count > items.Count + 256)
+            {
+                ids.Clear();
+                foreach (Component c in items) ids.Add(c.GetInstanceID());
+            }
+        }
+
+        void Collect()
+        {
+            long start = PerfCost.Start();
+            items.Clear();
+            ids.Clear();
+            foreach (Object o in Resources.FindObjectsOfTypeAll(type))
+            {
+                Component c = o as Component;
+                if (c == null || !c.gameObject.scene.IsValid()) continue;  // assets and prefabs
+                Keep(c);
+            }
+            Collects++;
+            PerfCost.Stop(label, start);
         }
     }
 }

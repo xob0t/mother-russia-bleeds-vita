@@ -144,7 +144,7 @@ namespace MrbCompat
             ReadLive(true);
         }
 
-        static readonly int costLateUpdate = PerfCost.Id("Group.LateUpdate");
+        static readonly int costLateUpdate = PerfCost.Id("PerfSnow.LateUpdate");
 
         void LateUpdate()
         {

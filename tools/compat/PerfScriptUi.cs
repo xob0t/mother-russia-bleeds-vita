@@ -70,7 +70,7 @@ namespace MrbCompat
 
         // After the game's Updates and coroutines, which set the alpha; the Animators have already been applied
         // this frame, so a paused one holds this frame's pose.
-        static readonly int costLateUpdate = PerfCost.Id("Entry.LateUpdate");
+        static readonly int costLateUpdate = PerfCost.Id("PerfScriptUi.LateUpdate");
 
         void LateUpdate()
         {
@@ -159,11 +159,26 @@ namespace MrbCompat
             return false;
         }
 
+        // -mrb-scans cached: the CanvasGroups from a registry (PerfSpawn.cs), not FindObjectsOfType every 2 s.
+        static PerfFind groupFind;
+        readonly List<CanvasGroup> groups = new List<CanvasGroup>();
+
         // UI Animators sharing their GameObject with a CanvasGroup.
         void Scan()
         {
             long scan = PerfCost.Start();
-            CanvasGroup[] groups = FindObjectsOfType<CanvasGroup>();
+            groups.Clear();
+            if (PerfFind.Enabled)
+            {
+                // the registry holds inactive ones too; FindObjectsOfType gave only those on active GameObjects
+                List<Component> all = (groupFind ?? (groupFind = new PerfFind(typeof(CanvasGroup)))).All();
+                for (int i = 0; i < all.Count; i++)
+                {
+                    CanvasGroup g = all[i] as CanvasGroup;
+                    if (g != null && g.gameObject.activeInHierarchy) groups.Add(g);
+                }
+            }
+            else groups.AddRange(FindObjectsOfType<CanvasGroup>());
             PerfCost.Stop("scan CanvasGroup (PerfScriptUi)", scan);
             foreach (CanvasGroup group in groups)
             {
