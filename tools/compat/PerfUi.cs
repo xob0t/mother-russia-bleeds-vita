@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -265,7 +266,11 @@ namespace MrbCompat
         static bool OverlayNamed(string name)
         {
             foreach (string n in overlayNames)
-                if (n.EndsWith("*") ? name.StartsWith(n.Substring(0, n.Length - 1)) : name == n) return true;
+                // Ordinal: the culture-aware EndsWith and StartsWith took 0.2-0.3 ms a canvas under IL2CPP (Vita3K), most of
+                // the overlay pass in 7-3. Canvas names are ASCII, so the answer is the same.
+                if (n.Length > 0 && n[n.Length - 1] == '*'
+                        ? name.StartsWith(n.Substring(0, n.Length - 1), StringComparison.Ordinal)
+                        : name == n) return true;
             return false;
         }
         float nextOverlay;
