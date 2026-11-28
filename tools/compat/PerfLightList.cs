@@ -199,6 +199,7 @@ namespace MrbCompat
             collected = false;
             started = false;
             levelEpoch = -2;
+            missedLogged = 0;
         }
 
         // Unity's default spot cookie as MrbLit.cginc fits it (mrb_cone_constants): a smoothstep over cos^2.
@@ -409,9 +410,9 @@ namespace MrbCompat
                 // the scene's objects: those count apart.
                 if (!started) missedLoading++;
                 else missedCount++;
-                if (missedLogged++ < 20)
+                if (started && missedLogged++ < 20)
                     Debug.Log("MRB_LIGHTS list find missed: " + renderer.name + " (parent " + (renderer.transform.parent != null ? renderer.transform.parent.name : "-") +
-                              ", scene " + renderer.gameObject.scene.name + ")");
+                              ", root " + renderer.transform.root.name + ", scene " + renderer.gameObject.scene.name + ", material " + renderer.sharedMaterial.name + ")");
                 Consider(renderer, litShaders, tileSize, tiles);  // counted once
             }
         }
