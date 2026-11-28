@@ -17,9 +17,10 @@ using UnityEngine;
 // - where the game only stores or passes an entry without using it (ReAddPlayer, the unused prefab argument of
 //   PlayerSelection.Init) it gets the marker (Unloaded), so nothing loads;
 // - going back to the menu (GameManager.ResetPlayers, which drops the static copy) drops the loaded prefabs, and the
-//   Loading scene's single load unloads the ones nothing uses.
+//   Loading scene's single load unloads the ones nothing uses; with -mrb-chars-keep they stay (Release, Trim).
 // With the game's own data (the PC game: the scenes' entries are there) every rule answers what the game read.
-// The chosen characters are preloaded during the loading screen (Preload).
+// The chosen characters are preloaded when a fighter is confirmed on the menu (Chosen, -mrb-chars-early), and
+// otherwise during the loading screen (Preload).
 // MRB_CHARACTERS lines log each load, and with -mrb-char-census the loaded characters' textures at each level.
 namespace MrbCompat
 {
@@ -63,6 +64,50 @@ namespace MrbCompat
             }
         }
 
+        // -mrb-chars-keep on|game (PS Vita default on). game: going back to the menu drops the loaded prefabs
+        // (Release) and the Single load at the next START unloads them, so a game started again with the same
+        // fighter read it again from the memory card, queued behind the level. The level woke with that read still
+        // holding Unity's loading lock: its next frame froze 4.2-5.6 s on the lock, then the game waited 1.6-2.2 s
+        // more for the prefab (the 11 later menu-to-level loads of the 2026-11-27 sweep). on: the prefabs stay over
+        // the menu, and a level started from the menu drops only the ones no player chose (Trim), before its Single
+        // load unloads them. The menu held them before too (Release drops references only, and the next Single load
+        // is the START), so the menu's memory doesn't change for the same fighter; a new fighter's prefabs come on
+        // top of the old one's until START.
+        static bool? keep, early;
+
+        static bool Keep
+        {
+            get
+            {
+                if (keep == null) keep = (Platform.Value("-mrb-chars-keep") ?? (Platform.Vita ? "on" : "game")) == "on";
+                return keep.Value;
+            }
+        }
+
+        // -mrb-chars-early on|game (PS Vita default on): the preload starts when a fighter is confirmed on the menu
+        // (Menu.ValidatePlayer, bots too), not behind the level's LoadSceneAsync, so it reads while the player picks
+        // a syringe. PerfLoad.Hold keeps START's synchronous load of the Loading scene from waiting for it frozen.
+        static bool Early
+        {
+            get
+            {
+                if (early == null) early = (Platform.Value("-mrb-chars-early") ?? (Platform.Vita ? "on" : "game")) == "on";
+                return early.Value;
+            }
+        }
+
+        // Every preload not finished yet, dropped ones too: a synchronous load waits for them all (PerfLoad.Hold).
+        static readonly System.Collections.Generic.List<ResourceRequest> reading = new System.Collections.Generic.List<ResourceRequest>();
+
+        public static bool Reading
+        {
+            get
+            {
+                reading.RemoveAll(r => r == null || r.isDone);
+                return reading.Count > 0;
+            }
+        }
+
         static GameObject Load(int index, bool spawn)
         {
             if (index < 0 || index >= Prefabs.Length) return null;
@@ -82,24 +127,93 @@ namespace MrbCompat
             }
             else cache[index] = Resources.Load(Folder + name, typeof(GameObject)) as GameObject;
             (spawn ? preloadSpawns : preloads)[index] = null;
+            resident[index] = true;
             Debug.Log("MRB_CHARACTERS loaded " + name + " in " + ((Time.realtimeSinceStartup - started) * 1000f).ToString("F0") + " ms" + how +
                       (cache[index] == null ? " (MISSING from Resources/" + Folder + ")" : ""));
             return cache[index];
         }
 
         // The first read of a fighter's prefab loaded it synchronously after the loading screen's START: an 11 s freeze
-        // on the console (SergueiPrefab, 10.7-11.6 s). The Loading scene (GameLoader.Awake, through PerfLoad.LoaderAwake)
-        // starts an asynchronous load of each chosen character's two prefabs (PlayerPrefs Player1-4: 1-4, or -1 for an
-        // empty slot, bots included), so they read while the loading screen shows, and Load takes the result. The load
-        // is queued before the level's LoadSceneAsync, so the loading screen lasts longer by about what the freeze took.
-        // The requests are static fields, so nothing unloads them before Load. -mrb-chars-preload off turns it off.
+        // on the console (SergueiPrefab, 10.7-11.6 s). An asynchronous load of each chosen character's two prefabs
+        // (PlayerPrefs Player1-4: 1-4, or -1 for an empty slot, bots included) starts right after the level's
+        // LoadSceneAsync (PerfLoad.Track), or earlier, at the fighter's selection (Chosen, -mrb-chars-early), and Load
+        // takes the result. A request doesn't hold its asset through UnloadUnusedAssets, so a finished one moves to
+        // loaded before a Single load (Settle). -mrb-chars-preload off turns it off.
         static readonly ResourceRequest[] preloads = new ResourceRequest[4], preloadSpawns = new ResourceRequest[4];
 
         public static void Preload(string level)
         {
+            if (level == "Menu" || level == "Loading") return;
+            PreloadChosen("for " + level);
+        }
+
+        // Menu.ValidatePlayer, at its end: a player (or a bot) confirmed a fighter (PlayerPrefs Player<n>).
+        public static void Chosen()
+        {
+            if (Early) PreloadChosen("at the fighter's selection", true);
+        }
+
+        // The early preload's budget. Confirming and cancelling fighters on the menu adds them up: what a request read
+        // stays in memory until the next Single load (START), referenced or not. -mrb-chars-early-max <n> (default 3)
+        // is how many fighters may be in memory on the menu, counting the new one; -mrb-chars-early-free <MB> (default
+        // 120) the free main memory an early preload needs. Over either, the fighter loads behind the level instead
+        // (Preload), as with -mrb-chars-early game. resident: the fighters read since the last Single load, whatever
+        // still references them (ResetResident, from the Loading scene's Awake).
+        static readonly bool[] resident = new bool[4];
+        static int earlyMax = -1;
+        static float earlyFree = -1f;
+
+        public static void ResetResident()
+        {
+            for (int i = 0; i < resident.Length; i++) resident[i] = loaded[i] != null || preloads[i] != null || loadedSpawns[i] != null || preloadSpawns[i] != null;
+        }
+
+        static string BudgetSkips(System.Collections.Generic.List<int> wanted)
+        {
+            if (earlyMax < 0)
+            {
+                earlyMax = (int)DiagFlags.Number("-mrb-chars-early-max", 3f);
+                earlyFree = DiagFlags.Number("-mrb-chars-early-free", 120f);
+            }
+            int count = 0;
+            for (int i = 0; i < resident.Length; i++) if (resident[i] || wanted.Contains(i)) count++;
+            if (count > earlyMax) return count + " fighters would be in memory on the menu (at most " + earlyMax + ")";
+            if (Platform.Vita)
+            {
+                double free = DiagHeartbeat.Free(0) / 1048576.0;
+                if (free < earlyFree) return "free main memory " + free.ToString("F0") + " MB (below " + earlyFree.ToString("F0") + ")";
+            }
+            return null;
+        }
+
+        static string MemoryNow()
+        {
+            if (!Platform.Vita) return "";
+            return " (free main " + (DiagHeartbeat.Free(0) / 1048576.0).ToString("F1") + " MB, cdram " + (DiagHeartbeat.Free(1) / 1048576.0).ToString("F1") + " MB)";
+        }
+
+        static void PreloadChosen(string why, bool early = false)
+        {
             try
             {
-                if (Simulate || level == "Menu" || level == "Loading" || Platform.Value("-mrb-chars-preload") == "off") return;
+                if (Simulate || Platform.Value("-mrb-chars-preload") == "off") return;
+                reading.RemoveAll(r => r == null || r.isDone);
+                var wanted = new System.Collections.Generic.List<int>();
+                for (int player = 1; player <= 4; player++)
+                {
+                    int index = PlayerPrefs.GetInt("Player" + player, -1) - 1;
+                    if (index >= 0 && index < Prefabs.Length && !resident[index] && (loaded[index] == null || loadedSpawns[index] == null) && !wanted.Contains(index)) wanted.Add(index);
+                }
+                if (early && wanted.Count > 0)
+                {
+                    string skip = BudgetSkips(wanted);
+                    if (skip != null)
+                    {
+                        Debug.Log("MRB_CHARACTERS early preload of " + string.Join(", ", wanted.Select(i => Prefabs[i]).ToArray()) + " skipped: " + skip +
+                                  "; it loads behind the level" + MemoryNow());
+                        return;
+                    }
+                }
                 var started = new System.Collections.Generic.List<string>();
                 for (int player = 1; player <= 4; player++)
                 {
@@ -108,15 +222,19 @@ namespace MrbCompat
                     if (loaded[index] == null && preloads[index] == null)
                     {
                         preloads[index] = Resources.LoadAsync(Folder + Prefabs[index], typeof(GameObject));
+                        resident[index] = true;
+                        reading.Add(preloads[index]);
                         started.Add(Prefabs[index]);
                     }
                     if (loadedSpawns[index] == null && preloadSpawns[index] == null)
                     {
                         preloadSpawns[index] = Resources.LoadAsync(Folder + Spawns[index], typeof(GameObject));
+                        resident[index] = true;
+                        reading.Add(preloadSpawns[index]);
                         started.Add(Spawns[index]);
                     }
                 }
-                if (started.Count > 0) Debug.Log("MRB_CHARACTERS preloading " + string.Join(", ", started.ToArray()) + " for " + level);
+                if (started.Count > 0) Debug.Log("MRB_CHARACTERS preloading " + string.Join(", ", started.ToArray()) + " " + why + MemoryNow());
             }
             catch (System.Exception exception)
             {
@@ -158,14 +276,77 @@ namespace MrbCompat
             return entry != null ? entry : Marker;
         }
 
-        // GameManager.ResetPlayers, which drops the static copy (back to the menu).
+        // GameManager.ResetPlayers, which drops the static copy (back to the menu, the menu's own awake, Level
+        // 1-Intro). With -mrb-chars-keep the loaded and preloading prefabs stay.
         public static void Release()
         {
             int count = loaded.Count(p => p != null) + loadedSpawns.Count(p => p != null);
+            store[0] = store[1] = null;
+            if (Keep)
+            {
+                if (count > 0) Debug.Log("MRB_CHARACTERS kept " + count + " prefabs (" + Names() + ")");
+                return;
+            }
             if (count > 0) Debug.Log("MRB_CHARACTERS released " + count + " prefabs");
             for (int i = 0; i < loaded.Length; i++) loaded[i] = loadedSpawns[i] = null;
             for (int i = 0; i < preloads.Length; i++) preloads[i] = preloadSpawns[i] = null;
-            store[0] = store[1] = null;
+        }
+
+        // GameManager.LoadLevel from the menu to a level (PerfLoad.Hold, before the Single load): with
+        // -mrb-chars-keep, the kept or preloading characters that no player chose (PlayerPrefs Player1-4) are
+        // dropped, so the Single load unloads them.
+        public static void Trim(string from, string to)
+        {
+            Settle();
+            if (!Keep || from != "Menu" || to == "Menu" || to == "Loading") return;
+            var chosen = new bool[Prefabs.Length];
+            for (int player = 1; player <= 4; player++)
+            {
+                int index = PlayerPrefs.GetInt("Player" + player, -1) - 1;
+                if (index >= 0 && index < chosen.Length) chosen[index] = true;
+            }
+            var dropped = new System.Collections.Generic.List<string>();
+            for (int i = 0; i < Prefabs.Length; i++)
+            {
+                if (chosen[i]) continue;
+                if (loaded[i] != null || preloads[i] != null) dropped.Add(Prefabs[i]);
+                if (loadedSpawns[i] != null || preloadSpawns[i] != null) dropped.Add(Spawns[i]);
+                loaded[i] = loadedSpawns[i] = null;
+                preloads[i] = preloadSpawns[i] = null;
+            }
+            if (dropped.Count > 0) Debug.Log("MRB_CHARACTERS dropped " + string.Join(", ", dropped.ToArray()) + " (not chosen) for " + to);
+        }
+
+        // A finished preload's prefab moves to loaded (PerfLoad.Hold, before LoadLevel's Single load). A
+        // ResourceRequest doesn't keep its asset through Resources.UnloadUnusedAssets: a fighter preloaded on the
+        // menu was unloaded by START's Single load, and the level's first read loaded it again synchronously (8.7 s
+        // frozen at PRESS START, 2026-11-27 ex2).
+        public static void Settle()
+        {
+            for (int i = 0; i < Prefabs.Length; i++)
+            {
+                if (preloads[i] != null && preloads[i].isDone)
+                {
+                    if (loaded[i] == null) loaded[i] = preloads[i].asset as GameObject;
+                    preloads[i] = null;
+                }
+                if (preloadSpawns[i] != null && preloadSpawns[i].isDone)
+                {
+                    if (loadedSpawns[i] == null) loadedSpawns[i] = preloadSpawns[i].asset as GameObject;
+                    preloadSpawns[i] = null;
+                }
+            }
+        }
+
+        static string Names()
+        {
+            var names = new System.Collections.Generic.List<string>();
+            for (int i = 0; i < Prefabs.Length; i++)
+            {
+                if (loaded[i] != null) names.Add(Prefabs[i]);
+                if (loadedSpawns[i] != null) names.Add(Spawns[i]);
+            }
+            return string.Join(", ", names.ToArray());
         }
 
         static bool? censusFlag;

@@ -11,7 +11,8 @@ partial class MrbRewriter
     // In the game's assembly:
     // - GameManager.LoadLevel(name, with_loading) starts with PerfLoad.Requested(name);
     // - GameLoader.Awake starts with PerfLoad.LoaderAwake();
-    // - GameLoader.LoadNewScene's SceneManager.LoadSceneAsync(level, mode) result goes through PerfLoad.Track(op);
+    // - GameLoader.LoadNewScene's SceneManager.LoadSceneAsync(level, mode) result goes through PerfLoad.Track(op),
+    //   and its two Object.Destroy(GameObject.Find("LoadingCamera")) become PerfLoad.DestroyCamera(...);
     // - GameManager.InitAwake ends with PerfLoad.SceneAwake(current_scene);
     // - GameManager.InitStart starts with PerfLoad.SceneStarted().
     // In every assembly, each MonoBehaviour's Awake, OnEnable and Start (void, instance) becomes
@@ -53,6 +54,22 @@ partial class MrbRewriter
         Count("perf load GameLoader.LoadNewScene LoadSceneAsync", asyncCalls);
         count += asyncCalls;
 
+        // Object.Destroy(GameObject.Find("LoadingCamera")) -> PerfLoad.DestroyCamera(...) (-mrb-load-cams).
+        MethodReference destroyCamera = CompatMethod(module, "PerfLoad", "DestroyCamera");
+        int cameraDestroys = 0;
+        foreach (MethodDefinition method in Bodies(module).Where(m => OuterType(m.DeclaringType) == loader && m.DeclaringType.Name.Contains("LoadNewScene")))
+            foreach (Instruction call in method.Body.Instructions.Where(i => Calls(i, "UnityEngine.Object", "Destroy") && ((MethodReference)i.Operand).Parameters.Count == 1 &&
+                                                                         i.Previous != null && Calls(i.Previous, "UnityEngine.GameObject", "Find") &&
+                                                                         i.Previous.Previous != null && i.Previous.Previous.OpCode == OpCodes.Ldstr &&
+                                                                         (string)i.Previous.Previous.Operand == "LoadingCamera").ToArray())
+            {
+                call.Operand = destroyCamera;
+                cameraDestroys++;
+            }
+        if (cameraDestroys != 2) throw new InvalidOperationException("GameLoader.LoadNewScene destroys LoadingCamera " + cameraDestroys + " times, not twice");
+        Count("perf load GameLoader.LoadNewScene LoadingCamera destroy", cameraDestroys);
+        count += cameraDestroys;
+
         MethodReference awake = CompatMethod(module, "PerfLoad", "SceneAwake");
         int rets = BeforeRets(MenuMethod(manager, "InitAwake"), () => new[] { Instruction.Create(OpCodes.Ldsfld, scene), Instruction.Create(OpCodes.Call, awake) });
         Count("perf load GameManager.InitAwake", rets);
@@ -61,6 +78,26 @@ partial class MrbRewriter
         Prepend(MenuMethod(manager, "InitStart"), Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfLoad", "SceneStarted")));
         count++;
         return count;
+    }
+
+    // GameManager.LoadLevel(name, with_loading) starts with
+    //   if (PerfLoad.Hold(name, with_loading)) return;
+    // before every other hook in it (this pass runs after the diag passes' LoadStarted): a held call runs none of
+    // them, and PerfLoad makes the call again once the port's background loads have read (-mrb-load-hold).
+    // Menu.Update starts with "if (PerfLoad.MenuHeld()) return;", so the menu takes no input while its START is held.
+    static int HookLoadHold(ModuleDefinition module)
+    {
+        TypeDefinition manager = GameType(module, "GameManager");
+        if (manager == null) return 0;
+        MethodDefinition load = manager.Methods.Single(m => m.Name == "LoadLevel" && HasParameters(m, "System.String", "System.Boolean"));
+        ReturnAtStartIf(load, OpCodes.Brtrue, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldarg_1),
+                        Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfLoad", "Hold")));
+        Count("perf load GameManager.LoadLevel hold", 1);
+        TypeDefinition menu = GameType(module, "Menu");
+        if (menu == null) return 1;
+        ReturnAtStartIf(MenuMethod(menu, "Update"), OpCodes.Brtrue, Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfLoad", "MenuHeld")));
+        Count("perf load Menu.Update held", 1);
+        return 2;
     }
 
     static readonly string[] LoadMessages = { "Awake", "OnEnable", "Start" };

@@ -80,6 +80,7 @@ partial class MrbRewriter
         // The test harness (DiagPasses.cs, docs/diag.md); TimeUpdateRoots last, so its timing is outermost.
         new Pass("diag", Game, HookDiagInstall),
         new Pass("diag", Game, HookLevelEvents),
+        new Pass("perf", Game, HookLoadHold),  // PerfLoadPasses.cs: first in LoadLevel, so after LoadStarted
         new Pass("diag", Game, PatchAutoplayLead),
         new Pass("diag", Game, AddVitaMemoryReaders),
         new Pass("diag", Any, TimeUpdateRoots),

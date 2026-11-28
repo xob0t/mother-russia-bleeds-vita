@@ -14,6 +14,9 @@ using UnityEngine;
 //   -mrb-stall-from fixed    time from this component's first FixedUpdate in a frame, to catch the fixed steps
 //   -mrb-stall-from update   time from this component's Update to its LateUpdate, to catch the Update phase (the
 //                            game's Updates, coroutines and Animators)
+//   -mrb-stall-from loading  time from a camera's cull on the loading screen (active scene Loading, after
+//                            -mrb-stall-after seconds since the start, default 60) to the next Update, to catch the
+//                            loading screen's long frames
 namespace MrbCompat
 {
     public class PerfStall : MonoBehaviour
@@ -21,7 +24,7 @@ namespace MrbCompat
         static volatile int armedFrame = -1, passedFrame = -1;
         static long armedTicks;
         static float waitMs, after;
-        static bool fromRender, fromFixed, fromUpdate;
+        static bool fromRender, fromFixed, fromUpdate, fromLoading;
         int fixedFrame = -1;
         static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         float levelStart = -1f;
@@ -35,11 +38,13 @@ namespace MrbCompat
             fromRender = Platform.Value("-mrb-stall-from") == "render";
             fromFixed = Platform.Value("-mrb-stall-from") == "fixed";
             fromUpdate = Platform.Value("-mrb-stall-from") == "update";
+            fromLoading = Platform.Value("-mrb-stall-from") == "loading";
             var host = new GameObject("MrbPerfStall");
             host.hideFlags = HideFlags.HideAndDontSave;
             DontDestroyOnLoad(host);
             host.AddComponent<PerfStall>();
             if (fromFixed) { }
+            else if (fromLoading) Camera.onPreCull += ArmLoading;
             else if (fromRender)
             {
                 Camera.onPreCull += Arm;
@@ -47,7 +52,7 @@ namespace MrbCompat
             }
             else Camera.onPreCull += Passed;
             new Thread(Watch) { IsBackground = true, Name = "MrbStall" }.Start();
-            Debug.Log("MRB_STALL armed: " + waitMs + " ms into " + (fromRender ? "the cameras" : fromFixed ? "the fixed steps" : fromUpdate ? "the Update phase" : "prerender") + ", after " + after + " s of a level");
+            Debug.Log("MRB_STALL armed: " + waitMs + " ms into " + (fromLoading ? "a loading screen frame" : fromRender ? "the cameras" : fromFixed ? "the fixed steps" : fromUpdate ? "the Update phase" : "prerender") + ", after " + after + " s of a level");
         }
 
         bool Ready()
@@ -68,7 +73,7 @@ namespace MrbCompat
 
         void Update()
         {
-            if (fromFixed) passedFrame = Time.frameCount;
+            if (fromFixed || fromLoading) passedFrame = Time.frameCount;
             if (fromUpdate && Ready())
             {
                 armedTicks = clock.ElapsedTicks;
@@ -83,7 +88,7 @@ namespace MrbCompat
                 passedFrame = Time.frameCount;
                 return;
             }
-            if (fromRender || fromFixed || !Ready()) return;
+            if (fromRender || fromFixed || fromLoading || !Ready()) return;
             armedTicks = clock.ElapsedTicks;
             armedFrame = Time.frameCount;
         }
@@ -91,6 +96,14 @@ namespace MrbCompat
         static void Arm(Camera camera)
         {
             if (armedFrame == Time.frameCount || Camera.main == null || camera != Camera.main) return;
+            armedTicks = clock.ElapsedTicks;
+            armedFrame = Time.frameCount;
+        }
+
+        static void ArmLoading(Camera camera)
+        {
+            if (armedFrame == Time.frameCount || Time.realtimeSinceStartup < after) return;
+            if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().name != "Loading") return;
             armedTicks = clock.ElapsedTicks;
             armedFrame = Time.frameCount;
         }
