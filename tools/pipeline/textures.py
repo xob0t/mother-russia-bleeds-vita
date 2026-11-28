@@ -20,11 +20,13 @@ import os
 import re
 import sys
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
-from . import progress, sprite_pivots
-from .common import TOOLS, WORK, expect, log, walk
+from PIL import Image
+
+from . import game_sprites, progress
+from .common import TOOLS, WORK, expect, game_data, log, walk
 
 sys.path.insert(0, str(TOOLS / 'budget'))
 import rules  # noqa: E402
@@ -43,12 +45,37 @@ WORKERS = 2
 # checkout and its worktrees (docs/workflow.md), and the cache is keyed by the image and the plan, not by the code,
 # so another tree's transform would otherwise be reused. Version 1 keeps the names the cache had before.
 TRANSFORM_VERSION = 1
+# Of the halved (painted) textures only: 3 cuts each sprite of a sheet out on its own, in place (sheet._per_sprite).
+PAINTED_VERSION = 3
+# The game's sprite geometry the export loses (game_sprites.py), cached by the game's files and the export.
+GAME_SPRITES = WORK / 'game-sprites.json'
 
 
 def below_normal():
     if sys.platform == 'win32':
         kernel32 = ctypes.windll.kernel32
         kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), 0x4000)  # BELOW_NORMAL_PRIORITY_CLASS
+
+
+def geometry_key(entry):
+    """The game's sprite geometry of a texture, for its transformed image's cache key ('' if the export's)."""
+    return '' if entry is None else ' geometry ' + json.dumps(entry, sort_keys=True)
+
+
+def fit_max_size(plan, size):
+    """The plan with maxTextureSize at least the transformed image's larger side.
+
+    vita_texture_settings sets maxTextureSize from its estimate of the transformed size, but sheet.transform_texture
+    keeps a pixel-art sheet in place when that is no bigger in power-of-two area than the packing the estimate
+    assumed (Batte: 244x14 in place, 128x32 packed). The importer then scaled the image down again to the smaller
+    maxTextureSize, and with it every sprite's rect and pixelsPerUnit (Batte 1/8 instead of 1/4, Rat_Course 1/12.8),
+    rounding rects and blurring the art: 19 textures, their sprites drawn up to 23 source pixels off
+    (tools/pipeline/sprite_audit.py, docs/memory.md)."""
+    need = rules.pot(max(size))
+    if plan.max_size >= max(size) or need > rules.VITA_MAX_TEXTURE:
+        return plan
+    vita = rules.texture_bytes(size[0], size[1], plan.vita_format)
+    return replace(plan, max_size=need, vita_size=tuple(size), vita_bytes=vita)
 
 
 def key_of(image: Path, meta_text: str):
@@ -130,8 +157,11 @@ def texture_overlay(exported: Path):
         artscale = json.loads(ARTSCALE.read_text(encoding='utf-8'))['textures']
     except (OSError, ValueError, KeyError):
         artscale = {}
-    pivots = sprite_pivots.load()
-    textures, misses, pivoted = [], [], 0
+    geometry, report = game_sprites.load(game_data(), exported, GAME_SPRITES)
+    if report['unmatched']:
+        log(f"Sprites: {len(report['unmatched'])} of the export's textures not matched to the game's: "
+            f"{report['unmatched'][:5]}")
+    textures, misses, fixed = [], [], 0
     for relative, stat in walk(assets).items():
         if stat is None or relative.suffix != '.meta' or relative.with_suffix('').suffix.lower() != '.png':
             continue
@@ -143,9 +173,11 @@ def texture_overlay(exported: Path):
         key = key_of(image, meta)  # of the export's .meta: the facts don't depend on the pivot
         if cache.get(path, {}).get('key') != key:
             misses.append((path, image, meta, artscale.get(path)))
-        if path in pivots:  # the game's pivot, which the export lost (sprite_pivots.py)
-            meta = sprite_pivots.apply(meta, pivots[path])
-            pivoted += 1
+        if path in geometry:  # the game's pivot (and rect), which the export lost (game_sprites.py)
+            with Image.open(image) as im:
+                size = im.size
+            meta = game_sprites.apply(meta, geometry[path], size, image.name[: -len('.png')])
+            fixed += 1
         textures.append((path, image, meta, key))
     if misses:
         with progress.step('Texture facts (art scale, alpha)', total=len(misses), eta=True) as step, pool() as workers:
@@ -168,8 +200,10 @@ def texture_overlay(exported: Path):
         if plan.transforms_image:
             counts['transformed'] = counts.get('transformed', 0) + 1
             version = f' v{TRANSFORM_VERSION}' if TRANSFORM_VERSION > 1 else ''
-            pivot = f' pivot {pivots[path][0]},{pivots[path][1]}' if path in pivots else ''
-            plan_key = f'{key} {plan.prescale} {plan.offset} {plan.canvas} {plan.reason}{version}{pivot}'
+            if plan.prescale > 1 and 'pixel art' not in plan.reason:
+                version += f' painted v{PAINTED_VERSION}'
+            plan_key = (f'{key} {plan.prescale} {plan.offset} {plan.canvas} {plan.reason}{version}'
+                        f'{geometry_key(geometry.get(path))}')
             stamp = hashlib.sha256(plan_key.encode()).hexdigest()[:16]
             target = TRANSFORMED / f'{path}.{stamp}.png'
             if not (target.exists() and target.with_name(target.name + '.meta').exists()):
@@ -182,13 +216,22 @@ def texture_overlay(exported: Path):
         with progress.step('Transforming textures (budget rules)', total=len(jobs), eta=True) as step, pool() as workers:
             for _ in workers.map(transform_job, jobs, chunksize=4):
                 step.advance()
+    fitted = []
     for relative, value in list(overlay.items()):
         if isinstance(value, tuple):  # the transformed .meta, with the PSP2 override
             target, plan = value
             meta = target.with_name(target.name + '.meta').read_text(encoding='utf-8')
-            overlay[relative] = sheet.apply_settings(meta, plan).encode('utf-8')
+            with Image.open(target) as im:
+                fit = fit_max_size(plan, im.size)
+            if fit is not plan:
+                fitted.append(relative.stem)
+                vita_bytes += fit.vita_bytes - plan.vita_bytes
+            overlay[relative] = sheet.apply_settings(meta, fit).encode('utf-8')
     expect(len(textures), 3900, 'textures given PS Vita import settings')
-    expect(pivoted, len(pivots), "single sprites given the game's pivot (sprite_pivots.json)")
+    expect(fixed, 290, "textures given the game's sprite geometry (game_sprites.py)")
+    log(f"Sprites: the game's geometry for {fixed} textures ({report['pivots']} single-sprite pivots, "
+        f"{report['rects']} rects, {report['sheet pivots']} sheet pivots); maxTextureSize raised to the image for "
+        f'{len(fitted)} transformed textures')
     log(f'Textures: {len(textures)} by the budget rules: {counts}; {vita_bytes / 2**20:.0f} MB on the Vita if all were '
         f'loaded ({len(misses)} facts and {len(jobs)} images computed this run)')
     return overlay

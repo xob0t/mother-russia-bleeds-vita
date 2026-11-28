@@ -142,6 +142,8 @@ def transform_texture(image, meta: str, plan, name: str | None = None):
         meta = _single_to_multiple(meta, w, h, name)
     if k > 1 and 'pixel art' in plan.reason:
         small, meta = _per_sprite(a, meta, k)
+    elif k > 1 and RECT_BLOCK.search(meta):
+        small, meta = _per_sprite(a, meta, k, painted=True)
     elif k > 1:
         gh, gw = -(-h // k) * k, -(-w // k) * k
         grid = np.zeros((gh, gw, 4), np.uint8)
@@ -161,7 +163,15 @@ def transform_texture(image, meta: str, plan, name: str | None = None):
     return Image.fromarray(np.ascontiguousarray(np.flipud(out)), 'RGBA'), meta
 
 
-def _per_sprite(a, meta, k):
+def _per_sprite(a, meta, k, painted=False):
+    """Each sprite cut out on its own and reduced by k, in place or repacked.
+
+    Pixel art: on its own k x k grid (_grid_offset), each block one texel, alpha over the texels inside the rect.
+    Painted art (painted=True): on the texture's own grid (blocks from its origin), and texels outside the rect are
+    transparent before the box filter, so the rect's edge texels hold its coverage. Halving the whole sheet instead
+    left rects at half texels (a rect at an odd x), which the importer rounds outward into the neighbouring frame:
+    a line of another frame's texels along the sprite's edge (a 5-4 door, pipe smoke, blood) and the sprite up to a
+    source pixel off. They stay in place unless two widened rects would overlap."""
     h, w = a.shape[:2]
     pieces = []
     for m in RECT_BLOCK.finditer(meta):
@@ -169,14 +179,18 @@ def _per_sprite(a, meta, k):
         x0, y0 = max(0, int(x)), max(0, int(y))
         x1, y1 = min(w, math.ceil(x + sw)), min(h, math.ceil(y + sh))
         sub = a[y0:y1, x0:x1]
-        ox, oy = _grid_offset(sub, k) if sub.size else (0, 0)
-        px, py = (k - ox) % k, (k - oy) % k  # transparent texels added on the left and at the bottom
+        if painted:
+            px, py = x0 % k, y0 % k
+        else:
+            ox, oy = _grid_offset(sub, k) if sub.size else (0, 0)
+            px, py = (k - ox) % k, (k - oy) % k  # transparent texels added on the left and at the bottom
         bw, bh = -(-(x1 - x0 + px) // k) * k, -(-(y1 - y0 + py) // k) * k
         box = np.zeros((bh, bw, 4), np.uint8)
         inside = np.zeros((bh, bw), bool)
         box[py : py + y1 - y0, px : px + x1 - x0] = sub
         inside[py : py + y1 - y0, px : px + x1 - x0] = True
-        pieces.append({'m': m, 'x0': x0 - px, 'y0': y0 - py, 'small': _downscale(box, k, inside), 'w': bw, 'h': bh,
+        small = _downscale(box, k, None if painted else inside)
+        pieces.append({'m': m, 'x0': x0 - px, 'y0': y0 - py, 'small': small, 'w': bw, 'h': bh,
                        'pivot': (float(m[12]), float(m[14])), 'rect': (x, y, sw, sh)})
     boxes = []
     for p in pieces:  # in place, / k
@@ -188,7 +202,9 @@ def _per_sprite(a, meta, k):
     )
     in_place = _pot(max(b[2] for b in boxes)) * _pot(max(b[3] for b in boxes))
     pos, (pw, ph) = best_pack([(p['w'] // k, p['h'] // k) for p in pieces])
-    if overlap or _pot(pw) * _pot(ph) < in_place:
+    # painted sheets stay in place (as the whole-sheet halving had them) unless two widened rects would overlap:
+    # repacking them for size would change the memory budget (docs/memory.md)
+    if overlap or (not painted and _pot(pw) * _pot(ph) < in_place):
         boxes = [(x, y, x + p['w'] // k, y + p['h'] // k) for (x, y), p in zip(pos, pieces, strict=True)]
     out = np.zeros((max((b[3] for b in boxes), default=1), max((b[2] for b in boxes), default=1), 4), np.uint8)
     edits = []
@@ -228,8 +244,12 @@ def _scale_common(meta, k):
     return '\n'.join(out)
 
 
-def _single_to_multiple(meta: str, w: int, h: int, name: str | None) -> str:
+def _single_to_multiple(meta: str, w: int, h: int, name: str | None, rect=None) -> str:
+    """A single sprite's .meta as spriteMode 2 with one sprite at file ID 21300000 (the ID Unity gives a single
+    sprite). rect: (x, y, width, height) when the sprite isn't the whole image (the game's import scaled a texture
+    above maxTextureSize, so its rect is a fraction of a texel short of the texture); else the whole image."""
     name = name or 'sprite'
+    x, y, w, h = rect or (0, 0, w, h)
     alignment = int(re.search(r'^  alignment: (\d+)', meta, re.M)[1])
     pivot = re.search(rf'^  spritePivot: \{{x: ({NUM}), y: ({NUM})\}}', meta, re.M)
     px, py = ALIGNMENT_PIVOTS.get(alignment, (float(pivot[1]), float(pivot[2])))
@@ -241,8 +261,8 @@ def _single_to_multiple(meta: str, w: int, h: int, name: str | None) -> str:
         outline = ''.join('  ' + ln + '\n' for ln in m[1].splitlines())
     entry = (
         '  spriteSheet:\n    serializedVersion: 2\n    sprites:\n    - serializedVersion: 2\n'
-        f'      name: {name}\n      rect:\n        serializedVersion: 2\n        x: 0\n        y: 0\n'
-        f'        width: {w}\n        height: {h}\n      alignment: 9\n      pivot: {{x: {_fmt(px)}, y: {_fmt(py)}}}\n'
+        f'      name: {name}\n      rect:\n        serializedVersion: 2\n        x: {_fmt(x)}\n        y: {_fmt(y)}\n'
+        f'        width: {_fmt(w)}\n        height: {_fmt(h)}\n      alignment: 9\n      pivot: {{x: {_fmt(px)}, y: {_fmt(py)}}}\n'
         f'      border: {border}\n' + ('      outline:\n' + outline if outline else '      outline: []\n')
         + '    outline: []\n'
     )

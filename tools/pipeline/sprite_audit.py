@@ -44,6 +44,11 @@ from pipeline.common import BUILD, RIP, WORK, game_data  # noqa: E402
 OUT = WORK / 'sprite-audit'
 NUM = r'-?[0-9.eE+-]+'
 MAX_CANDIDATES = 6
+# A halved texture has one texel for 2 x 2 source pixels: the best whole-pixel alignment of its point-sampled texels
+# can be 1 source px either way without anything being misplaced.
+REDRAWN_CAUSE = 'redrawn on purpose (rewriter/prompt_assets.py: PS Vita button art)'
+HALVED = 'within the halving: 1 source px on 1/2 art (one texel is 2 source px)'
+EXPLAINED = (HALVED, REDRAWN_CAUSE)
 REDRAWN = {'L1', 'R1', 'L2', 'R2', 'Options', 'R3_0'}  # and EcranControls_PS4_*: prompt_assets.py
 SEARCH = 3  # whole source pixels searched around the centres' difference
 DIFFERS = 64  # alpha difference (of 255) that counts a texel as different
@@ -332,21 +337,22 @@ def compare(g, gi, p, pi):
             'centre': [round((pc[i] - gc[i]) * ppu, 2) for i in (0, 1)]}
 
 
-def cause(g, p, exp):
+def cause(g, p, exp, shift):
     """Why a sprite is misplaced: the export's .meta against the game's data, then the port's scale."""
     if p['tex'] in REDRAWN or p['tex'].startswith('EcranControls_PS4_'):
-        return 'redrawn on purpose (rewriter/prompt_assets.py: PS Vita button art)'
-    if exp is not None:
-        eb, gb = trect_box(exp), trect_box(g)
+        return REDRAWN_CAUSE
+    if exp is not None:  # the export's PNG is the game's texture: the same texel must be the pivot
         if abs(exp['ppu'] - g['ppu']) > 1e-3:
             return 'export: pixelsPerUnit'
-        if max(abs(a - b) for a, b in zip(eb, gb, strict=True)) * g['ppu'] > 0.5:
+        if max(abs(a - b) for a, b in zip(exp['pivot'], g['pivot'], strict=True)) > 0.5:
             if exp['rect']['x'] == 0 and exp['rect']['y'] == 0 and exp['name'] == exp['tex']:
-                return 'export: single sprite pivot lost (m_Offset)'
+                return 'export: single sprite pivot or rect lost (m_Offset, maxTextureSize)'
             return 'export: sheet sprite rect or pivot'
     k = g['ppu'] / p['ppu']
     if not any(abs(k - f) < 1e-3 for f in (1, 2, 4)):  # the texture rule scales by 1, 2 or 4 only
         return 'importer shrank it (maxTextureSize below the image)'
+    if abs(k - 2) < 1e-3 and max(map(abs, shift)) <= 1:
+        return HALVED
     return 'texture rule' if exp is not None else 'texture rule (not in the export)'
 
 
@@ -373,7 +379,7 @@ def run(target, port_source, game_source, export):
             row = {'tex': p['tex'], 'name': p['name'], 'file': p['file'], 'game_tex': g['tex'], 'game_file': g['file'],
                    'ppu': [g['ppu'], p['ppu']], **res}
             if res.get('shift') and max(map(abs, res['shift'])):
-                row['cause'] = cause(g, p, exp_index.get((p['tex'], p['name'])))
+                row['cause'] = cause(g, p, exp_index.get((p['tex'], p['name'])), res['shift'])
                 causes[row['cause']] += 1
             rows.append(row)
             step.advance()
@@ -383,8 +389,10 @@ def run(target, port_source, game_source, export):
     report = OUT / f'{target}.json'
     report.write_text(json.dumps({'rows': rows, 'alone': [(r['tex'], r['name']) for r in alone]}), encoding='utf-8')
     empty = sum(1 for r in rows if 'empty' in r)
+    explained = sum(1 for r in off if r['cause'] in EXPLAINED)
     print(f'{len(rows)} sprites compared ({len(alone)} of {target} not found in the game, {empty} empty); '
-          f'{len(off)} drawn more than half a source pixel from the game\'s place')
+          f"{len(off)} drawn more than half a source pixel from the game's place, {len(off) - explained} of them "
+          'not explained')
     hist = Counter(min(max(map(abs, r['shift'])), 33) for r in off)
     print('  by distance in source px (33: more):', dict(sorted(hist.items())))
     for name, n in causes.most_common():
