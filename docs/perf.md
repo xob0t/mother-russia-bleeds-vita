@@ -1101,3 +1101,45 @@ fps median of the beats, frame and phases ms medians, and the last column the me
 - `mrb-vita-20261128-0813-725c7d37.vpk` (d1c890d, the PR's code): installed 10:03-10:17, 11:16-11:30 (another agent had installed theirs in between), and 12:37-12:50 after a reinstall at 12:25 failed part way (file 89 of 200: the console reset the FTP connection; it answered again minutes later).
 - `cr3-alt`'s sixth 2-2 replay was cut: the 2 h limit on the job that waited for the console stopped its shell, and perf.py could no longer pull; the log was pulled by hand under the lock, the game quit and args.txt emptied. Five replays are complete.
 - At the end the console was left with the game closed, args.txt empty and the device lock released.
+
+## Crowds, round 2: what is left in a crowd frame (2026-11-28, console .151)
+
+After the crowds work above (PR #13), 2-2 ran at about 34 fps and 5-5 at about 33.5 in the defaults sweep. This round splits what is left, tries the candidates, and brings two visual or timing options to the owner. No new default comes out of it: none of the candidates that keep the look and the gameplay saves time on the console.
+Code: `tools/compat/PerfCrowd*.cs` (PerfCrowdKo.cs, PerfCrowdCast.cs, PerfCrowd.cs) and `PerfPhysicsStep.ForceHz`.
+
+**The measurement harness costs about 4 ms a frame.** Level 5-5 at difficulty 3, the bot, uncapped, build 2a8073a (`mrb-vita-20261128-1708-d9095175.vpk`): with `-mrb-phases -mrb-threads 5` 29.2 fps median (mean 33.6, `hc1-55-full`), with neither 36.1 (mean 38.7, `hc3-55-bare`). DiagPhases' two timestamps around every one of the game's Unity messages and the thread sampler's frame sample are most of the "update outside the game's code" in the phase tables (2.5-3.5 ms in every level). Every fps figure in this file taken with `-mrb-phases` is low by that much; A/B differences within one run are not affected.
+
+**Where a crowd frame goes now** (defaults, 5-5 at difficulty 3, ms of a 23-27 ms frame, the default windows of `cr4-55`, `ko1`):
+- fixed steps 2-4 (the game's scripts 1.4) and Box2D's last step 3.4-4.1;
+- Updates 4.6-5 (the game's 1.8; the rest is mostly the harness, above);
+- Animators 2.2-2.6, LateUpdates 2.8-3.5 (the game's 1.6), the cameras 4.1-4.2, prerender 1.3-1.6.
+In 2-2's opening crowd the fixed steps are the largest part: 7.4-9.4 ms a frame (scripts 4.3; about 3 steps a frame below 30 fps).
+
+**Knock-outs.** `-mrb-crowd-ko <part+part>` (PerfCrowdKo.cs, measurement only: it breaks the look and the behaviour) switches parts off in `-mrb-crowd-alt` windows. Console, 5-5 at difficulty 3 (`ko1`, build b743787, 6-s windows, median over the neighbouring default windows):
+
+| Off | fps | what moved |
+|---|--:|---|
+| the characters' Animators | +3.0 | anim 2.55 -> 0.64 ms |
+| the shadows (ShadowMaker renderers) | +2.4 | render 4.15 -> 3.45 ms |
+| the characters' sprites | +0.3 | render -1.0 ms |
+| uGUI's EventSystem and GraphicRaycasters | +1.1 | update unchanged: uGUI's input is not the missing Update time |
+| the hint bubbles' canvases | -3.1 | nothing |
+
+In 2-2 (`hz1-22`, build b8877fd) the animated decor's behaviours and the AudioManagers off changed nothing.
+
+**Candidates tried, kept at the game's.**
+- *Animators of idle spectators one frame in 4* (the physics agent's `-mrb-anim-idle 4`, live through perf.txt, `ai1-55`): anim 2.58 -> 1.26 ms, LateUpdate 3.42 -> 4.65 ms for the manual steps: 38.3 against 38.9 fps. A manual Animator.Update costs what the engine's batched one does, as the physics agent found in Vita3K; no gain at n = 4 either.
+- *Letting the crowd sleep* (`-mrb-idle-sleep on`, now that `-mrb-xf-same` leaves out the no-op transform writes): PC copy, 5-5, census (`-mrb-crowd-sleep`): 0-3 of 31 cramps asleep with xf-same on or off. Their AI keeps the ground boxes moving (the blocked walkers), so the islands never rest.
+- *Off-screen Animator culling*: the crowds are on screen, and CullCompletely would stop the animation events that land the hits off screen.
+- *AI sight casts* (Enemy's LinecastAll and OverlapAreaAll): 0.2-0.24 ms a frame in 2-2 and 5-5 (cr1-prof); caching them would change what the AI sees between casts. Not worth the risk.
+
+**Options for the owner** (not defaults):
+1. **No shadows** (`-mrb-crowd-ko shadows` shows it): +2.4 fps in 5-5's crowd, render -0.7 ms. Same-moment shots, the game left and no shadows right (`sh1-shots`, console, build 2a8073a, `-mrb-crowd-ab 20 -mrb-crowd-ab-b -mrb-crowd-ko,shadows`): `docs/img/crowds/22-shadows-on-off.jpg`, `docs/img/crowds/55-shadows-on-off.jpg`. The characters lose the dark patch under their feet; in 5-5's dark arena it is hard to see, in 2-2's lit corridor it shows. Shipping it would mean switching the ShadowMaker renderers off where they are made rather than this measurement's scan.
+2. **Fewer fixed steps under load** (`-mrb-crowd-hz-load <fps>`, default `game`): the fixed step runs at 30 Hz while a level stays below fps (a 1-s average for 1 s, after the level's first 3 s), back to the scene's rate after 3 s above 55 fps, at most one change in 5 s. The game's per-step uses of the frame's delta are scaled as for 5-5's 30 Hz (docs/physics.md). In 2-2's opening crowd the fixed steps drop from 9.3-9.4 to 2.5-5.2 ms a frame, but the frame rate didn't follow clearly: 30 Hz throughout (`-mrb-crowd-hz 30`, `hz1-22`) gave 35.1 against 22.8 fps median (median over neighbouring windows +2.2, range -4.8 to +18.8); `-mrb-crowd-hz-load 45` (`hl1-22`, 10-s windows) 21.1 against 22.2 (-3.4, range -11.4 to +21.1), with prerender up 1.9 ms. Physics timing changes with the rate (thrown bodies move further per step, docs/physics.md's tunnelling note), so it is a gameplay question as well; it would need a longer A/B before anyone relies on it.
+
+**Walls made during play** (the cast-reuse scan's prefab gap, with PR #14's PerfSpawn): PerfCrowdCast opens a spawn feed in levels. A WallTop or WallBottom collider in any clone the game makes during play makes every character cast again for the next n steps, and turns reuse off for the scene when it can move or switch (the same tests as the scan). The scan itself runs at each change of the active scene and at each level start or checkpoint restart (PerfFind.LevelEpoch), and when cast-reuse or the weapon gate is switched on live; `-mrb-crowd-sleep` and `-mrb-crowd-ko` scan only with their measurement flags. PC copy, a sweep of 1-2, 2-2, 3-4, 8-1, 5-5 with the flags on: no exception, reuse off in 3-4 and 8-1, no wall made in play in those levels (`walls_made=0` in the MRB_CROWD cast-reuse lines).
+
+**Tools added**: `-mrb-crowd-ko`, `-mrb-crowd-hz <hz>` (a fixed rate for an A/B, through `PerfPhysicsStep.ForceHz`), `-mrb-crowd-hz-load`, `-mrb-crowd-ab <s> -mrb-crowd-ab-b <variants>` (same-moment screenshots with time stopped, as `-mrb-light-ab`).
+
+**Runs and installs** (`work/perf/runs/`): `ko1` (b743787, `mrb-vita-20261128-1441-c829bf8b.vpk`, installed 14:42-14:55), `hz1-22`, `ai1-55` (b8877fd, `mrb-vita-20261128-1542-3cadff2f.vpk`, installed 15:43-15:57), `hl1-22`, `sh1-shots`, `hc1-55-full`, `hc3-55-bare` (2a8073a, `mrb-vita-20261128-1708-d9095175.vpk`, installed 17:16-17:29). No exception and no new crash dump in any. Vita3K (instance 36, MRBQ00001, full installs checked by size): 2a8073a with hz-load 45 and the A/B shots in 2-2, 3-4 and 5-5 at difficulty 3: no exception; the knock-outs and the A/B shots were checked on the PC copy. At the end the console was left with the game closed, args.txt empty and the lock released.
+- The branch's last build (d64eac1, `mrb-vita-20261128-1910-df0cd66e.vpk`: master with PR #14 merged, the spawn-hook wall watch) on the defaults in Vita3K (instance 36), 2-2, 3-4, 8-1 and 5-5 at difficulty 3, 120 s each: no exception, cast reuse off in 3-4 and 8-1 only (logged at the scene change and again at the level start), `walls_made=0`. It was not run on the console: its changes against 2a8073a are the wall watch (a feed taken once a frame in levels) and hz-load's first 3 s.
