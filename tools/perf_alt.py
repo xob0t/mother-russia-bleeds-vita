@@ -1,8 +1,8 @@
-"""Group a console log's heartbeats by PerfLights' -mrb-light-alt state (docs/lighting.md).
+"""Group a console log's heartbeats by -mrb-light-alt's (docs/lighting.md) or -mrb-crowd-alt's (docs/perf.md) state.
 
     uv run tools/perf_alt.py <run dir or log.txt>... [--settle 2.5]
 
--mrb-light-alt <s> switches between two lighting settings every s seconds in a level and logs `MRB_LIGHTS alt a` /
+-mrb-light-alt <s> (PerfLights) or -mrb-crowd-alt <s> (PerfCrowd) switches between two settings every s seconds in a level and logs `MRB_LIGHTS alt a` (`MRB_CROWD alt a`) /
 `MRB_LIGHTS alt b` (with several variants `alt b1`, `alt b2`, ..., each between two a windows). Each MRB_HB beat covers the 2 s before it; a beat counts for a state when all of it falls in one
 window and it ends more than --settle seconds after the switch (the switch's own frame rewrites every list). Prints,
 per scene and state, the beats, the fps median and p10, missed vsyncs (1 - mean fps / 60) and the phase medians, then
@@ -17,7 +17,7 @@ from pathlib import Path
 
 TIME = re.compile(r'^(\d+),(\d+) ')
 HB = re.compile(r'MRB_HB t=\S+ scene=(\S+) fps=([\d.]+)')
-PHASES = ('frame', 'late', 'prerender', 'render', 'update')
+PHASES = ('frame', 'fixed', 'physics', 'update', 'anim', 'late', 'prerender', 'render')
 
 
 def seconds(line):
@@ -33,8 +33,12 @@ def beats(path, settle):
         t = seconds(line)
         if t is None:
             continue
-        if 'MRB_LIGHTS alt ' in line:
-            switches.append((t, line.split('MRB_LIGHTS alt ')[1].split()[0]))
+        alt = next((tag for tag in ('MRB_LIGHTS alt ', 'MRB_CROWD alt ') if tag in line), None)
+        if alt:
+            switches.append((t, line.split(alt)[1].split()[0]))
+            continue
+        if 'MRB_START scene=' in line:
+            switches.append((t, '-'))  # a new scene: neither state until its first switch
             continue
         if 'MRB_LIGHTS ' in line and (' scene scene=' in line or ' live file' in line):
             switches.append((t, '-'))  # a scene change or a live file: neither state
