@@ -344,12 +344,22 @@ namespace MrbCompat
             int roots = 0;
             foreach (Canvas c in allCanvases)
             {
-                if (!c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera) continue;
+                long step = PerfCost.Start();
+                bool candidate = c.isRootCanvas && c.renderMode == RenderMode.ScreenSpaceCamera;
+                PerfCost.Stop(costCanvasRoot, step);
+                if (!candidate) continue;
                 roots++;
+                step = PerfCost.Start();
                 if (PerfFind.Enabled && UnderLoader(c.transform)) loaderCanvases.Add(c);
-                if (!OverlayNamed(c.name))
+                PerfCost.Stop(costCanvasLoader, step);
+                step = PerfCost.Start();
+                bool named = OverlayNamed(c.name);
+                PerfCost.Stop(costCanvasNamed, step);
+                if (!named)
                 {
+                    step = PerfCost.Start();
                     if (IsScore(c)) scores.Add(c);
+                    PerfCost.Stop(costCanvasScore, step);
                     continue;
                 }
                 c.renderMode = RenderMode.ScreenSpaceOverlay;
@@ -386,6 +396,8 @@ namespace MrbCompat
         // pass above, instead of GameObject.Find("_Loader") (a search of every active object by name) 4 times a second.
         readonly List<Canvas> loaderCanvases = new List<Canvas>();
         int lastCanvasCount = -1, lastRootCount = -1;
+        static readonly int costCanvasRoot = PerfCost.Id("PerfUi canvas root test"), costCanvasLoader = PerfCost.Id("PerfUi canvas loader test"),
+            costCanvasNamed = PerfCost.Id("PerfUi canvas name test"), costCanvasScore = PerfCost.Id("PerfUi canvas score test");
 
         static bool UnderLoader(Transform t)
         {
