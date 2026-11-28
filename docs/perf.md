@@ -962,7 +962,7 @@ That is a slight downgrade for +12-18 fps, so by the owner's rule it is the defa
   - With `on`, such a step runs for the first 2 steps at rest and then every 4th. A LateUpdate whose sorting order and ground-body scale already hold what it would write is skipped.
   - On the console 75% of the steps were skipped (`MRB_CORPSE_REST`), and Corpse.FixedUpdate went from 0.85 to 0.44 ms a frame (median of the beats, `s1-73-var`). No fps difference showed against the noise of the fights. Default `on`.
 
-7-3 now runs 38.7 fps median on the defaults (`s2-73-clock`, the first 70 s at stock clocks), against 29.4 (`l8j-73one`) before. The runs follow different fights, so only the A/Bs above compare like with like.
+7-3 now runs 43.3 fps median on the final defaults (`s4-sweep`, below; 38.7 in `s2-73-clock`'s first 70 s), against 29.4 (`l8j-73one`) before. The runs follow different fights, so only the A/Bs above compare like with like.
 **Not done, for the owner:** the spectators are the largest single item left. The candidates are all visible changes and need same-moment pictures and a decision: their shadows off, fewer of them animated or at a lower rate, or an unlit material for them. Each needs a console A/B; `-mrb-gpu-hide AnimatedDecor` measures the most there is to gain.
 
 ### On the final defaults (build 20261128-1327-0ab4edae, `s4-sweep`)
