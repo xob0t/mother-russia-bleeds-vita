@@ -198,6 +198,7 @@ namespace MrbCompat
             nextRefresh = 0f;
             collected = false;
             started = false;
+            levelEpoch = -2;
         }
 
         // Unity's default spot cookie as MrbLit.cginc fits it (mrb_cone_constants): a smoothstep over cos^2.
@@ -777,8 +778,9 @@ namespace MrbCompat
                 if (!feed.Continuous || feed.Overflowed()) collected = false;
                 if (levelEpoch != PerfFind.LevelEpoch)
                 {
+                    // a level start since the last Tick; the first Tick of a scene only takes the count
                     collected = false;
-                    started = levelEpoch >= 0;
+                    started = levelEpoch != -2;
                 }
                 levelEpoch = PerfFind.LevelEpoch;
                 feed.Want();

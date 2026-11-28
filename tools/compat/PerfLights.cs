@@ -126,7 +126,7 @@ namespace MrbCompat
         Settings settings;
         string liveText = "";
         float nextScan, nextLive, nextFade, nextScene;
-        readonly bool orderCheck = Platform.Value("-mrb-light-order-check") != null;
+        readonly bool orderCheck = Array.IndexOf(Platform.Args, "-mrb-light-order-check") >= 0;
         string scene = "";
 
         public class Settings
