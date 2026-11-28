@@ -818,6 +818,9 @@ Target 1 of the ranking above. PerfSnow.cs; flags `-mrb-snow tiles<w>|game`, `-m
 - `-mrb-snow-amount f` scales the emission rate and the cap: fewer flakes.
 - `-mrb-snow-unlit on` draws the snow with Sprites/Default instead of Sprites/Diffuse.
 - PS Vita default: `tiles8` with amount 0.5. `-mrb-snow game` restores the game's systems (amount 1).
+- Each tile gets a random seed of its own: Instantiate copies the seed the source drew on awake, so without one every tile would fall in step with the source, the same layout every tile width. In Vita3K (instance 36) the source and the copies all read `randomSeed` 0, and the screenshots of the build before the fix show no repeat at the tile width (two shots 3 s apart, their changed pixels compared with themselves shifted 340-390 px: correlation 0.001-0.009 in 3-1, as with the game's snow), so the tiles most likely weren't in step; the seeds now make sure.
+- A split source is never split again (the scans skip every system already looked at, and a scene change drops only the groups whose source is gone), and PerfGpu's `-mrb-gpu-particles` leaves PerfSnow's systems alone (`-mrb-snow game` first, to scale the game's snow).
+- The lighting changes slightly: under onepass Unity gives each renderer up to 8 lights chosen by its bounds, so a tile 7.4 units wide can get a nearby light that the 52-unit system had dropped, and lose one far away. Kept: on the console's screenshots the snow looks the same.
 
 **Tile width** (3-2 `snow-32-w`, 3-1 `snow-31-w`, live windows, fps median, missed vsyncs, render ms):
 
@@ -852,5 +855,5 @@ tiles2 is too many draws (the main thread at 91%). From 4 to 12 units the frame 
 | 3-1, game | 41.5 (36.4) | 30.9% | 8.22 | 24.13 |
 | **3-1, default** | **56.6 (49.9)** | **7.8%** | 4.17 | 17.67 |
 
-No exception and no crash dump in any run. What's left in 3-1 is its fights: the frame is 17.7 ms there with the main thread at 85-88%, the same per-character cost as target 3 above.
+No exception and no crash dump in any run. In Vita3K (build 20261128-0539-ab991c96, the review fixes), three death restarts of 3-1 (`-mrb-load-reload 25`), a live switch to `game` and back, and the bot's continue into 3-2 each split the snow once (one `MRB_SNOW ... as 28 systems` line per load), with no exception. What's left in 3-1 is its fights: the frame is 17.7 ms there with the main thread at 85-88%, the same per-character cost as target 3 above.
 The work used Vita3K instance 36 (title MRBW00001, a retitled copy) to check each variant for errors and to compare looks before the console runs.
