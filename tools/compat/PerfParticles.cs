@@ -63,7 +63,7 @@ namespace MrbCompat
             {
                 if (nextLog > 0f)
                     Debug.Log("MRB_PARTICLES t=" + now.ToString("F0") + " checks=" + checks.Count + " calls=" + calls + " passes=" + passes +
-                              " skipped=" + (calls - passes) + " passes_full=" + atMax + " copied=" + copied + " (" + logEvery + " s)");
+                              " skipped=" + (calls - passes) + " passes_full=" + atMax + " copied=" + copied + " (" + (int)(logEvery + 0.5f) + " s)");
                 nextLog = now + logEvery;
                 calls = passes = atMax = copied = 0;
                 checks.Clear();

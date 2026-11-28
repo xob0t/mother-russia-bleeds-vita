@@ -30,7 +30,8 @@ using UnityEngine;
 //        0.625 in the eight unzoomed scenes (6.75: 2-3, 6-3, 7-3, 8-3, 8-5, Survival 6-8)
 //   -mrb-gpu-res-filter bilinear|point          how that pass samples (default bilinear; point with pixel)
 //   -mrb-gpu-particles <f>                      particle emission (rate and bursts) times f (default 1, the game's)
-//   -mrb-gpu-particle-names <a,b>               only systems whose GameObject name contains one of these (Rain,Snow)
+//   -mrb-gpu-particle-names <a,b>               only systems whose GameObject name contains one of these (Rain,Snow);
+//                                               the snow PerfSnow split or thinned isn't scaled (-mrb-snow game first)
 //   -mrb-gpu-hide <a,b>                         measuring aid: renderers whose sorting layer or GameObject name contains
 //                                               one of these aren't drawn (Background, Parallax)
 //   -mrb-gpu-overdraw [<s>]                     debug view (PerfGpuOverdraw.cs): every renderer draws a counting
@@ -533,6 +534,7 @@ namespace MrbCompat
                 int id = system.GetInstanceID();
                 if (particleOriginals.ContainsKey(id)) continue;
                 if (settings.particleNames != null && !ContainsAny(system.name, settings.particleNames)) continue;
+                if (PerfSnow.Manages(system)) continue;  // its rate is PerfSnow's share of the game's (PerfSnow.cs)
                 ParticleSystem.EmissionModule emission = system.emission;
                 ParticleOriginal original = new ParticleOriginal { system = system, rate = emission.rate };
                 original.bursts = new ParticleSystem.Burst[emission.burstCount];

@@ -92,7 +92,16 @@ namespace MrbCompat
         }
 
         readonly List<Group> groups = new List<Group>();
-        readonly HashSet<int> seen = new HashSet<int>();  // systems looked at in this scene (sources and clones)
+        // Systems already looked at (sources and tiles): a split source is never split again, whatever the scans.
+        readonly HashSet<int> seen = new HashSet<int>();
+        // The systems PerfSnow changed (sources and tiles): PerfGpu's -mrb-gpu-particles leaves them alone.
+        static readonly HashSet<int> managed = new HashSet<int>();
+        bool seedsLogged;
+
+        public static bool Manages(ParticleSystem system)
+        {
+            return system != null && managed.Contains(system.GetInstanceID());
+        }
         readonly Dictionary<Material, Material> unlitMaterials = new Dictionary<Material, Material>();
         Settings settings;
         float logEvery;
@@ -142,8 +151,9 @@ namespace MrbCompat
             if (active != sceneIndex)
             {
                 sceneIndex = active;
-                groups.Clear();
-                seen.Clear();
+                // The last scene's groups go with it; a group whose source is still here (a level merged into the
+                // Loading scene, then made active) stays, and its systems stay seen.
+                groups.RemoveAll(g => g.source == null);
                 scanUntil = now + 10f;
                 nextScan = 0f;
             }
@@ -239,6 +249,7 @@ namespace MrbCompat
             group.rate = emission.rate;
             Transform t = system.transform;
             group.position = t.position;
+            uint sourceSeed = system.randomSeed;
             Renderer renderer = system.GetComponent<Renderer>();
             group.material = renderer != null ? renderer.sharedMaterial : null;
             int n = settings.width > 0f ? Mathf.Max(1, Mathf.CeilToInt(group.box.x / settings.width - 0.001f)) : 1;
@@ -264,9 +275,22 @@ namespace MrbCompat
                 clone.transform.SetParent(t.parent, true);
                 clone.transform.localScale = t.localScale;
                 ParticleSystem tile = clone.GetComponent<ParticleSystem>();
+                // Instantiate copies the seed the source drew on awake (randomSeed 0 means "random on awake" in 5.3):
+                // without a seed of its own, every tile would fall in step with the source, the same layout repeated
+                // every tile width.
+                uint copied = tile.randomSeed;
+                tile.randomSeed = (uint)UnityEngine.Random.Range(1, int.MaxValue);
+                if (!seedsLogged && i <= 2)
+                {
+                    Debug.Log("MRB_SNOW seeds " + go.name + ": source " + sourceSeed + ", tile " + i + " copied " + copied +
+                              (copied == sourceSeed ? " (the same)" : " (different)") + ", now " + tile.randomSeed);
+                    if (i == 2) seedsLogged = true;
+                }
                 seen.Add(tile.GetInstanceID());
+                managed.Add(tile.GetInstanceID());
                 group.clones.Add(tile);
             }
+            managed.Add(system.GetInstanceID());
             go.SetActive(active);
             Restart(system);
             foreach (ParticleSystem tile in group.clones)
@@ -312,9 +336,14 @@ namespace MrbCompat
         {
             if (group.source == null || !group.changed) return false;
             foreach (ParticleSystem tile in group.clones)
-                if (tile != null) Destroy(tile.gameObject);
+                if (tile != null)
+                {
+                    managed.Remove(tile.GetInstanceID());
+                    Destroy(tile.gameObject);
+                }
             group.clones.Clear();
             ParticleSystem system = group.source;
+            managed.Remove(system.GetInstanceID());
             ParticleSystem.ShapeModule shape = system.shape;
             shape.box = group.box;
             system.maxParticles = group.max;
