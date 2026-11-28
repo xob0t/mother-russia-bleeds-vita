@@ -10,7 +10,8 @@ using UnityEngine;
 // held) and found nothing then finds nothing again unless a wall moved into it, so it is answered 0 without casting,
 // for up to n-1 steps in a row; then it is cast again. A cast that found something is never reused. The
 // difference from the game: a WallTop or WallBottom collider that moves under a character standing still is found
-// up to n-1 steps (at 50 Hz and n = 4, 60 ms) later; walls don't move in the levels this was looked at in.
+// up to n-1 steps (at 50 Hz and n = 4, 60 ms) later, so a level whose walls can move or switch gets no reuse
+// (SceneStarted).
 namespace MrbCompat
 {
     public static class PerfCrowdCast
@@ -18,14 +19,45 @@ namespace MrbCompat
         static int every;
         public static int Cast, Reused;
 
+        public static bool Recheck;
+
         public static void Configure(int n)
         {
+            if (n > 1 && every <= 1) Recheck = true;
             every = n > 1 ? n : 0;
+        }
+
+        // At each level's start (PerfCrowd): a scene with a WallTop or WallBottom collider that something could move or
+        // switch (an Animator or Animation above it, or a script other than the walls' own Diagonal: Level 3-4's
+        // crushing Machine, Level 8-1's Delirium walls) gets no reuse. Some ms, once, in the level's first frame.
+        static bool sceneOff;
+
+        public static void SceneStarted(string scene)
+        {
+            sceneOff = false;
+            Recheck = false;
+            if (every <= 1) return;
+            int top = LayerMask.NameToLayer("WallTop"), bottom = LayerMask.NameToLayer("WallBottom");
+            string mover = null;
+            // Inactive ones too (Level 8-1's Delirium walls show later): every loaded collider, the prefabs' left out.
+            foreach (Collider2D wall in Resources.FindObjectsOfTypeAll<Collider2D>())
+            {
+                int layer = wall.gameObject.layer;
+                if (layer != top && layer != bottom || !wall.gameObject.scene.IsValid()) continue;
+                if (wall.GetComponentsInParent<Animator>(true).Length > 0) mover = wall.name + " (Animator)";
+                else if (wall.GetComponentsInParent<Animation>(true).Length > 0) mover = wall.name + " (Animation)";
+                else
+                    foreach (MonoBehaviour script in wall.GetComponentsInParent<MonoBehaviour>(true))
+                        if (script != null && script.GetType().Name != "Diagonal") { mover = wall.name + " (" + script.GetType().Name + ")"; break; }
+                if (mover != null) break;
+            }
+            sceneOff = mover != null;
+            if (sceneOff) Debug.Log("MRB_CROWD cast-reuse off in " + scene + ": a wall can move (" + mover + ")");
         }
 
         public static int Security(Vector2 start, Vector2 end, RaycastHit2D[] results, int layerMask, ref float x, ref float y, ref int left)
         {
-            if (every > 1 && left > 0 && start.x == x && start.y == y)
+            if (every > 1 && !sceneOff && left > 0 && start.x == x && start.y == y)
             {
                 left--;
                 Reused++;

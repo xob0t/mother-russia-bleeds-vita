@@ -119,12 +119,19 @@ namespace MrbCompat
         }
 
         float nextLive, nextReport = 10f;
+        string castScene;
         string liveText = "";
         int frames;
 
         void Update()
         {
             PerfCrowdProfile.FrameStart(true);
+            string scene = Scene();
+            if (scene != castScene || PerfCrowdCast.Recheck)
+            {
+                castScene = scene;
+                PerfCrowdCast.SceneStarted(scene);
+            }
             frames++;
             Alternate();
             if (Time.realtimeSinceStartup >= nextReport)
