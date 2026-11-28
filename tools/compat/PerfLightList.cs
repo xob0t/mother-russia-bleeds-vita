@@ -50,6 +50,7 @@ namespace MrbCompat
         class Target
         {
             public SpriteRenderer renderer;
+            public int id;  // the renderer's instance id (byId's key)
             public MaterialPropertyBlock block;
             public int count = -1;  // lights written; -1 before the first write
             public int[] chosen = new int[8];  // their light instance ids
@@ -221,9 +222,23 @@ namespace MrbCompat
         static void Add(SpriteRenderer renderer)
         {
             if (renderer == null || byId.ContainsKey(renderer.GetInstanceID())) return;
-            Target target = new Target { renderer = renderer, block = new MaterialPropertyBlock(), gameObject = renderer.gameObject, transform = renderer.transform };
+            Target target = new Target { renderer = renderer, id = renderer.GetInstanceID(), block = new MaterialPropertyBlock(), gameObject = renderer.gameObject, transform = renderer.transform };
             targets.Add(target);
-            byId[renderer.GetInstanceID()] = target;
+            byId[target.id] = target;
+        }
+
+        // The targets whose sprite was destroyed go, from the list and from byId (which would keep their property blocks
+        // until the scene changes: in hooks mode every short-lived lit sprite becomes a target).
+        static void PruneTargets()
+        {
+            for (int i = targets.Count - 1; i >= 0; i--)
+            {
+                if (targets[i].renderer != null) continue;
+                Target gone = targets[i];
+                Target listed;
+                if (byId.TryGetValue(gone.id, out listed) && listed == gone) byId.Remove(gone.id);
+                targets.RemoveAt(i);
+            }
         }
 
         static void RefreshTargets(HashSet<Shader> litShaders, float tileSize, bool lazy)
@@ -258,7 +273,7 @@ namespace MrbCompat
                 else
                     Add(renderer);
             }
-            targets.RemoveAll(t => t.renderer == null);
+            PruneTargets();
         }
 
         // The scan's test for one sprite, for the registry: a tile isn't kept (false, dropped); an inactive or unlit
@@ -316,12 +331,12 @@ namespace MrbCompat
             pendingIds.Clear();
             known.Clear();
             pendingCursor = 0;
-            targets.RemoveAll(t => t.renderer == null);
+            PruneTargets();
             foreach (Target target in targets) known.Add(target.renderer.GetInstanceID());
             // Every SpriteRenderer Unity has loaded, inactive ones and those kept over loads too; prefabs and other assets
             // have no valid scene.
             foreach (SpriteRenderer renderer in Resources.FindObjectsOfTypeAll<SpriteRenderer>())
-                if (renderer != null && renderer.gameObject.scene.IsValid()) Consider(renderer, litShaders, tileSize, tiles);
+                if (renderer != null && PerfFind.InLoadedScene(renderer.gameObject)) Consider(renderer, litShaders, tileSize, tiles);
             found.Clear();
             collects++;
             collectMaxMs = System.Math.Max(collectMaxMs, Ms(start));
@@ -338,11 +353,7 @@ namespace MrbCompat
                 if (o == null) continue;  // destroyed since
                 spawnedObjects++;
                 SpriteRenderer sprite = o as SpriteRenderer;
-                if (sprite != null)
-                {
-                    Consider(sprite, litShaders, tileSize, tiles);
-                    continue;
-                }
+                if (sprite != null) Consider(sprite, litShaders, tileSize, tiles);  // and its GameObject's children below
                 GameObject go = o as GameObject;
                 if (go == null)
                 {
@@ -378,7 +389,7 @@ namespace MrbCompat
                 if (pendingCursor >= pending.Count)
                 {
                     pendingCursor = 0;
-                    targets.RemoveAll(t => t.renderer == null);
+                    PruneTargets();
                 }
                 int at = pendingCursor;
                 SpriteRenderer renderer = pending[at];

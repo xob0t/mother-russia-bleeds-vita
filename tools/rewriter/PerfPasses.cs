@@ -278,7 +278,15 @@ partial class MrbRewriter
             }
             foreach (var site in sites)
             {
-                InsertAfter(method.Body.GetILProcessor(), site.Item1, Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Call, site.Item2));
+                // A generic Instantiate<T> whose T is a generic parameter leaves a T on the stack, which takes a box to
+                // pass as an Object; the game has none today.
+                // (the reference's own return type reads !!0 whatever the argument: the argument is what tells)
+                var generic = site.Item1.Operand as GenericInstanceMethod;
+                if (generic != null && generic.GenericArguments[0].ContainsGenericParameter)
+                    InsertAfter(method.Body.GetILProcessor(), site.Item1, Instruction.Create(OpCodes.Dup),
+                                Instruction.Create(OpCodes.Box, generic.GenericArguments[0]), Instruction.Create(OpCodes.Call, site.Item2));
+                else
+                    InsertAfter(method.Body.GetILProcessor(), site.Item1, Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Call, site.Item2));
                 if (site.Item2 == instantiated) instantiates++;
                 else adds++;
             }

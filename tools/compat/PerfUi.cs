@@ -404,11 +404,19 @@ namespace MrbCompat
         static readonly int costCanvasRoot = PerfCost.Id("PerfUi canvas root test"), costCanvasLoader = PerfCost.Id("PerfUi canvas loader test"),
             costCanvasNamed = PerfCost.Id("PerfUi canvas name test"), costCanvasScore = PerfCost.Id("PerfUi canvas score test");
 
-        static bool UnderLoader(Transform t)
+        // Kept per canvas while its parent stays the same (each name read is a new string, and the GC is held).
+        static readonly Dictionary<int, KeyValuePair<int, bool>> loaderParents = new Dictionary<int, KeyValuePair<int, bool>>();
+
+        static bool UnderLoader(Transform canvas)
         {
-            for (; t != null; t = t.parent)
-                if (t.name == "_Loader") return true;
-            return false;
+            int id = canvas.GetInstanceID(), parentId = canvas.parent != null ? canvas.parent.GetInstanceID() : 0;
+            KeyValuePair<int, bool> known;
+            if (loaderParents.TryGetValue(id, out known) && known.Key == parentId) return known.Value;
+            bool under = false;
+            for (Transform t = canvas; t != null && !under; t = t.parent) under = t.name == "_Loader";
+            if (loaderParents.Count > 4096) loaderParents.Clear();
+            loaderParents[id] = new KeyValuePair<int, bool>(parentId, under);
+            return under;
         }
 
         int LoaderOverlay(List<string> names)

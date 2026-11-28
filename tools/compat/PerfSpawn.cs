@@ -208,17 +208,54 @@ namespace MrbCompat
                 Object o = made[i];
                 if (o == null) continue;
                 Component component = o as Component;
-                if (component != null && type.IsInstanceOfType(component))
-                {
-                    Keep(component);
-                    continue;
-                }
+                if (component != null && type.IsInstanceOfType(component)) Keep(component);  // and its GameObject's below
                 GameObject go = o as GameObject ?? (component != null ? component.gameObject : null);
                 if (go == null) continue;
                 foreach (Component c in go.GetComponentsInChildren(type, true)) Keep(c);
             }
             if (made.Count > 0 || (frame & 63) == 0) Prune();
+            if (Checking) Check();
             return items;
+        }
+
+        // -mrb-scans check: the registries in use, and each call compared with FindObjectsOfType (the active objects):
+        // an active component the search finds that the registry doesn't hold counts as missing (the first ones named,
+        // with their scene). MRB_SCANS check <type>: N checks, M missing, every 20 checks.
+        static int checkState;
+        int checks, missing, missingLogged;
+
+        static bool Checking
+        {
+            get
+            {
+                if (checkState == 0) checkState = Flag("-mrb-scans") == "check" ? 1 : 2;
+                return checkState == 1;
+            }
+        }
+
+        void Check()
+        {
+            checks++;
+            foreach (Object o in Object.FindObjectsOfType(type))
+            {
+                Component c = o as Component;
+                if (c == null || ids.Contains(c.GetInstanceID())) continue;
+                missing++;
+                if (missingLogged++ < 10)
+                    Debug.Log("MRB_SCANS check " + type.Name + " missing: " + c.name + " (root " + c.transform.root.name + ", scene '" + c.gameObject.scene.name +
+                              "' valid " + c.gameObject.scene.IsValid() + ")");
+            }
+            if (checks % 20 == 0) Debug.Log("MRB_SCANS check " + type.Name + ": " + checks + " checks, " + missing + " missing, " + items.Count + " held");
+        }
+
+        static bool probed;
+
+        // A scene object, not an asset or a prefab: in a loaded scene, or in the scene Unity 5.3 keeps
+        // DontDestroyOnLoad objects in.
+        public static bool InLoadedScene(GameObject go)
+        {
+            UnityEngine.SceneManagement.Scene scene = go.scene;
+            return scene.IsValid() || scene.name == "DontDestroyOnLoad";
         }
 
         void Keep(Component c)
@@ -250,10 +287,22 @@ namespace MrbCompat
             foreach (Object o in Resources.FindObjectsOfTypeAll(type))
             {
                 Component c = o as Component;
-                if (c == null || !c.gameObject.scene.IsValid()) continue;  // assets and prefabs
+                if (c == null || !InLoadedScene(c.gameObject)) continue;  // assets and prefabs
                 Keep(c);
             }
             Collects++;
+            if (Checking && !probed)
+            {
+                // What scene Unity 5.3 gives the objects kept over loads (DontDestroyOnLoad), once.
+                probed = true;
+                foreach (string name in new[] { "_Global", "_Soundbank", "Player1", "MrbPerfLights" })
+                {
+                    GameObject go = GameObject.Find(name);
+                    if (go != null)
+                        Debug.Log("MRB_SCANS probe " + name + ": scene '" + go.scene.name + "' valid " + go.scene.IsValid() + " loaded " + go.scene.isLoaded +
+                                  " buildIndex " + go.scene.buildIndex + ", id " + go.GetInstanceID());
+                }
+            }
             PerfCost.Stop(label, start);
         }
     }
