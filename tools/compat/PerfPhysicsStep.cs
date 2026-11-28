@@ -56,6 +56,16 @@ namespace MrbCompat
         const float GameMaxDelta = 0.33333334f, GameFixed = 0.02f;
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         static PerfPhysicsStep instance;
+        // PerfCrowd's -mrb-crowd-hz (measurement A/B, docs/perf.md "Crowds"): a fixed rate in every scene, over -mrb-fixed-hz.
+        static int forcedHz;
+
+        public static void ForceHz(int hz)
+        {
+            hz = hz > 0 ? hz : 0;
+            if (hz == forcedHz) return;
+            forcedHz = hz;
+            if (instance != null) instance.Apply("crowd hz");
+        }
         static readonly string[] Flags = { "-mrb-max-steps", "-mrb-fixed-hz", "-mrb-physics-iter", "-mrb-fixed-idle", "-mrb-fixed-cache", "-mrb-idle-sleep", "-mrb-late-idle", "-mrb-anim-idle", "-mrb-update-idle", "-mrb-fixed-hz-scenes", "-mrb-knock-test", "-mrb-fixed-profile" };
 
         // The settings: 0 / null = the game's.
@@ -160,7 +170,7 @@ namespace MrbCompat
         {
             try
             {
-                Time.fixedDeltaTime = fixedHz > 0 && SceneListed() ? 1f / fixedHz : GameFixed;
+                Time.fixedDeltaTime = forcedHz > 0 ? 1f / forcedHz : fixedHz > 0 && SceneListed() ? 1f / fixedHz : GameFixed;
                 stepScale = Time.fixedDeltaTime == GameFixed ? 1f : Time.fixedDeltaTime / GameFixed;
                 Time.maximumDeltaTime = maxSteps > 0 ? maxSteps * Time.fixedDeltaTime : GameMaxDelta;
                 if (gameVelocityIterations < 0)

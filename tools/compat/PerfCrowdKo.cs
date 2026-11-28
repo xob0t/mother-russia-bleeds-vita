@@ -8,6 +8,9 @@ using UnityEngine;
 //   shadows   the SpriteRenderers of the ShadowMaker objects (every character's and weapon's shadow)
 //   bodies    the SpriteRenderers of characters (as anims)
 //   hints     the Canvases under a PlayerHint (the hint bubble every character and weapon carries)
+//   decor     the animated decor's behaviours (AnimatedSprite, AnimatedBackgroundSprite, WiggleObject, RotatingLight,
+//             BlinkingLight, RotatingSpot): their work and the engine's call into each
+//   audio     every AudioManager (one per character)
 // What it switched off is looked for again every second (new characters) and switched back on when the set changes.
 namespace MrbCompat
 {
@@ -79,6 +82,14 @@ namespace MrbCompat
                 {
                     if (Has("shadows") && r.GetComponent("ShadowMaker") != null) Off(r);
                     else if (Has("bodies") && IsCharacter(r)) Off(r);
+                }
+            if (Has("decor") || Has("audio"))
+                foreach (MonoBehaviour b in Object.FindObjectsOfType<MonoBehaviour>())
+                {
+                    string name = b.GetType().Name;
+                    if (Has("decor") && (name == "AnimatedSprite" || name == "AnimatedBackgroundSprite" || name == "WiggleObject" || name == "RotatingLight" ||
+                                         name == "BlinkingLight" || name == "RotatingSpot")) Off(b);
+                    else if (Has("audio") && name == "AudioManager") Off(b);
                 }
             if (Has("hints"))
                 foreach (Canvas c in Object.FindObjectsOfType<Canvas>())

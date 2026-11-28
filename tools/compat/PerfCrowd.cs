@@ -19,6 +19,8 @@ using UnityEngine;
 //                               (PerfCrowdSleep.cs).
 //   -mrb-crowd-ko <a,b,...>|none  measurement: switches parts of a crowd frame off (PerfCrowdKo.cs), to see what
 //                               they cost; breaks the look and the UI. Use with -mrb-crowd-alt.
+//   -mrb-crowd-hz <hz>|game     measurement: the fixed step at hz in every scene (PerfPhysicsStep.ForceHz), for an A/B of
+//                               the step count under load.
 //   -mrb-crowd-profile <s>      measurement: every s seconds MRB_CROWD_PROF, the engine calls made from the game's
 //                               character, weapon and AI code and the physics callbacks, by caller and callee
 //                               (PerfCrowdProfile.cs).
@@ -38,7 +40,7 @@ namespace MrbCompat
     public class PerfCrowd : MonoBehaviour
     {
         static bool installed;
-        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-cast-reuse", "-mrb-crowd-sleep", "-mrb-crowd-ko", "-mrb-crowd-profile", "-mrb-crowd-alt" };
+        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-cast-reuse", "-mrb-crowd-sleep", "-mrb-crowd-ko", "-mrb-crowd-hz", "-mrb-crowd-profile", "-mrb-crowd-alt" };
 
         // The settings; null = not given (start: the PS Vita default).
         sealed class Settings
@@ -48,9 +50,10 @@ namespace MrbCompat
             public string XfSame = "game";
             public int CastReuse;
             public string Ko = "";
+            public int Hz;
             public string Text()
             {
-                return "anim-hash=" + AnimHash + " weapon-rest=" + (WeaponRest > 1 ? WeaponRest.ToString() : "game") + " xf-same=" + XfSame + " cast-reuse=" + (CastReuse > 1 ? CastReuse.ToString() : "game") + (Ko.Length > 0 ? " ko=" + Ko : "");
+                return "anim-hash=" + AnimHash + " weapon-rest=" + (WeaponRest > 1 ? WeaponRest.ToString() : "game") + " xf-same=" + XfSame + " cast-reuse=" + (CastReuse > 1 ? CastReuse.ToString() : "game") + (Ko.Length > 0 ? " ko=" + Ko : "") + (Hz > 0 ? " hz=" + Hz : "");
             }
         }
 
@@ -96,7 +99,7 @@ namespace MrbCompat
         static Settings Read(string[] words, Settings from, bool start)
         {
             bool vita = Platform.Vita;
-            var s = new Settings { AnimHash = from.AnimHash, WeaponRest = from.WeaponRest, XfSame = from.XfSame, CastReuse = from.CastReuse, Ko = from.Ko };
+            var s = new Settings { AnimHash = from.AnimHash, WeaponRest = from.WeaponRest, XfSame = from.XfSame, CastReuse = from.CastReuse, Ko = from.Ko, Hz = from.Hz };
             string anim = Value(words, "-mrb-anim-hash") ?? (start ? (vita ? "on" : "game") : null);
             if (anim != null) s.AnimHash = anim == "on" ? "on" : "game";
             string rest = Value(words, "-mrb-weapon-rest") ?? (start ? (vita ? "4" : "game") : null);
@@ -108,6 +111,8 @@ namespace MrbCompat
             if (cast != null) s.CastReuse = int.TryParse(cast, out n) && n > 1 ? n : 0;
             string ko = Value(words, "-mrb-crowd-ko");
             if (ko != null) s.Ko = ko == "none" ? "" : ko;
+            string hz = Value(words, "-mrb-crowd-hz");
+            if (hz != null) s.Hz = int.TryParse(hz, out n) && n > 0 ? n : 0;
             return s;
         }
 
@@ -118,6 +123,7 @@ namespace MrbCompat
             PerfCrowdWeapon.Configure(s.WeaponRest);
             PerfCrowdCast.Configure(s.CastReuse);
             PerfCrowdKo.Set(s.Ko);
+            PerfPhysicsStep.ForceHz(s.Hz);
         }
 
         static void Apply(Settings s, string why)
@@ -177,7 +183,8 @@ namespace MrbCompat
                 liveText = text;
                 string[] words = text.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
                 if (Array.IndexOf(words, "-mrb-anim-hash") < 0 && Array.IndexOf(words, "-mrb-weapon-rest") < 0 && Array.IndexOf(words, "-mrb-xf-same") < 0 &&
-                    Array.IndexOf(words, "-mrb-cast-reuse") < 0 && Array.IndexOf(words, "-mrb-crowd-ko") < 0) return;
+                    Array.IndexOf(words, "-mrb-cast-reuse") < 0 && Array.IndexOf(words, "-mrb-crowd-ko") < 0 &&
+                    Array.IndexOf(words, "-mrb-crowd-hz") < 0) return;
                 current = Read(words, current, false);
                 altBase = null;
                 Apply(current, "live (perf.txt)");
