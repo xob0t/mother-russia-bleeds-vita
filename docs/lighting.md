@@ -303,7 +303,7 @@ And the picture is the same: `-mrb-light-ab` screenshots of the same frozen mome
   - Tiles (`-mrb-light-tiles 6` or `4`, which give each part of a wall its own 4) render wrong in Vita3K: the chandelier and the neon sign blow out, with list8 as well. Left off.
   - In 8-1 every option is within the noise.
   - **The owner chose `list` for 5-2** (2026-11-28): `-mrb-scene-lit 5-2=list,7-3=list8,8-1=list8` is the default. It runs 51-53 fps against 40 with `list8` in the same stretches, and 49.8 (p10 37.4, 16% missed) over 170 s of the level on another run of the bot (`l8fin-sweep`). Before (list8) and after (`list`) at the same moment: `docs/img/list8/52-list8-vs-list.jpg`. 7-3 and 8-1 stay on `list8`. onepass (about +19 fps, much darker) stays an option.
-- **The sprite scan.** `FindObjectsOfType<SpriteRenderer>` takes 7.5-8.5 ms once a second in both levels and both versions (`refresh max ... (find ...)` in the stats line): one long frame a second. Finding new lit sprites another way (from the game's `Instantiate` and `SetActive` calls) is the next step.
+- **The sprite scan.** `FindObjectsOfType<SpriteRenderer>` takes 7.5-8.5 ms once a second in both levels and both versions (`refresh max ... (find ...)` in the stats line): one long frame a second. Done 2026-11-28: `-mrb-list-find hooks` (the default) keeps a registry of the scene's sprites, fed by the rewriter's hooks on the game's `Instantiate` and `AddComponent`, with the same lists (docs/perf.md, "Searches of the scene").
 
 **Look** (Vita3K, the repro's 5-2-like room: a screen-wide wall with 10 Important point-light pairs and 5 spots; `work/lighttest/shots/compare/list-spots52.png`: game, onepass / list8, list, all with tiles 6):
 
@@ -424,6 +424,7 @@ Console, build 21, ARM 444 / GPU 222 MHz, Level 5-2 (frames per second):
 In Level 4-3 the lighting makes no difference (CPU-bound, uGUI layout), and 5-5 stays at 5-7 fps whatever the lighting (CPU-bound by fixed steps).
 So the PS Vita defaults are `-mrb-lit onepass`, `-mrb-light-baked off` and `-mrb-light-min 0.001`, with `-mrb-scene-lit 5-2=list,7-3=list8,8-1=list8` for the rooms of many lights (`5-2=list8` until 2026-11-28) (above), tiles off.
 `-mrb-lit game` (with baked off) is the game's look at the game's cost.
+In Level 8-5 onepass also lights its four range-100 lights per vertex (`-mrb-lit-far 8-5=20`, from 2026-11-28; `off` gives them their per-pixel lighting back): docs/perf.md, "Level 8-5".
 
 **What onepass changes, level by level** (Vita3K, the installed full game, baked off, `game` and `onepass` switched live through `lights.txt` a few seconds apart; `work/lighttest/shots/levels/<level>/ab.png`, `game` left and `onepass` right, two pairs each):
 

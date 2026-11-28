@@ -731,7 +731,7 @@ Target 2 above. Details, flags and the shader costs: docs/lighting.md, "Cheaper 
 - **The sweep's 45 fps for 5-2** measured only its first 75 s. Past the light opening, the room with its 24 moving spots runs ~30 ms frames with list8, old or new.
 - **The exact changes don't move 5-2's frame rate.** They save 1.5 ms of GPU wait and 0.3 ms of `late` there, but don't get its ~23 ms of work under one vsync.
 - **7-3 isn't held back by its lighting.** Render takes 7 ms and update 6.8 ms there.
-- **The sprite scan** (`FindObjectsOfType<SpriteRenderer>`, once a second) takes 7.5-8.5 ms in every list level: one long frame a second.
+- **The sprite scan** (`FindObjectsOfType<SpriteRenderer>`, once a second) takes 7.5-8.5 ms in every list level: one long frame a second. (Replaced 2026-11-28 by a registry: "Searches of the scene" below.)
 - **Same-picture checks.**
   - `-mrb-list-verify` found 0 differing lists in 111 657 checks.
   - `-mrb-light-ab` frozen-moment pairs, new against old, differ by at most 1/255 (`docs/img/list8/`).
