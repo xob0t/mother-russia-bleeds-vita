@@ -55,6 +55,8 @@ using Stopwatch = System.Diagnostics.Stopwatch;
 //        game's call. Its Single load of the Loading scene is synchronous, and a synchronous load in Unity 5.3 waits
 //        for every queued asynchronous one, so START froze the menu for what was left of them. At most
 //        30 s (HoldLimit). PS Vita default: on.
+//   -mrb-load-hold-min <s>    a test: every LoadLevel from the menu is held at least s seconds (with -mrb-load-hold
+//        on), reading or not, to check the menu while held.
 //   -mrb-load-cams on|game    canvases let go of destroyed cameras (ClearDeadCameras, DestroyCamera below).
 //        PS Vita default: on.
 //   -mrb-load-warmup on|off   Shader.WarmupAllShaders() when the new scene has woken, behind the loading screen.
@@ -95,6 +97,7 @@ namespace MrbCompat
         static bool hold, holding, resuming;
         static double heldFrom = -1;
         const float HoldLimit = 30f;
+        static float holdMin;
         // -mrb-load-resident-delay <s>: boot's loads start this long after the menu's first frame. Started on the next
         // frame (0), they froze the title screen 8.5 s: something in the menu's second frame loads synchronously and
         // waited for PlayerUI (8.5-8.9 s of the 12 s). 5 s later the title, START and STORY ran with no frame over
@@ -147,6 +150,7 @@ namespace MrbCompat
                 residentMode = Platform.Value("-mrb-load-resident") ?? (Platform.Vita ? "boot" : "off");
                 hold = (Platform.Value("-mrb-load-hold") ?? (Platform.Vita ? "on" : "game")) == "on";
                 cams = (Platform.Value("-mrb-load-cams") ?? (Platform.Vita ? "on" : "game")) == "on";
+                holdMin = DiagFlags.Number("-mrb-load-hold-min", 0f);
                 float delay;
                 if (float.TryParse(Platform.Value("-mrb-load-resident-delay") ?? "", NumberStyles.Float, CultureInfo.InvariantCulture, out delay) && delay >= 0f)
                     residentDelay = delay;
@@ -204,14 +208,15 @@ namespace MrbCompat
                 // once per LoadLevel, held or not (it was a hook of LoadLevel's own before).
                 Characters.TestBot(scene);
                 Characters.Trim(current, scene ?? "");
-                if (!hold || runner == null || !(Characters.Reading || residentsReading)) return false;
+                bool test = holdMin > 0f && current == "Menu";
+                if (!hold || runner == null || !(Characters.Reading || residentsReading || test)) return false;
                 holding = true;
                 heldFrom = Now;
                 heldScene = scene;
                 heldWithLoading = withLoading;
                 Debug.Log("MRB_LOADT t=" + F(Time.realtimeSinceStartup, 2) + " hold " + Name(current) + " -> " + Name(scene) + ": waiting for " +
                           (Characters.Reading ? "the fighters' preload" : "") + (Characters.Reading && residentsReading ? " and " : "") +
-                          (residentsReading ? "the resident loads" : "") + Memory());
+                          (residentsReading ? "the resident loads" : "") + (test ? " (test: at least " + F(holdMin, 1) + " s)" : "") + Memory());
                 runner.StartCoroutine(HoldThenLoad());
                 return true;
             }
@@ -243,8 +248,8 @@ namespace MrbCompat
 
         static IEnumerator HoldThenLoad()
         {
-            float until = Time.realtimeSinceStartup + HoldLimit;
-            while ((Characters.Reading || residentsReading) && Time.realtimeSinceStartup < until) yield return null;
+            float until = Time.realtimeSinceStartup + HoldLimit, least = Time.realtimeSinceStartup + (current == "Menu" ? holdMin : 0f);
+            while ((Characters.Reading || residentsReading || Time.realtimeSinceStartup < least) && Time.realtimeSinceStartup < until) yield return null;
             Debug.Log("MRB_LOADT t=" + F(Time.realtimeSinceStartup, 2) + " hold done after " + Ms(Now - heldFrom) + " ms" +
                       (Characters.Reading || residentsReading ? " (limit reached, still reading)" : ""));
             holding = false;
