@@ -52,7 +52,7 @@ using UnityEngine;
 //   -mrb-lit-far <range>|<scene=range,...>|off
 //                                onepass: point and spot lights whose range is past this are lit per vertex instead of
 //                                per pixel (MrbLit.cginc _MrbFarK); a sprite with no nearer light among its first four
-//                                skips the per-pixel lighting
+//                                skips the per-pixel lighting. PS Vita default DefaultLitFar (8-5=20); off: all per pixel
 //   -mrb-list-find hooks|scan|check
 //                                how new lit sprites are found (PerfLightList.cs). hooks (default): a registry of the
 //                                scene's sprites, collected once a scene and fed by the rewriter's Instantiate and
@@ -105,6 +105,7 @@ namespace MrbCompat
         // (2-2 was in it: its sprites get at most 9 point and spot lights, which onepass nearly covers, and its fires
         // flicker every frame; the console ran it at 12.5 fps with list8. docs/lighting.md.)
         public const string DefaultSceneLit = "5-2=list,7-3=list8,8-1=list8";
+        public const string DefaultLitFar = "8-5=20";
         readonly HashSet<Shader> litShaders = new HashSet<Shader>();
         string lit = "game";  // settings.lit, or the scene's override
         const string TintShader = "Sprites/Pixel-Tint - Diffuse";
@@ -154,7 +155,10 @@ namespace MrbCompat
             public string listFind = "hooks";
             // -mrb-lit-far: per scene (like -mrb-scene-lit) or for all, the range past which onepass lights a point or
             // spot light per vertex instead of per pixel.
-            public string litFar = "";
+            // 8-5 (Nekro's throne room): its four range-100 FireLight 5s light every lit pixel of the room, and the GPU
+            // limits the level (console 2026-11-28: 34 fps; per vertex, 51-53; 2-9% of the pixels change by more than
+            // 8/255, the floor's edges a little darker). docs/perf.md.
+            public string litFar = DefaultLitFar;
             public string listSkip = "on";
             public float shadowDistance = -1f;
             public string[] words = new string[0];  // all of them, for DiagLights
