@@ -700,6 +700,7 @@ Ranked by the expected fps gain where the frame is short of 60, against effort a
 - Evidence: the stall sample above, and the `after` frames of the 11 loads.
 - Plan: in `Characters`, keep the last chosen fighter's prefab (and spawn prefab) when going back to the menu, and release it only when another fighter is chosen or memory runs short. Start `Preload` at the character selection instead of after LoadSceneAsync.
 - A/B: a flag `-mrb-chars-keep on|off`, over a two-scene sweep (`-mrb-sweep 15 -mrb-sweep-list 2-1,1-1 -mrb-load-trace`), comparing the second load's `after_ms`.
+- Done 2026-11-28: see "Starting a level from the menu without the frozen frame" below.
 
 Not ranked higher:
 - the Menu's 12.4 ms of prerender (54.5 fps, but only in the menus);
@@ -708,3 +709,43 @@ Not ranked higher:
 - 6-1 (55 fps; not split in this session).
 
 At the end of the session the console was left with the game closed, args.txt empty, lights.txt and perf.txt removed (perf.py does this) and the device lock released.
+
+## Starting a level from the menu without the frozen frame (2026-11-28, console .151)
+
+Ranked target 5. Every START from the menu froze the screen for 7-10 s, and a return to the menu read the fighter again from the memory card.
+Four PS Vita defaults, each with `game` for the original behavior (PerfLoad.cs, Characters.cs):
+- `-mrb-chars-keep on`: the chosen fighters' prefabs stay over the menu. A level started from the menu drops only the ones no player chose (`Characters.Trim`), before its Single load unloads them. Before, `Release` dropped them at the menu's awake, but the assets stayed in memory until START's Single load anyway, so the menu holds no more than before for the same fighter.
+- `-mrb-chars-early on`: the preload starts when a fighter is confirmed (`Menu.ValidatePlayer`, bots too), so it reads while the player picks a syringe.
+  A finished `ResourceRequest` doesn't keep its asset through `UnloadUnusedAssets`. The first build without the fix unloaded the preloaded fighter at START and read it again synchronously at PRESS START (`loaded SergueiPrefab in 8743 ms`). `Characters.Settle` now moves finished preloads to the loaded prefabs before `LoadLevel`'s Single load.
+- `-mrb-load-hold on`: `GameManager.LoadLevel` waits, with frames running, while the port's own background loads still read (the fighters' preloads, boot's resident loads), then makes the game's call again (`PerfLoad.Hold`, at most 30 s). START's synchronous load of the Loading scene would otherwise wait for them with the menu frozen. The load's times count from the game's first call.
+- `-mrb-load-cams on`: a camera-space canvas whose camera was destroyed makes Unity look the camera up in the PersistentManager every frame. That lookup waits for the loading lock (the 2026-11-27 stall sample: `UI::Canvas::UpdateCanvasRectTransform -> PPtr<Camera> -> PersistentManager::ReadObject -> Mutex::Lock`). Such references become null on the Loading scene's Awake and when GameLoader destroys `LoadingCamera` (`SkipPanel` and `LoadingPanel` let go of it). A canvas with a null or a destroyed camera draws as an overlay either way, so nothing on screen changes.
+- Measurement aid `-mrb-load-press`: the loading screen's PRESS START goes by as soon as it shows, so START-to-control leaves out the tester's reaction. `-mrb-stall-from loading` samples a long loading-screen frame.
+
+Measured on build 574822f (`mrb-vita-20261127-1057-ee9934c2.vpk`, from before master's 2026-11-27 afternoon merges), ARM 444, no screenshots.
+Each run uses the real menu flow by presses (`work/sp/keep/flowS.sh`): boot, title START, STORY, Tutorial, join, fighter, syringe, START. Then about 35 s of play, pause, RETURN TO MENU, YES, and the level select again; four starts per run. Start 1 is the first after boot, start 2 has the same fighter, start 3 switches to Boris, and start 4 goes back to Serguei.
+"Control" is the level's `MRB_START` (InitStart), timed from the game's `LoadLevel` call (the menu's START is 0.5 s earlier: `Menu.LaunchGame` waits that long). "Frozen" is the longest frame (MRB_HITCH) from the call to 2 s after control.
+`work/sp/keep/analyze.py` reads the logs.
+
+| Run | flags | start 1 control / frozen | start 2 (same fighter) | start 3 (other fighter) | start 4 (back) |
+|---|---|--:|--:|--:|--:|
+| sg1 | all four `game` | 17.3 / 9.8 | 15.9 / 7.1 | 16.4 / 7.8 | 15.9 / 7.1 |
+| sg2 | all four `game` | 17.3 / 9.9 | 15.9 / 7.2 | 16.4 / 7.5 | 15.9 / 7.2 |
+| sd1 | defaults | 9.4 / 2.2 | 8.5 / 2.3 | 8.8 / 2.1 | 8.5 / 2.2 |
+| sd2 | defaults | 9.4 / 2.2 | 8.4 / 2.3 | 8.9 / 2.3 | 8.4 / 2.1 |
+
+- START to control: 15.9-17.3 s before, 8.4-9.4 s after. The longest frozen frame: 7.1-9.9 s before, 2.1-2.3 s after.
+- Before, every later start loaded the fighter behind the level and froze 7-8 s at control (`loaded SergueiPrefab in 1805 ms (preload still running: waited)` after the lock wait). After, the fighter was preloaded at selection and finished before START, so `LoadLevel` never had to hold. The fighter not chosen was dropped before the load (`dropped SergueiPrefab, SergeiSpawnPrefab (not chosen)`).
+- Memory: the lowest free memory on the menu was 175-185 MB main / 41-44 MB CDRAM before. After, it was 169-181 MB main / 10-30 MB CDRAM; the lowest figure is when the old and the new fighter are both loaded on the menu, until START. In the level's first 20 s it was 177-188 MB main after, against 177-186 MB before.
+- What is left: two frames of about 2.2 s per load on the loading screen, both between one frame's end and the next Update, so no script runs in them. In the first, progress jumps from about 0.45 to 0.9 as Unity integrates the scene's objects. In the second, free CDRAM drops from about 24 to 5 MB: the level's textures are created on the main thread. The load's scripts take 0.6 s in all (`GameManager.Awake` 592 ms). Only less to load (textures) shortens those frames.
+- With a bot (`work/sp/keep/flowB.sh`, `-mrb-players coop`: Sergei and an Ivan bot added with Triangle, started twice): before (`bg1`), 25.5 s and 21.8 s to control with frozen frames of 15.4 s and 13.0 s. After (`bd1`), 9.5 s and 8.5 s with 2.3 s and 2.2 s, and the census showed `players=SERGEI,IVAN(bot)` with only those two fighters' textures. The level's lowest free main memory with the two fighters was 161-172 MB before and 164-165 MB after; the menu's CDRAM went down to 9.7 MB with both preloaded.
+- Vita3K (instance 35, the build retitled MRBK00001), driven by presses:
+  - Sergei with an Ivan bot (`-mrb-players coop`): `players=SERGEI,IVAN(bot)`, both HUDs, only the two fighters' textures loaded.
+  - After a return, Natasha with a Sergei bot: Ivan dropped (`IVAN=0/0.0MB` in the census), Sergei kept, Natasha preloaded at selection.
+  - The hold, with START timed into the resident loads (`-mrb-load-resident-delay 90`): `hold Menu -> Tutorial: waiting for the resident loads`, `hold done after 1761 ms`. The menu ran at about 30 fps meanwhile (frames of 73 ms at most), then the level loaded and started.
+  - No exception, no second player, no missing asset in any run.
+- VERSUS can't be reached on the mode carousel by presses: the shipped `Menu.SwitchGameMode` moves two places per press (a loop of 2 in its IL), and `game_modes` has 4 entries. So right and left from STORY both give SURVIVAL, and VERSUS (index 1) is never selected. That is the game's code, not changed here. The bot runs use `-mrb-players coop` in STORY.
+
+Console installs and syncs for these runs (every run syncs the build first from a copy of `builds/mrb-vita`, since other agents install between runs):
+- 2026-11-27 09:27-09:29 sync, then 09:43-09:56 install of 3af4456 (`mrb-vita-20261127-0909-62f7d3d3.vpk`): the exploration runs, which found the Settle bug.
+- Syncs of 574822f (`mrb-vita-20261127-1057-ee9934c2.vpk`): 11:03-11:05, 11:42, 13:39-13:41, 17:11-17:16 (sg1), 21:11-21:18 (sd1), 23:09-23:15 (sd2), 2026-11-28 00:30-00:37 (sg2), 02:21-02:28 (bd1), 03:38-03:44 (bg1).
+At the end the console was left with the game closed, args.txt empty and the device lock released.
