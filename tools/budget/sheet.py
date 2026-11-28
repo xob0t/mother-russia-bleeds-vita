@@ -35,6 +35,8 @@ RECT_BLOCK = re.compile(
     r'(\n      pivot: \{x: )(' + NUM + r')(, y: )(' + NUM + r')(\})'
 )
 EDGE = 1e-3  # texels: a rect edge closer than this to a texel boundary is on it
+BLOCK = 4  # DXT's block: a repacked halved sheet's sprites each start on one, and no block holds two (block_pack)
+GUTTER = 1  # transparent texels at least between two repacked halved sprites: bilinear filtering's reach
 ALIGNMENT_PIVOTS = {
     0: (0.5, 0.5), 1: (0, 1), 2: (0.5, 1), 3: (1, 1), 4: (0, 0.5), 5: (1, 0.5), 6: (0, 0), 7: (0.5, 0), 8: (1, 0),
 }
@@ -101,7 +103,7 @@ def _pot(x):
     return 1 << max(0, (int(math.ceil(x)) - 1).bit_length())
 
 
-def _shelf(sizes, width):
+def _shelf(sizes, width, gap=1):
     order = sorted(range(len(sizes)), key=lambda i: (-sizes[i][1], -sizes[i][0]))
     pos = [None] * len(sizes)
     x = y = row = used = 0
@@ -110,8 +112,8 @@ def _shelf(sizes, width):
         if x + w > width:
             y, x, row = y + row, 0, 0
         pos[i] = (x, y)
-        x, row = x + w + 1, max(row, h + 1)
-        used = max(used, x - 1)
+        x, row = x + w + gap, max(row, h + gap)
+        used = max(used, x - gap)
     return pos, (used, y + row)
 
 
@@ -133,7 +135,60 @@ def best_pack(sizes):
     return best[1], best[2]
 
 
-def transform_texture(image, meta: str, plan, name: str | None = None):
+def _up(v):
+    return -(-v // BLOCK) * BLOCK
+
+
+def _block_shelf(sizes, order, width):
+    """Shelf packing in texels: each box starts on a block, the next one at least GUTTER past it, on the next
+    block; a box fits a row when it ends within `width`."""
+    pos = [None] * len(sizes)
+    x = y = row = 0
+    for i in order:
+        w, h = sizes[i]
+        if x and x + w > width:
+            y, x, row = _up(y + row + GUTTER), 0, 0
+        pos[i] = (x, y)
+        x, row = _up(x + w + GUTTER), max(row, h)
+    return pos
+
+
+def _orders(sizes):
+    """The box orders block_pack tries: by height, by width, by area (largest first), without repeats."""
+    keys = ((lambda s: (-s[1], -s[0])), (lambda s: (-s[0], -s[1])), (lambda s: (-s[0] * s[1], -s[1])))
+    return sorted({tuple(sorted(range(len(sizes)), key=lambda i, k=k: k(sizes[i]))) for k in keys})
+
+
+def block_pack(sizes):
+    """Shelf packing for DXT sheets (the halved painted art): every (w, h) box starts on a BLOCK-texel boundary,
+    and the next one starts on the first boundary at least GUTTER texels past its end. So no DXT block holds texels
+    of two boxes, and between two boxes there are at least GUTTER transparent texels (bilinear filtering reads half
+    a texel past a rect's edge). Tried in rows and in columns, in three orders (by height, width, area), at each
+    power-of-two width: the one whose power-of-two extent is smallest, then squarest. Returns (positions, (width,
+    height)), the extent the boxes' own (no gutter past the last ones: the texture's edge clamps)."""
+    best = None
+    for transposed in (False, True):
+        ss = [(h, w) for w, h in sizes] if transposed else list(sizes)
+        for order in _orders(ss):
+            for p in range(2, 13):  # 4 .. 4096 texels
+                width = 1 << p
+                if width < max(w for w, _ in ss):
+                    continue
+                pos = _block_shelf(ss, order, width)
+                if transposed:
+                    pos = [(y, x) for x, y in pos]
+                ext = (max(x + w for (x, _), (w, _) in zip(pos, sizes, strict=True)),
+                       max(y + h for (_, y), (_, h) in zip(pos, sizes, strict=True)))
+                key = (_pot(ext[0]) * _pot(ext[1]), max(_pot(ext[0]), _pot(ext[1])), ext[0] * ext[1])
+                if best is None or key < best[0]:
+                    best = (key, pos, ext)
+    return best[1], best[2]
+
+
+def transform_texture(image, meta: str, plan, name: str | None = None, repack: bool | None = None):
+    """repack: for a halved (painted) sheet, None repacks it when that gives a smaller power-of-two texture (or two
+    widened rects would overlap); False keeps it in place unless they overlap (the layout before 2026-11-28, which
+    tools/budget/repacktest.py compares the repacked sheets with); True always repacks."""
     from PIL import Image
 
     k = plan.prescale
@@ -144,7 +199,10 @@ def transform_texture(image, meta: str, plan, name: str | None = None):
     if k > 1 and 'pixel art' in plan.reason:
         small, meta = _per_sprite(a, meta, k)
     elif k > 1 and RECT_BLOCK.search(meta):
-        small, meta = _per_sprite(a, meta, k, painted=True, extent=(-(-w // k), -(-h // k)))
+        if repack is None:
+            # a mipmapped texture's smaller levels would blend a neighbour across the gutter: in place
+            repack = None if not re.search(r'^    enableMipMap: 1$', meta, re.M) else False
+        small, meta = _per_sprite(a, meta, k, painted=True, extent=(-(-w // k), -(-h // k)), repack=repack)
     elif k > 1:
         gh, gw = -(-h // k) * k, -(-w // k) * k
         grid = np.zeros((gh, gw, 4), np.uint8)
@@ -168,7 +226,7 @@ def transform_texture(image, meta: str, plan, name: str | None = None):
     return Image.fromarray(np.ascontiguousarray(np.flipud(out)), 'RGBA'), meta
 
 
-def _per_sprite(a, meta, k, painted=False, extent=None):
+def _per_sprite(a, meta, k, painted=False, extent=None, repack=None):
     """Each sprite cut out on its own and reduced by k, in place or repacked.
 
     Pixel art: on its own k x k grid (_grid_offset), each block one texel, alpha over the texels inside the rect.
@@ -176,8 +234,15 @@ def _per_sprite(a, meta, k, painted=False, extent=None):
     transparent before the box filter, so the rect's edge texels hold its coverage. Halving the whole sheet instead
     left rects at half texels (a rect at an odd x), which the importer rounds outward into the neighbouring frame:
     a line of another frame's texels along the sprite's edge (a 5-4 door, pipe smoke, blood) and the sprite up to a
-    source pixel off. They stay in place, at the whole sheet's size / k (`extent`), unless two widened rects would
-    overlap."""
+    source pixel off.
+
+    Either is repacked when that gives a smaller power-of-two texture, or when two widened rects would overlap;
+    otherwise it stays in place (a painted sheet at the whole sheet's size / k, `extent`). Painted sheets are DXT, so
+    they are repacked on 4-texel blocks with a gutter (block_pack): no block or bilinear tap reaches a neighbour.
+    Sprites cut from the same box (frames that share a rect) share one place in the packing. A repacked sprite's
+    texels are the same as in place, only its rect's x and y move: the rect's size, the pivot (a fraction of it),
+    borders and outlines (relative to the rect) are the same either way. repack (painted only): None as above,
+    False only on overlap, True always."""
     h, w = a.shape[:2]
     pieces = []
     for m in RECT_BLOCK.finditer(meta):
@@ -204,17 +269,29 @@ def _per_sprite(a, meta, k, painted=False, extent=None):
     for p in pieces:  # in place, / k
         nx, ny = max(0, round(p['x0'] / k)), max(0, round(p['y0'] / k))
         boxes.append((nx, ny, nx + p['w'] // k, ny + p['h'] // k))
+    # painted: one place per distinct box, as frames cut from the same source box hold the same texels (the pixel
+    # art keeps one per sprite, as it had: its grid is the sprite's own, and its packing is unchanged)
+    index, slot_of, sizes, distinct = {}, [], [], []
+    for i, p in enumerate(pieces):
+        key = (p['x0'], p['y0'], p['w'], p['h']) if painted else i
+        if key not in index:
+            index[key] = len(sizes)
+            sizes.append((p['w'] // k, p['h'] // k))
+            distinct.append(boxes[i])
+        slot_of.append(index[key])
     overlap = any(
         b[0] < c[2] and c[0] < b[2] and b[1] < c[3] and c[1] < b[3]
-        for i, b in enumerate(boxes) for c in boxes[i + 1 :]
+        for i, b in enumerate(distinct) for c in distinct[i + 1 :]
     )
-    in_place = _pot(max(b[2] for b in boxes)) * _pot(max(b[3] for b in boxes))
-    pos, (pw, ph) = best_pack([(p['w'] // k, p['h'] // k) for p in pieces])
-    # painted sheets stay in place (as the whole-sheet halving had them) unless two widened rects would overlap:
-    # repacking them for size would change the memory budget (docs/memory.md)
-    repacked = overlap or (not painted and _pot(pw) * _pot(ph) < in_place)
+    in_w, in_h = max(b[2] for b in boxes), max(b[3] for b in boxes)
+    if extent:
+        in_w, in_h = max(in_w, extent[0]), max(in_h, extent[1])
+    pos, (pw, ph) = (block_pack if painted else best_pack)(sizes)
+    smaller = _pot(pw) * _pot(ph) < _pot(in_w) * _pot(in_h)
+    repacked = overlap or (smaller if repack is None or not painted else repack)
     if repacked:
-        boxes = [(x, y, x + p['w'] // k, y + p['h'] // k) for (x, y), p in zip(pos, pieces, strict=True)]
+        boxes = [(pos[s][0], pos[s][1], pos[s][0] + p['w'] // k, pos[s][1] + p['h'] // k)
+                 for s, p in zip(slot_of, pieces, strict=True)]
     ow, oh = max((b[2] for b in boxes), default=1), max((b[3] for b in boxes), default=1)
     if extent and not repacked:  # in place: the whole sheet's size / k, as halving it whole gave
         ow, oh = max(ow, extent[0]), max(oh, extent[1])

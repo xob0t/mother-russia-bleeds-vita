@@ -46,7 +46,9 @@ WORKERS = 2
 # so another tree's transform would otherwise be reused. Version 1 keeps the names the cache had before.
 TRANSFORM_VERSION = 2  # 2: rect edges with a float tolerance (sheet.EDGE)
 # Of the halved (painted) textures only: from 3 on, each sprite of a sheet is cut out on its own (sheet._per_sprite).
-PAINTED_VERSION = 4  # 4: in place at the whole sheet's size / 2, always padded to a power of two
+# 4: in place at the whole sheet's size / 2, always padded to a power of two. 6: repacked on 4-texel blocks with a
+# gutter whenever that gives a smaller power of two (sheet.block_pack; 5 was a first try of it)
+PAINTED_VERSION = 6
 # The game's sprite geometry the export loses (game_sprites.py), cached by the game's files and the export.
 GAME_SPRITES = WORK / 'game-sprites.json'
 
@@ -78,6 +80,20 @@ def fit_max_size(plan, size):
     max_size = max(plan.max_size, rules.pot(max(size)))
     vita = rules.texture_bytes(size[0], size[1], plan.vita_format)
     return replace(plan, max_size=max_size, vita_size=tuple(size), vita_bytes=vita)
+
+
+def is_halved(plan):
+    return plan.prescale > 1 and 'pixel art' not in plan.reason
+
+
+def transformed_target(path, key, plan, geometry_entry, painted_version=None):
+    """The cached transformed image of a texture (its .meta beside it): keyed by the image, the plan, the transform's
+    versions and the game's geometry. painted_version: another PAINTED_VERSION's image (repacktest.py compares)."""
+    version = f' v{TRANSFORM_VERSION}' if TRANSFORM_VERSION > 1 else ''
+    if is_halved(plan):
+        version += f' painted v{painted_version or PAINTED_VERSION}'
+    plan_key = f'{key} {plan.prescale} {plan.offset} {plan.canvas} {plan.reason}{version}{geometry_key(geometry_entry)}'
+    return TRANSFORMED / f'{path}.{hashlib.sha256(plan_key.encode()).hexdigest()[:16]}.png'
 
 
 def key_of(image: Path, meta_text: str):
@@ -147,7 +163,9 @@ def pool():
     return ProcessPoolExecutor(WORKERS, initializer=below_normal)
 
 
-def texture_overlay(exported: Path, game: Path = GAME):
+def texture_overlay(exported: Path, game: Path = GAME, plans: dict | None = None):
+    """{project path: bytes or cached image} for every texture's PNG and .meta. plans, if given, gets
+    {path: (export image, .meta with the game's geometry, cache key, TextureInfo, plan)} (repacktest.py)."""
     assets = exported / 'Assets'
     direct = rules.direct_texture_guids(assets)
     try:
@@ -195,19 +213,16 @@ def texture_overlay(exported: Path, game: Path = GAME):
         if fields.get('sprite_sizes'):
             fields['sprite_sizes'] = [tuple(s) for s in fields['sprite_sizes']]
         guid = re.search(r'^guid: ([0-9a-f]{32})$', meta, re.M)[1]
-        plan = rules.vita_texture_settings(rules.TextureInfo(path=path, direct_use=guid in direct, **fields))
+        info = rules.TextureInfo(path=path, direct_use=guid in direct, **fields)
+        plan = rules.vita_texture_settings(info)
+        if plans is not None:
+            plans[path] = (image, meta, key, info, plan)
         counts[plan.vita_format] = counts.get(plan.vita_format, 0) + 1
         vita_bytes += plan.vita_bytes
         relative = Path('Assets') / path
         if plan.transforms_image:
             counts['transformed'] = counts.get('transformed', 0) + 1
-            version = f' v{TRANSFORM_VERSION}' if TRANSFORM_VERSION > 1 else ''
-            if plan.prescale > 1 and 'pixel art' not in plan.reason:
-                version += f' painted v{PAINTED_VERSION}'
-            plan_key = (f'{key} {plan.prescale} {plan.offset} {plan.canvas} {plan.reason}{version}'
-                        f'{geometry_key(geometry.get(path))}')
-            stamp = hashlib.sha256(plan_key.encode()).hexdigest()[:16]
-            target = TRANSFORMED / f'{path}.{stamp}.png'
+            target = transformed_target(path, key, plan, geometry.get(path))
             if not (target.exists() and target.with_name(target.name + '.meta').exists()):
                 jobs.append((image, meta, plan, Path(path).stem, target))
             overlay[relative] = target
