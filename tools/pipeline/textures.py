@@ -93,6 +93,8 @@ def transformed_target(path, key, plan, geometry_entry, painted_version=None):
     version = f' v{TRANSFORM_VERSION}' if TRANSFORM_VERSION > 1 else ''
     if is_halved(plan):
         version += f' painted v{painted_version or PAINTED_VERSION}'
+    elif plan.reason.startswith('full resolution'):  # rules.FULL_RES: cut a sprite at a time, as the halved art
+        version += f' full v{PAINTED_VERSION}'
     plan_key = f'{key} {plan.prescale} {plan.offset} {plan.canvas} {plan.reason}{version}{geometry_key(geometry_entry)}'
     return TRANSFORMED / f'{path}.{hashlib.sha256(plan_key.encode()).hexdigest()[:16]}.png'
 

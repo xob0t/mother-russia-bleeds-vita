@@ -212,9 +212,11 @@ def transform_texture(image, meta: str, plan, name: str | None = None, repack: b
     h, w = a.shape[:2]
     if int(re.search(r'^  spriteMode: (\d+)$', meta, re.M)[1]) == 1:
         meta = _single_to_multiple(meta, w, h, name)
+    # rules.FULL_RES (the fences and blood): 1x art at full size, cut a sprite at a time as the halved art is (k 1)
+    full = k == 1 and plan.reason.startswith('full resolution')
     if k > 1 and 'pixel art' in plan.reason:
         small, meta = _per_sprite(a, meta, k)
-    elif k > 1 and RECT_BLOCK.search(meta):
+    elif (k > 1 or full) and RECT_BLOCK.search(meta):
         if repack is None:
             # a mipmapped texture's smaller levels would blend a neighbour across the gutter: in place
             repack = None if not re.search(r'^    enableMipMap: 1$', meta, re.M) else False
@@ -233,7 +235,7 @@ def transform_texture(image, meta: str, plan, name: str | None = None, repack: b
     # plan.canvas: pad to a power of two. Halved (painted) art is always meant for DXT, which the PSP2 importer
     # gives only to power-of-two textures, so its cut sheet is padded too even when the rule saw no need (a
     # power-of-two sheet halves to a power of two, but a repacked one needn't)
-    pad = plan.canvas or (k > 1 and 'pixel art' not in plan.reason)
+    pad = plan.canvas or full or (k > 1 and 'pixel art' not in plan.reason)
     cw, ch = (_pot(sw), _pot(sh)) if pad else (sw, sh)
     out = np.zeros((max(ch, sh), max(cw, sw), 4), np.uint8)
     out[:sh, :sw] = small

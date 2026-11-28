@@ -50,6 +50,15 @@ FULL_1X = 512  # 1x-art sprite textures up to this size on a side stay at full s
 LOOKUP_DIRS = ('Resources/Instagram/', 'Resources/InstagramFast/', 'Resources/LoFiPalettes/', 'Resources/Misc/',
                'Resources/UI/')
 
+# 1x art the owner wants at the PC game's own resolution although it is above FULL_1X (2026-11-28, once repacking the
+# halved sheets had freed the memory): the wire fences and the blood. Exact stems. They keep their size and are
+# compressed as 1x art up to FULL_1X is (rule 4); like the halved sheets, each sprite is cut out on whole texels and
+# the sheet is repacked in DXT blocks when that gives a smaller power of two (sheet.py), else padded.
+# Not listed: the fences and blood drawn as 4x or 2x art (Grillage01-03, 05, 06, Grillage_2, _3, Grillage07;
+# TacheSang, the VomiSang sheets ...) are exact at 1/4 and 1/2 already, and the 1x ones up to FULL_1X
+# (GouttePluieSang2, TitreSang_*) are at full size already.
+FULL_RES = {'Grillage', 'Grillage_0', 'Grillage_1', 'Grillage04', 'Sang', 'SangLight', 'Sang_Impact'}
+
 # Painted (not pixel art) sheets drawn big and briefly: explosions, fire, smoke, debris. Quarter size instead of
 # half if a level needs it (vita_texture_settings quarter_fx, levels.py --quarter-fx). Names as in the game's data.
 QUARTER_SIZE = {
@@ -275,8 +284,11 @@ def vita_texture_settings(info: TextureInfo, policy: str = 'art', quarter_fx: bo
     # size, as DXT like the PC game had them.
     if info.art_k == 1 and info.sprites and max(w, h) <= FULL_1X:
         prescale = 1
+    full = info.art_k == 1 and bool(info.sprites) and info.name in FULL_RES  # the fences and blood, as the PC has them
+    if full:
+        prescale = 1
     sw, sh = -(-w // prescale), -(-h // prescale)
-    if prescale > 1 and info.sprite_sizes and not info.mipmaps:
+    if (prescale > 1 or full) and info.sprite_sizes and not info.mipmaps:
         # sheet.py repacks a halved sheet in 4-texel blocks when that gives a smaller power of two (each sprite cut
         # on the 2x2 grid, widened by at most a texel a side once halved, up to 3 texels into its first block); an
         # upper bound, like the pixel art's
@@ -289,8 +301,9 @@ def vita_texture_settings(info: TextureInfo, policy: str = 'art', quarter_fx: bo
     cw, ch = max(4, pot(sw)), max(4, pot(sh))
     size = max(MIN_SIZE, min(VITA_MAX_TEXTURE, max(cw, ch)))
     canvas = None if (cw, ch) == (sw, sh) else (cw, ch)
+    reason = 'full resolution (FULL_RES), cut a sprite at a time' if full else f'1/{prescale}'
     return TextureSettings(size, block_format, prescale, (0, 0), canvas, None, (cw, ch), block,
-                           texture_bytes(cw, ch, block), f'1/{prescale}, padded to POT, compressed')
+                           texture_bytes(cw, ch, block), f'{reason}, padded to POT, compressed')
 
 
 # ------------------------------------------------------------------------------------------------ audio
