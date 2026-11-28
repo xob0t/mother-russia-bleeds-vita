@@ -33,8 +33,12 @@ def beats(path, settle):
         t = seconds(line)
         if t is None:
             continue
-        if 'MRB_LIGHTS alt ' in line:
-            switches.append((t, line.split('MRB_LIGHTS alt ')[1].split()[0]))
+        alt = next((tag for tag in ('MRB_LIGHTS alt ', 'MRB_CROWD alt ') if tag in line), None)
+        if alt:
+            switches.append((t, line.split(alt)[1].split()[0]))
+            continue
+        if 'MRB_START scene=' in line:
+            switches.append((t, '-'))  # a new scene: neither state until its first switch
             continue
         if 'MRB_LIGHTS ' in line and (' scene scene=' in line or ' live file' in line):
             switches.append((t, '-'))  # a scene change or a live file: neither state
