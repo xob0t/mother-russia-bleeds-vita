@@ -5,7 +5,7 @@ using System.Reflection;
 using UnityEngine;
 
 // -mrb-pivot-test (docs/diag.md): the same pictures on the PC copy and on the PS Vita of sprites whose pivot the
-// export lost (tools/pipeline/sprite_pivots.py) and of 1x art the texture rule used to halve: a held weapon, a
+// export lost (tools/pipeline/game_sprites.py) and of 1x art the texture rule used to halve: a held weapon, a
 // breaking door, a rat. With -mrb-level or -mrb-sweep and without -mrb-autoplay, once each level has played 4 s
 // (GameManager.scene_time), with the player standing still:
 //   1. Player 1 takes the free weapon nearest to it that has a held sprite (Character.ForceTakeWeapon, then
