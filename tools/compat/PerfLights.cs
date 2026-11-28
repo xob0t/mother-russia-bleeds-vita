@@ -49,6 +49,10 @@ using UnityEngine;
 //   -mrb-list-slice <n>          lazy: a sprite whose list changes only because lights moved is updated on every n-th frame
 //                                (round robin) rather than each frame; default 1. Moving pools lag by up to n - 1 frames
 //   -mrb-list-refresh <s>        how often a sprite not yet lit by a list is looked at again (1 s)
+//   -mrb-lit-far <range>|<scene=range,...>|off
+//                                onepass: point and spot lights whose range is past this are lit per vertex instead of
+//                                per pixel (MrbLit.cginc _MrbFarK); a sprite with no nearer light among its first four
+//                                skips the per-pixel lighting
 //   -mrb-list-find hooks|scan|check
 //                                how new lit sprites are found (PerfLightList.cs). hooks (default): a registry of the
 //                                scene's sprites, collected once a scene and fed by the rewriter's Instantiate and
@@ -148,6 +152,9 @@ namespace MrbCompat
             public int listSlice = 1;
             public float listRefresh = 1f;
             public string listFind = "hooks";
+            // -mrb-lit-far: per scene (like -mrb-scene-lit) or for all, the range past which onepass lights a point or
+            // spot light per vertex instead of per pixel.
+            public string litFar = "";
             public string listSkip = "on";
             public float shadowDistance = -1f;
             public string[] words = new string[0];  // all of them, for DiagLights
@@ -158,7 +165,7 @@ namespace MrbCompat
                        (scenes != null ? " scenes=" + string.Join(",", scenes) : "") + (names != null ? " names=" + string.Join(",", names) : "") +
                        " types=" + string.Join(",", types) + (cullMask != 0 ? " cull=" + cullText : "") + " min=" + min.ToString(Inv) + " baked=" + baked + " scene_lit=" + (sceneLit.Length > 0 ? sceneLit : "-") + " tiles=" + tiles.ToString(Inv) +
                        " list_update=" + listUpdate + " list_skip=" + listSkip + " list_values_hz=" + listValuesHz.ToString(Inv) +
-                       (listSlice > 1 ? " list_slice=" + listSlice : "") + (listRefresh != 1f ? " list_refresh=" + listRefresh.ToString(Inv) : "") + (listFind != "hooks" ? " list_find=" + listFind : "") + (listVerify ? " list_verify=on" : "") + (listMin > 0f ? " list_min=" + listMin.ToString(Inv) : "") + (listRel > 0f ? " list_rel=" + listRel.ToString(Inv) : "") +
+                       (listSlice > 1 ? " list_slice=" + listSlice : "") + (listRefresh != 1f ? " list_refresh=" + listRefresh.ToString(Inv) : "") + (listFind != "hooks" ? " list_find=" + listFind : "") + (litFar.Length > 0 ? " lit_far=" + litFar : "") + (listVerify ? " list_verify=on" : "") + (listMin > 0f ? " list_min=" + listMin.ToString(Inv) : "") + (listRel > 0f ? " list_rel=" + listRel.ToString(Inv) : "") +
                        (shadowDistance >= 0f ? " shadow_distance=" + shadowDistance.ToString(Inv) : "");
             }
         }
@@ -209,6 +216,7 @@ namespace MrbCompat
             if ((v = Value(words, "-mrb-list-values-hz")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listValuesHz = f;
             if ((v = Value(words, "-mrb-list-skip")) != null) s.listSkip = v.ToLowerInvariant() == "game" ? "game" : "on";
             if ((v = Value(words, "-mrb-list-refresh")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.listRefresh = Math.Max(0.1f, f);
+            if ((v = Value(words, "-mrb-lit-far")) != null) s.litFar = v == "-" || v == "off" || v == "game" ? "" : v.ToLowerInvariant();
             if ((v = Value(words, "-mrb-list-find")) != null) s.listFind = v.ToLowerInvariant() == "scan" || v.ToLowerInvariant() == "game" ? "scan" : v.ToLowerInvariant() == "check" ? "check" : "hooks";
             if ((v = Value(words, "-mrb-list-slice")) != null && int.TryParse(v, NumberStyles.Integer, Inv, out n)) s.listSlice = Math.Max(1, n);
             if ((v = Value(words, "-mrb-list-verify")) != null) s.listVerify = v.ToLowerInvariant() == "on";
@@ -538,6 +546,21 @@ namespace MrbCompat
             return settings.lit;
         }
 
+        // -mrb-lit-far: a range for all scenes, or the entry of scene=range,... whose scene part the scene's name
+        // contains; 0 for none.
+        float LitFar()
+        {
+            float range;
+            foreach (string entry in List(settings.litFar) ?? new string[0])
+            {
+                int eq = entry.IndexOf('=');
+                if (eq < 0 && float.TryParse(entry, NumberStyles.Float, Inv, out range)) return range;
+                if (eq > 0 && scene.IndexOf(entry.Substring(0, eq), StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    float.TryParse(entry.Substring(eq + 1), NumberStyles.Float, Inv, out range)) return range;
+            }
+            return 0f;
+        }
+
         static readonly string[] Keywords = { "MRB_LIT_PIXEL0", "MRB_LIT_LIST", "MRB_LIT_LIST8" };
 
         int ApplyShaders()
@@ -562,6 +585,8 @@ namespace MrbCompat
                 if (k == keyword) Shader.EnableKeyword(k);
                 else Shader.DisableKeyword(k);
             }
+            float far = LitFar();
+            Shader.SetGlobalFloat("_MrbFarK", far > 0f ? 25f / (far * far) : 0f);
             litShaders.Clear();
             int count = 0;
             long scan = PerfCost.Start();

@@ -47,6 +47,9 @@
 #endif
 
 int4 unity_VertexLightParams;
+// -mrb-lit-far (PerfLights.cs): onepass evaluates point and spot lights whose 25 / range^2 is under this per vertex
+// instead of per pixel (lights reaching far change little across a sprite). 0 (unset): every one per pixel.
+float _MrbFarK;
 sampler2D _MainTex;
 float4 _MainTex_ST;
 fixed4 _Color;
@@ -165,8 +168,9 @@ mrb_v2f mrb_vert(mrb_appdata v)
         {
 #if MRB_PIXEL_LIGHTS > 0
             float4 atten = unity_LightAtten[i];
-            // Lane i holds light i; a directional light (exact per vertex) leaves its lane at 0.
-            if (i < MRB_PIXEL_LIGHTS && unity_LightPosition[i].w != 0.0)
+            // Lane i holds light i; a directional light (exact per vertex) leaves its lane at 0, and so does a light
+            // whose range is past -mrb-lit-far's (atten.z = 25 / range^2 under _MrbFarK): it is lit per vertex.
+            if (i < MRB_PIXEL_LIGHTS && unity_LightPosition[i].w != 0.0 && atten.z >= _MrbFarK)
             {
                 float3 toLight = (unity_LightPosition[i].xyz - viewpos) * sqrt(atten.z);
                 float2 cone = mrb_cone_constants(atten.x);
