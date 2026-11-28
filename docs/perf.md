@@ -1101,3 +1101,35 @@ fps median of the beats, frame and phases ms medians, and the last column the me
 - `mrb-vita-20261128-0813-725c7d37.vpk` (d1c890d, the PR's code): installed 10:03-10:17, 11:16-11:30 (another agent had installed theirs in between), and 12:37-12:50 after a reinstall at 12:25 failed part way (file 89 of 200: the console reset the FTP connection; it answered again minutes later).
 - `cr3-alt`'s sixth 2-2 replay was cut: the 2 h limit on the job that waited for the console stopped its shell, and perf.py could no longer pull; the log was pulled by hand under the lock, the game quit and args.txt emptied. Five replays are complete.
 - At the end the console was left with the game closed, args.txt empty and the device lock released.
+
+## Level 7-3's background: the bear-door wall and the blood (2026-11-28, console .151; nothing on by default)
+
+Splits the +7.6 to +9.6 fps that hiding 7-3's whole Background sorting layer gave (`s3-73-gpu`, `s6-73-hide`). Measuring aids added: `-mrb-gpu-probe` reports fill per sorting layer (`layers=`), the largest renderers as `name[shader(,particles),v<vertices>,t<texture>/layer]` and `-mrb-gpu-probe-top <n>`. `-mrb-list-cap <name=n,...>` and `-mrb-list-off <name,...>` give named sprites at most n list lights, or none (Unity's per-vertex lights), both empty by default. `-mrb-gpu-hide` takes its renderers from the registry, so its variant no longer pays a search every 0.5 s. In `-mrb-light-alt` variants, `+` separates a list's entries.
+
+**Where the fill is** (Vita3K instance 37, build g3, 213 probes of 7-3 every 3 s, mean screens): the four Default-layer backdrop pieces 1.00, Background 0.82, Particles 0.40 (the lit blood `SubEmitter` 0.34), Characters 0.33. On the Background layer, the bear-door wall `MasquePorteOurs` (0.21) and its two doors `PorteOursGauche`/`Droite` (0.045 each) are on screen in every probe. `MurDroite` is on screen in 26% of probes (0.04), and the 17 painted `Public` crowd sprites together cover 0.05. Every one is a small mesh (4-8 vertices) with a small texture (448x109 for the wall).
+
+**Console**, each option's fps median over the neighbouring windows against the game's look (8-s windows, 7-3 with the bot):
+
+| Option | Session 6 | Session 7 (a / b) | Session 8 (a / b, opposite orders) |
+|---|--:|--:|--:|
+| placebo (`-mrb-gpu-hide NoSuchRenderer`) | | | -0.4 / +1.4 |
+| hide the whole Background layer | +7.6 | | |
+| hide the wall and doors (`PorteOurs`) | +3.8 | +3.3 / +5.2 | +2.2 / +1.8 |
+| hide only the wall (`MasquePorteOurs`) | | | +2.1 / +3.3 |
+| hide only the two doors | | | +1.2 / +2.9 |
+| the wall and doors drawn with the overdraw-count shader (a flat additive shader, the ceiling for a cheaper material) | | | +4.7 / +2.1 |
+| hide `MurDroite` | +0.4 | | +2.1 / +0.4 |
+| hide `Public` | -2.0 | | |
+| hide `Degrade` / `Ascenseur` | +0.7 / +0.8 | | |
+| wall and doors with at most 4 list lights | | -1.9 / -1.4 | |
+| wall and doors without list lights (per-vertex) | | +1.5 / -1.4 | |
+| wall alone with at most 4 list lights | | +0.4 / +0.4 | |
+| hide the blood (`SubEmitter`) | +1.4 | | |
+| blood at half the particles | -0.3 | | |
+| blood on the overdraw shader | -0.6 | | |
+
+- With the placebo at -0.4 / +1.4, the window-to-window noise is about 2 fps. On that scale, the wall and its doors are worth about 2-3 fps (earlier runs gave 3-5). The flat shader recovers about as much as hiding them, but the lighting mode doesn't: neither 4 list lights nor per-vertex lighting gains anything.
+- Fewer list lights make the red wall clearly darker (Vita3K same-moment pairs, `work/scan73/ab73wall`: 6.6% of the pixels change by more than 24/255). Per-vertex lighting changes at most 0.6% of the pixels.
+- The blood isn't worth chasing: hiding all of it gains at most +1.4, and fewer particles or a flat material gain nothing.
+- No option here is a slight-or-no look change with a gain above the noise. The candidates left would be visible: an unlit wall, or a wall baked with the arena's light. Those go to the owner first.
+- Runs: `s6-73-hide`, `s6-73-cheap` (build 20261128-1754-e37964f7, install 19:01:45-19:14:20), `s7-73-wall-a/b` (20261128-1940-07622a79, install 19:48:47-20:01:09), `s8-73-door-a/b` (20261128-2054-d218a685, install 21:11:15-21:24:12). No exceptions. Afterwards the game was closed and args.txt was empty.
