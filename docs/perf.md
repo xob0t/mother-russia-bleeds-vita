@@ -678,7 +678,7 @@ Ranked by the expected fps gain where the frame is short of 60, against effort a
 - Plan, for the lighting agent: rank lights every few frames, or only for sprites whose light set can change (most decor is static), and cap the lights per sprite at 4 where 8 isn't visibly different. Or use onepass in 8-1 if its look holds.
 - A/B: lights.txt `-mrb-scene-lit -` live against the default, per scene, in 5-2 and 8-1.
 
-**3. Crowds: script cost per character and per weapon.**
+**3. Crowds: script cost per character and per weapon.** (Worked on 2026-11-28: see "Crowds: the cost per character and per weapon" below. 2-2's opening crowd +5.5 fps, 5-5 +4.3 against the game's code.)
 - Gain: 2-2 runs at 22 fps, 5-5 at 28, and these costs cause 1-1's dips. Effort medium, risk medium.
 - Evidence: in 2-2 the main thread is at 94-98%. Character.LateUpdate costs 0.24 ms per character per frame, and Weapon.FixedUpdate 0.08 ms per weapon per step with 15-29 weapons on the ground. In 5-5, fixed + physics take 13 ms with 35 characters.
 - Plan:
@@ -861,10 +861,10 @@ The work used Vita3K instance 36 (title MRBW00001, a retitled copy) to check eac
 ## Crowds: the cost per character and per weapon (2026-11-28, console .151)
 
 Target 3 of the ranking above: Level 2-2 ran at about 22 fps and 5-5 at 28 on the console, and the rest of 3-1's gap to 60 in fights was the same per-character cost.
-Code: `tools/compat/PerfCrowd*.cs` and `tools/rewriter/PerfCrowdPasses.cs`; the flags at the end of this section.
+Code: `tools/compat/PerfCrowd*.cs` and `tools/rewriter/PerfCrowdPasses.cs`; the flags under "The changes" below.
 
 **Where the time goes.** A measurement build (`MRB_CROWD_PROFILE=1` for the rewriter, `mrb-vita-20261128-0657-aa57df40.vpk`) times every engine and class-library call made from the characters', AI's, weapons', shadows' and corpses' code by caller and callee, and every physics callback (`-mrb-crowd-profile <s>`, MRB_CROWD_PROF; `work/crowd/prof.py` sums the windows).
-Run `cr1-prof` (2-2 and 5-5, 110 s each, the bot, uncapped; the timer's own 0.94 us a call taken off), per call on the console:
+Run `cr1-prof` (2-2 and 5-5, 110 s each, the bot, uncapped; the timer's own 0.94 us a call taken off), per call on the console. That build already had `-mrb-anim-hash`, `-mrb-weapon-rest` and `-mrb-xf-same` on (the first three changes below), so the Animator and transform rows are their costs after those:
 
 | Call | 2-2 ms/frame (calls) | 5-5 ms/frame (calls) | us a call |
 |---|--:|--:|--:|
@@ -875,7 +875,7 @@ Run `cr1-prof` (2-2 and 5-5, 110 s each, the bot, uncapped; the timer's own 0.94
 | Object.name read (Character, Weapon, Enemy) | 0.26 | 0.02 | 15-27 |
 | PerfPhysicsCrowd.FindChild (the physics agent's cache of "Impact1") | 0.15 | 0.15 | 10 |
 | PerfCache.NameToLayer (the perf lead's cache) | 0.20 | 0.16 | 3.75 |
-| Animator.SetBool/SetFloat/SetInteger by name | 0.31 (253) | 0.26 (210) | 1.2-1.3 |
+| Animator.SetBool/SetFloat/SetInteger by name (through PerfCrowdAnim, by hash) | 0.31 (253) | 0.26 (210) | 1.2-1.3 |
 | FallDetectionZone.OnTriggerStay2D | 0.13 (42) | | 3.1 |
 | Enemy's LinecastAll and OverlapAreaAll (AI sight) | 0.24 | 0.20 | 87-114 |
 
@@ -914,3 +914,33 @@ fps median of the beats, frame and phases ms medians, and the last column the me
 - The single-flag rows overlap and are noisy (2-2's fights change from window to window: the cast-reuse and xf-same rows' prerender medians, 9-14 ms, are hitches that fell in their few windows). Read them as: anim-hash matters everywhere; cast-reuse and xf-same matter where characters fight on the move (2-2), not in 5-5's standing crowd, which the physics agent's idle gates already thin.
 - The first A/B on the profile build (`cr2-alt`, 8-s windows, the bot playing 2-2, 5-5 and 3-1 through) gave the same direction: the first three flags off cost 4.0 fps in 2-2, 2.5 in 5-5 and 2.9 in 3-1.
 - `-mrb-weapon-rest` is within noise in every run (2-2's weapons skip 75% of their steps, `MRB_CROWD weapons ... rest=16.1 skipped=12.1`; 0.06-0.08 ms a step each before).
+
+**Checks.**
+- Vita3K (instance 36, the builds retitled MRBQ00001): the profile build in 2-2 with every flag switching every 10 s, 480 s: no exception, the bot finished 2-2 and went on into 2-3. Build d1c890d over 5-5 (difficulty 3), 3-4 and 2-2 with cast-reuse and xf-same switching every 10 s: no exception, `cast-reuse off in Level_3-4`, the cramps standing in their line with their shadows, the bot through each level's 150 s.
+- PC copy (`tools/run_player.py`): 2-2 and a sweep of 2-2, 3-4, 8-1, 2-1, 5-5, 1-1 with the flags on and alternating: no exception; reuse off in 3-4 and 8-1 only.
+- Console: no exception and no crash dump in `cr1-prof`, `cr2-alt`, `cr3-alt`, `cr4-55`; in `cr2-alt` and `cr4-55` the bot cleared 2-2, 3-1 and 5-5 (the Butcher beaten at difficulty 3) and went on.
+- Look: nothing should change on screen, and nothing did in the Vita3K and PC screenshots (`work/crowd/v3k-1`, `v3k-2` in the worktree): the changes give the engine the values it already has, or skip what a resting weapon would redo. So there are no before/after pictures.
+
+**What is left in a crowd** (5-5 on the defaults, `cr4-55` a windows, ms a frame): fixed steps 3.3, Box2D's last step 3.8, Updates 4.8, Animators 2.3, LateUpdates 3.2, the cameras 4.2.
+- The engine's own share is now the larger one: Box2D for about 70 awake bodies (the ground boxes are NeverSleep), the Animators, and the cameras.
+- What the game's code still pays for per character, each a behaviour or engine question rather than a cache: a transform write that moves a Body (about 100-150 us), a linecast for a character on the move (about 45 us), the AI's LinecastAll/OverlapAreaAll (90-115 us, a few a frame), `Object.name` and `GameObject.tag` reads in the team tests (4-27 us).
+- `-mrb-fixed-hz-scenes 5-5,2-2` (30 Hz fixed steps in 2-2) stays off: 2-2 now plays well above 30 fps, and 30 Hz makes the motion coarser at 60 fps.
+
+**The sweep on the defaults** (`cr5-sweep`, build d1c890d, the 2026-11-27 sweep's flags: `-mrb-sweep 75`, the bot, god mode, the save's difficulty, uncapped; fps median (p10) of the 2-s beats, missed vsyncs from the mean):
+
+| Scene | 2026-11-27 sweep (edc14e01-14ccd93c) | **now** (d1c890d) | missed vsyncs | frame ms | fixed | update | late |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| Level 2-2 | 22.2 (17.5) | **34.3** (22.5) | 42% | 28.9 | 4.0 | 6.1 | 3.5 |
+| Level 5-5 | 27.6 (24.6) | **33.5** (28.1) | 36% | 29.9 | 4.9 | 5.5 | 3.9 |
+| Level 3-1 | 40.1 (35.3) | **56.9** (48.4) | 10% | 17.6 | 0.6 | 3.3 | 2.7 |
+| Level 1-1 | 59.0 (47.7) | **58.7** (47.8) | 8% | 17.0 | 0.7 | 4.2 | 1.6 |
+
+- These rows hold everything merged since 2026-11-27 (the snow in 3-1 above all, list8, the level-start load) as well as this work; the A/B above is this work's share. The bot's path differs from run to run (2-2's 75 s here stay in the opening crowd).
+- 5-5 here is at the save's difficulty; `cr4-55` above is the same arena at difficulty 3 until the Butcher fell (about 300 s).
+- No exception and no new crash dump.
+
+**Runs, installs and builds.** Runs in `work/perf/runs/`: `cr1-prof` (profile build), `cr2-alt` (profile build, flags off in the A/B windows), `cr3-alt`, `cr4-55`, `cr5-sweep` (build d1c890d).
+- `mrb-vita-20261128-0657-aa57df40.vpk` (dc0836e, `MRB_CROWD_PROFILE=1`: the profiler compiled in, off unless asked): installed 07:03-07:17.
+- `mrb-vita-20261128-0813-725c7d37.vpk` (d1c890d, the PR's code): installed 10:03-10:17, 11:16-11:30 (another agent had installed theirs in between), and 12:37-12:50 after a reinstall at 12:25 failed part way (file 89 of 200: the console reset the FTP connection; it answered again minutes later).
+- `cr3-alt`'s sixth 2-2 replay was cut: the 2 h limit on the job that waited for the console stopped its shell, and perf.py could no longer pull; the log was pulled by hand under the lock, the game quit and args.txt emptied. Five replays are complete.
+- At the end the console was left with the game closed, args.txt empty and the device lock released.
