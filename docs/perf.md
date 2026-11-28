@@ -1143,3 +1143,25 @@ In 2-2 (`hz1-22`, build b8877fd) the animated decor's behaviours and the AudioMa
 
 **Runs and installs** (`work/perf/runs/`): `ko1` (b743787, `mrb-vita-20261128-1441-c829bf8b.vpk`, installed 14:42-14:55), `hz1-22`, `ai1-55` (b8877fd, `mrb-vita-20261128-1542-3cadff2f.vpk`, installed 15:43-15:57), `hl1-22`, `sh1-shots`, `hc1-55-full`, `hc3-55-bare` (2a8073a, `mrb-vita-20261128-1708-d9095175.vpk`, installed 17:16-17:29). No exception and no new crash dump in any. Vita3K (instance 36, MRBQ00001, full installs checked by size): 2a8073a with hz-load 45 and the A/B shots in 2-2, 3-4 and 5-5 at difficulty 3: no exception; the knock-outs and the A/B shots were checked on the PC copy. At the end the console was left with the game closed, args.txt empty and the lock released.
 - The branch's last build (d64eac1, `mrb-vita-20261128-1910-df0cd66e.vpk`: master with PR #14 merged, the spawn-hook wall watch) on the defaults in Vita3K (instance 36), 2-2, 3-4, 8-1 and 5-5 at difficulty 3, 120 s each: no exception, cast reuse off in 3-4 and 8-1 only (logged at the scene change and again at the level start), `walls_made=0`. It was not run on the console: its changes against 2a8073a are the wall watch (a feed taken once a frame in levels) and hz-load's first 3 s.
+
+## No character shadows in crowds (2026-11-29, console .151)
+
+The owner's choice after round 2 above: no shadows in crowds only, normal fights keep theirs. `-mrb-crowd-shadows <hide>:<show>|game` (PerfCrowdShadow.cs, rewriter HookShadows), PS Vita default `8:5`, `game` the game's shadows everywhere.
+- **When.** Character.LateUpdate starts with a count: each living character (current_life > 0) whose Body is in the main camera's view (1-unit margin) counts once a frame, the idle spectators too (the count comes before the physics agent's LateUpdate gate), the bodies on the floor not. With 8 or more on screen for 0.5 s the characters' shadows go; with 5 or fewer for 2 s they come back. Each level start and checkpoint restart starts shown. The thresholds: 2-2's opening crowd has 8-16 living characters on screen, 5-5's arena 17-19, a normal fight in 1-1 3-6 (it went over 8 for 8 s in 150 s).
+- **Which.** ShadowMaker's CHARACTER shadows; not the weapons', the decor's, nor the mirror-floor shadows of 8-1/8-2 (their reflection follows the same calls).
+- **How.** The shadow's sprite is set to null once (nothing to draw); while hidden, ShadowMaker.Animate returns at once, so its sprite, flip, position and rotation writes are skipped too. The game's Activate/Deactivate (renderer.enabled), SetAlpha and ChangeReflection are left alone.
+- **Back.** On one frame, without a fade (the shadow's colour is the game's own: SetAlpha fades it with a dying body). A shadow stays hidden until its next full Animate, which sets its sprite, flip, position and rotation from that frame: ShadowMaker.MrbSprite (the sprite-only update of an idle character's skipped LateUpdate) doesn't bring it back, so a character that moved while hidden never shows its shadow in the old place. An idle spectator's shadow comes back up to 3 frames after the others.
+
+**Look.** Same-moment pairs on the console (`cs3-shots`, `-mrb-crowd-ab 15 -mrb-crowd-ab-b -mrb-crowd-shadows,game`: left the default in a crowd, right the game's), the shadows back under the right feet in the right shots: `docs/img/crowds/22-crowd-shadows.jpg`, `docs/img/crowds/55-crowd-shadows.jpg`.
+
+**Switching.** Vita3K (instance 36), 150 s each at difficulty 3: in 2-2 the shadows went and came back about once every 30 s as the crowd came and went (hidden at 8-14 characters on screen, back at 2-5); in 5-5 hidden throughout once the spectators gathered; in 1-1 shown except for 8 s with 8 enemies on screen. No flicker at the threshold (the 0.5-s and 2-s holds and the 8/5 gap).
+
+**Console A/B** (build 7840628, `mrb-vita-20261129-0037-2b15b58a.vpk`, installed 00:37-00:50; difficulty 3, the bot, uncapped, no `-mrb-phases`/`-mrb-threads`; `-mrb-crowd-alt 10 -mrb-crowd-alt-b -mrb-crowd-shadows,game`):
+
+| Level | default (shadows hidden in crowds) fps median (p10) | `game` | median of the neighbouring-window differences |
+|---|--:|--:|--:|
+| 2-2 opening, three replays (`cs1-22`) | 33.4 (19.1) | 28.4 (17.4) | +1.9 (range -13.8 to +18.4) |
+| 5-5 until the Butcher fell (`cs2-55`) | 45.7 (37.5) | 45.6 (37.7) | +0.6 (range -8.4 to +8.4) |
+
+- The gain is small: about 1-2 fps where the crowd is. The round-2 knock-out (`ko1`, +2.4 fps in 5-5) switched off every ShadowMaker renderer, the weapons' too, and ran with the phase timing on; without it 5-5 now runs at 45 fps, where the same 0.7 ms of render is worth less than at 37.
+- No exception and no new crash dump in `cs1-22`, `cs2-55`, `cs3-shots`, nor in Vita3K (2-2, 5-5, 1-1). At the end the console was left with the game closed, args.txt empty and the lock released.
