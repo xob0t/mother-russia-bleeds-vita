@@ -1,9 +1,10 @@
 using UnityEngine;
 
-// -mrb-crowd-shadows <hide>:<show>|game (PerfCrowd.cs): no character shadows in crowds, the owner's choice
+// -mrb-crowd-shadows <hide>:<show>|game (PerfCrowd.cs): an option: no character shadows in crowds
 // (docs/perf.md, "Crowds, round 2": the shadows cost 2.4 fps in Level 5-5's crowd). While a level shows <hide> or more
 // characters on screen (for 0.5 s), the characters' shadows are hidden; they come back once it shows <show> or fewer
-// (for 2 s). Normal fights keep their shadows. PS Vita default 8:5.
+// (for 2 s). Normal fights keep their shadows. Default game everywhere (the owner kept the shadows: +1.9 fps in 2-2, noisy, and
+// +0.6 in 5-5 on the console, docs/perf.md); -mrb-crowd-shadows 8:5 turns it on.
 // The rewriter (PerfCrowdPasses.cs, HookShadows) starts ShadowMaker.Animate and ShadowMaker.MrbSprite (the physics
 // agent's sprite-only update for an idle character's skipped LateUpdate) with
 //   if (PerfCrowdGate.Shadow && PerfCrowdShadow.Animate|Sprite(this, sprite_renderer, reflection_renderer,

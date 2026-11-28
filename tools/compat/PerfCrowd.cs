@@ -21,6 +21,8 @@ using UnityEngine;
 //                               they cost; breaks the look and the UI. Use with -mrb-crowd-alt.
 //   -mrb-crowd-hz <hz>|game     measurement: the fixed step at hz in every scene (PerfPhysicsStep.ForceHz), for an A/B of
 //                               the step count under load.
+//   -mrb-crowd-shadows <hide>:<show>|game  an option: no character shadows while <hide> or more living characters are on
+//                               screen, back at <show> or fewer (PerfCrowdShadow.cs). Default game (the owner kept them).
 //   -mrb-crowd-hz-load <fps>|game  an option for the owner: 30 Hz fixed steps while a level runs below fps (LoadTick).
 //                               Default game.
 //   -mrb-crowd-ab <s> -mrb-crowd-ab-b <variants>  every s seconds the same moment photographed with the settings in force
@@ -119,7 +121,7 @@ namespace MrbCompat
             if (ko != null) s.Ko = ko == "none" ? "" : ko;
             string hz = Value(words, "-mrb-crowd-hz");
             if (hz != null) s.Hz = int.TryParse(hz, out n) && n > 0 ? n : 0;
-            string shadows = Value(words, "-mrb-crowd-shadows") ?? (start ? (vita ? "8:5" : "game") : null);
+            string shadows = Value(words, "-mrb-crowd-shadows") ?? (start ? "game" : null);
             if (shadows != null) s.Shadows = shadows;
             string load = Value(words, "-mrb-crowd-hz-load");
             if (load != null) s.HzLoad = int.TryParse(load, out n) && n > 0 ? n : 0;
