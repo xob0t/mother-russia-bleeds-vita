@@ -804,3 +804,53 @@ Console installs and syncs for these runs (every run syncs the build first from 
 - Syncs of 574822f (`mrb-vita-20261127-1057-ee9934c2.vpk`): 11:03-11:05, 11:42, 13:39-13:41, 17:11-17:16 (sg1), 21:11-21:18 (sd1), 23:09-23:15 (sd2), 2026-11-28 00:30-00:37 (sg2), 02:21-02:28 (bd1), 03:38-03:44 (bg1).
 - 2026-11-28 05:08-05:10 sync of d694d29 (`mrb-vita-20261128-0502-43fefd10.vpk`): sd4.
 At the end the console was left with the game closed, args.txt empty and the device lock released.
+
+## Snow in Levels 3-1 and 3-2 (2026-11-28, console .151)
+
+Target 1 of the ranking above. PerfSnow.cs; flags `-mrb-snow tiles<w>|game`, `-mrb-snow-amount <f>`, `-mrb-snow-unlit on|off`, all switchable live through lights.txt.
+
+**Why the snow cost 5 ms.** The snow is the four GameObjects with the game's ParticleSnow script ("Snow": 0.1-unit flakes, "Snow Foreground": 0.4-unit flakes): static Box emitters 50-52 units wide, simulated in world space, lit by Sprites/Diffuse, 1000-2000 flakes each and always at their particle cap. The camera sees 19.2 units (orthographic size 5.4). Unity culls a particle system only as a whole, by the bounds of all its flakes, so every frame built and drew every flake of each system the view touched: 2400 of 2400 in 3-2 and 2320 of 4640 in 3-1, 60-80% of them off screen. The cost doesn't follow the CPU clock (docs above), which fits writing the flakes' vertices, not computing them.
+
+**ParticleCheck isn't on the snow.** The snow GameObjects carry only ParticleSnow (which sets the sorting layer). ParticleCheck is on BloodEmitter's stain sub-systems and BloodGround. What it costs in 3-2 (1.0-1.4 ms with every checked system empty, `-mrb-particle-log 10`: 0 passes run) is its `particleCount` read waiting for the frame's particle jobs, which Unity starts just before LateUpdate: every system's, the snow's included. That is why it shrank with the snow's emission at 0 in the sweep, not because it checks the flakes. Reading the counts in Update instead (tried, runs `pc-32`, `pc-31`) moved the wait into prerender: 16.96-16.98 ms a frame either way. That change was dropped; `-mrb-particle-log <s>` (MRB_PARTICLES) stays as a probe.
+
+**The change.**
+- `tiles<w>` splits each snow system, at the scene's start, into boxes at most w units wide side by side, each with its share of the box, the emission rate and the particle cap, so the snow falls with the same density. Unity then culls the tiles off screen. The systems restart prewarmed, as the game starts them, in the level's first frames (behind the load).
+- `-mrb-snow-amount f` scales the emission rate and the cap: fewer flakes.
+- `-mrb-snow-unlit on` draws the snow with Sprites/Default instead of Sprites/Diffuse.
+- PS Vita default: `tiles8` with amount 0.5. `-mrb-snow game` restores the game's systems (amount 1).
+
+**Tile width** (3-2 `snow-32-w`, 3-1 `snow-31-w`, live windows, fps median, missed vsyncs, render ms):
+
+| | game | tiles2 | tiles4 | tiles6 | tiles8 | tiles12 |
+|---|--:|--:|--:|--:|--:|--:|
+| 3-2 | 53.2-53.8, 10-11%, 7.5 | 55.2-55.9, 7-8%, 4.6 | 58.8-59.3, 2.4%, 4.4 | - | 58.9-59.5, 1-2%, 4.3 | - |
+| 3-1 (calm) | 53.5, 11%, 7.6 | - | - | 59.1, 1.9%, 4.2 | 59.4, 1.2%, 4.3 | 59.4, 1.1%, 4.2 |
+
+tiles2 is too many draws (the main thread at 91%). From 4 to 12 units the frame is the same; 8 has the fewest draws for the same gain.
+
+**Downgrades on top of tiles8.** 3-2 from `snow-var` (two calm cycles of 30-s windows; pooled), 3-1 from `snow-31x` (Level 3-1 played three times with the bot fighting throughout, the modes cycled every 15 s, so each saw the same mix of fights; pooled, beats under 20 fps dropped):
+
+| Variant | 3-2 fps median (p10) | 3-2 missed | 3-2 render ms | 3-1 fps median (p10) | 3-1 missed | 3-1 render ms | 3-1 frame ms |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| game | 54.8 (53.7) | 10.2% | 7.3 | 43.8 (38.5) | 28.3% | 8.3 | 23.0 |
+| tiles8 | 59.4 (54.8) | 3.6% | 4.2 | 51.0 (43.7) | 17.5% | 5.0 | 19.6 |
+| tiles8, amount 0.75 | 58.9 | - | 4.0 | 53.8 (42.6) | 14.8% | 4.7 | 18.7 |
+| **tiles8, amount 0.5** | 59.4 | - | 3.7 | **56.4 (49.4)** | **8.3%** | 4.3 | 17.7 |
+| tiles8, unlit | 59.7 (58.8) | 0.9% | 4.3 | - | - | - | - |
+| tiles8, amount 0.5, unlit | 59.9 (59.5) | 0.7% | 3.6 | - | - | - | - |
+
+- Halving the flakes gains 5 fps in 3-1's fights over tiles8 alone (17.7 against 19.6 ms a frame: the particle jobs shrink too, not only the drawing). In 3-2, which tiles8 already holds at 59-60, it changes little.
+- Unlit gains nothing measurable on top of the tiles (render 4.3 against 4.2 ms); it stays an option, off.
+- Look (console screenshots of the same standing scene, `snow-var-shots`; Vita3K shots on instance 36 the same): the flakes are a few pixels each, and at the screen's size the variants can't be told apart; at 2x, half the flakes is a little sparser. Pictures: `docs/img/snow/`.
+
+**On the defaults** (`snow-final`: the PR's build, 20261128-0354-d5e006d4; Level 3-2, then 3-1 twice, the bot playing, `-mrb-snow game` and the defaults switched live every 20 s; pooled):
+
+| Scene, setting | fps median (p10) | missed vsyncs | render ms | frame ms |
+|---|--:|--:|--:|--:|
+| 3-2, game | 52.8 (51.8) | 12.9% | 7.07 | 18.96 |
+| **3-2, default** | **59.5 (53.8)** | **3.2%** | 3.67 | 16.81 |
+| 3-1, game | 41.5 (36.4) | 30.9% | 8.22 | 24.13 |
+| **3-1, default** | **56.6 (49.9)** | **7.8%** | 4.17 | 17.67 |
+
+No exception and no crash dump in any run. What's left in 3-1 is its fights: the frame is 17.7 ms there with the main thread at 85-88%, the same per-character cost as target 3 above.
+The work used Vita3K instance 36 (title MRBW00001, a retitled copy) to check each variant for errors and to compare looks before the console runs.
