@@ -1707,7 +1707,7 @@ The fix, `-mrb-gpu-delirium merged` (PerfGpuDelirium.cs, on by default on the PS
   - It is drawn with `SetPass(2)` in GL's immediate mode, as Blit draws its quad.
   - Nothing is released: one material, kept.
 - **What didn't work.**
-  - Each was seen in Vita3K; the first two also on the PC copy.
+  - Each was seen in Vita3K; the first also on the PC copy.
   - The PC checks used `-mrb-gpu-delirium-test-shader`, a test aid that draws the grid with another shader's pass 0.
   - `Graphics.DrawMeshNow` of a grid mesh drew nothing on the screen: it ignores `GL.LoadOrtho` and uses the camera's matrices.
   - Taking the uv from the vertex position in the shader gave a screen of one colour: the PS Vita's immediate mode hands the vertex program other coordinates. The grid now carries texture coordinates.
