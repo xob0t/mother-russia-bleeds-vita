@@ -422,7 +422,7 @@ namespace MrbCompat
                 if (p == -1 && !peaked)
                 {
                     peaked = true;
-                    fx = Effects();
+                    fx = Effects() + " rts=" + PerfGpuKeepRt.Temps();
                     holdStart = Time.realtimeSinceStartup;
                     if (hold > 0f) yield return StartCoroutine(Hold("heal-" + n.ToString("D2") + "-pulse-", scene, zoom));
                     held += Time.realtimeSinceStartup - holdStart;
