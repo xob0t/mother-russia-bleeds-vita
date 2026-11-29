@@ -1,0 +1,329 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using UnityEngine;
+
+// -mrb-gpu-delirium game|merged|pixel (docs/perf.md, "Level 5-3's Delirium"): Delirium's camera effects in one pass.
+// Delirium (Levels 5-3 and 8-2) turns on two of Colorful's image effects on the main camera for its whole sequence:
+// Grayscale (Amount 0.5) and Wiggle (Complex mode, Frequency 12). Wiggle's Complex pass costs 142 cycles a pixel on the
+// PS Vita: eight sines and cosines per pixel before a dependent texture read, about 20 ms of GPU at 960x540, which
+// kept 5-3 at a flat 30 fps. merged (the PS Vita's default) draws both as one pass over a grid of 48 x 27 cells: the
+// wave's offset is computed at the grid's vertices and interpolated, so each pixel does one plain texture read and the
+// grayscale mix. pixel: the same single pass, with the offset per pixel as the game computes it (for comparing).
+// game: the game's two passes.
+// How (as PerfGpuBerserk): just before the camera culls (Camera.onPreCull), while the game has Wiggle enabled, Wiggle
+// and Grayscale are disabled for that render and this component, added to the camera, draws the pass from their
+// current settings; at the end of the frame (WaitForEndOfFrame) their enabled flags are put back, so the game's code
+// and Wiggle's own Update (which advances its timer) see the game's state. It takes over only while no other image
+// effect after them on the camera is enabled (BrightnessContrastGamma at a GAMMA other than 100, a pulse's Blur or
+// Fisheye, Berserk): the merged pass runs last, so it could not keep their order. Then the game's passes run, and an
+// MRB_GPU delirium line names the effect, once per type.
+// The pass is a SubShader at LOD 100 of the game's Hidden/Colorful/Wiggle (tools/shaders/vita_gpu.py, tag
+// MrbDelirium), chosen with Shader.maximumLOD for that one draw. Nothing is released: the material and the grid are
+// made once and kept.
+namespace MrbCompat
+{
+    public class PerfGpuDelirium : MonoBehaviour
+    {
+        public const int MergedLod = 100;
+        public const int DefaultGrid = 48;
+        static bool registered;
+        static string mode = "game";
+        static int gridColumns = DefaultGrid;
+        static Type wiggleType, grayType;
+        static FieldInfo wiggleShader, wiggleMode, wiggleTimer, wiggleFrequency, wiggleAmplitude;
+        static FieldInfo grayRed, grayGreen, grayBlue, grayAmount;
+        static bool looked;
+        static readonly HashSet<string> skipped = new HashSet<string>();
+
+        class Taken
+        {
+            public Camera camera;
+            public Behaviour wiggle, gray;
+            public bool grayOn, active;
+            public MonoBehaviour[] behaviours;
+            public int checkedAt = -1000;
+            public PerfGpuDelirium pass;
+        }
+
+        static readonly Dictionary<int, Taken> cameras = new Dictionary<int, Taken>();
+        static bool wasActive;
+        static string activeWhat;
+
+        internal static void Apply(PerfGpu.Settings settings)
+        {
+            mode = settings != null ? settings.delirium : "game";
+            int columns = settings != null ? settings.deliriumGrid : DefaultGrid;
+            if (columns != gridColumns)
+            {
+                gridColumns = columns;
+                foreach (Taken t in cameras.Values)
+                    if (t.pass != null) t.pass.grid = null;
+            }
+            if (registered) return;
+            registered = true;
+            Camera.onPreCull += PreCull;
+        }
+
+        static void LookUp()
+        {
+            if (looked) return;
+            looked = true;
+            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (wiggleType == null) wiggleType = assembly.GetType("Colorful.Wiggle", false);
+                if (grayType == null) grayType = assembly.GetType("Colorful.Grayscale", false);
+            }
+            BindingFlags f = BindingFlags.Public | BindingFlags.Instance;
+            if (wiggleType != null)
+            {
+                wiggleShader = wiggleType.GetField("Shader", f);
+                wiggleMode = wiggleType.GetField("Mode", f);
+                wiggleTimer = wiggleType.GetField("Timer", f);
+                wiggleFrequency = wiggleType.GetField("Frequency", f);
+                wiggleAmplitude = wiggleType.GetField("Amplitude", f);
+            }
+            if (grayType != null)
+            {
+                grayRed = grayType.GetField("RedLuminance", f);
+                grayGreen = grayType.GetField("GreenLuminance", f);
+                grayBlue = grayType.GetField("BlueLuminance", f);
+                grayAmount = grayType.GetField("Amount", f);
+            }
+            Debug.Log("MRB_GPU delirium types: Wiggle " + (wiggleType != null && wiggleShader != null && wiggleMode != null && wiggleTimer != null &&
+                      wiggleFrequency != null && wiggleAmplitude != null) + ", Grayscale " + (grayType != null && grayAmount != null && grayRed != null));
+        }
+
+        static Taken For(Camera camera)
+        {
+            Taken t;
+            int id = camera.GetInstanceID();
+            if (cameras.TryGetValue(id, out t) && t.camera != null) return t;
+            if (cameras.Count > 16) cameras.Clear();
+            t = new Taken { camera = camera };
+            if (wiggleType != null) t.wiggle = camera.GetComponent(wiggleType) as Behaviour;
+            if (grayType != null) t.gray = camera.GetComponent(grayType) as Behaviour;
+            cameras[id] = t;
+            return t;
+        }
+
+        static readonly Dictionary<Type, bool> effects = new Dictionary<Type, bool>();
+
+        static bool IsEffect(Type type)
+        {
+            bool effect;
+            if (!effects.TryGetValue(type, out effect))
+                effects[type] = effect = type.GetMethod("OnRenderImage", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) != null;
+            return effect;
+        }
+
+        // An enabled image effect after Wiggle (or after Grayscale, when that is on) in the camera's order: the merged
+        // pass, which runs last, would change the order. Null when there is none.
+        static Behaviour After(Taken t)
+        {
+            // The camera's behaviours, read again once a second (components are added at run time: this pass, Berserk's).
+            if (t.behaviours == null || Time.frameCount - t.checkedAt > 60)
+            {
+                t.behaviours = t.camera.GetComponents<MonoBehaviour>();
+                t.checkedAt = Time.frameCount;
+            }
+            int first = -1;
+            for (int i = 0; i < t.behaviours.Length; i++)
+            {
+                MonoBehaviour b = t.behaviours[i];
+                if (ReferenceEquals(b, t.wiggle) || (t.grayOn && ReferenceEquals(b, t.gray)))
+                {
+                    first = i;
+                    break;
+                }
+            }
+            if (first < 0) return null;
+            for (int i = first + 1; i < t.behaviours.Length; i++)
+            {
+                MonoBehaviour b = t.behaviours[i];
+                if (b == null || ReferenceEquals(b, t.wiggle) || ReferenceEquals(b, t.gray) || ReferenceEquals(b, t.pass)) continue;
+                if (b.enabled && IsEffect(b.GetType())) return b;
+            }
+            return null;
+        }
+
+        static void PreCull(Camera camera)
+        {
+            if (mode == "game") return;
+            try
+            {
+                LookUp();
+                if (wiggleType == null || wiggleShader == null || wiggleMode == null || wiggleTimer == null) return;
+                Taken t = For(camera);
+                if (t.wiggle == null || !t.wiggle.enabled) return;
+                t.grayOn = t.gray != null && t.gray.enabled;
+                Behaviour after = After(t);
+                if (after != null)
+                {
+                    if (skipped.Add(after.GetType().Name))
+                        Debug.Log("MRB_GPU delirium: " + after.GetType().Name + " is on after Wiggle on " + camera.name + "; the game's passes while it is");
+                    return;
+                }
+                Shader shader = wiggleShader.GetValue(t.wiggle) as Shader;
+                if (shader == null) return;
+                if (t.pass == null)
+                {
+                    t.pass = camera.gameObject.AddComponent<PerfGpuDelirium>();
+                    t.pass.hideFlags = HideFlags.HideAndDontSave;
+                    t.behaviours = null;
+                }
+                if (!t.pass.Prepare(t, shader))
+                {
+                    // A build whose Wiggle shader lacks the merged SubShader: the game's passes.
+                    Debug.LogWarning("MRB_GPU delirium: " + shader.name + " has no merged SubShader (LOD " + MergedLod + "); game");
+                    mode = "game";
+                    return;
+                }
+                t.wiggle.enabled = false;
+                if (t.grayOn) t.gray.enabled = false;
+                t.pass.enabled = true;
+                if (!t.active) t.pass.StartCoroutine(t.pass.RestoreAtEnd(t));
+                t.active = true;
+                string what = mode + " on " + camera.name + (mode == "merged" ? " (grid " + gridColumns + "x" + Rows(gridColumns) + ")" : "") +
+                              " wiggle " + wiggleMode.GetValue(t.wiggle) + ", grayscale " + t.grayOn;
+                if (!wasActive || what != activeWhat)
+                {
+                    wasActive = true;
+                    activeWhat = what;
+                    Debug.Log("MRB_GPU delirium " + what);
+                }
+            }
+            catch (Exception exception)
+            {
+                Debug.LogError("MRB_GPU delirium failed: " + exception);
+                mode = "game";
+            }
+        }
+
+        // The game's flags back, as they were before the take-over, once every camera has rendered.
+        System.Collections.IEnumerator RestoreAtEnd(Taken t)
+        {
+            yield return new WaitForEndOfFrame();
+            t.active = false;
+            if (t.wiggle != null) t.wiggle.enabled = true;
+            if (t.gray != null && t.grayOn) t.gray.enabled = true;
+            enabled = false;
+        }
+
+        internal static void FrameEnd()
+        {
+            if (!wasActive) return;
+            bool any = false;
+            foreach (Taken t in cameras.Values)
+                if (t.wiggle != null && t.wiggle.enabled) any = true;
+            if (!any || mode == "game")
+            {
+                wasActive = false;
+                activeWhat = null;
+                Debug.Log("MRB_GPU delirium " + mode + " off");
+            }
+        }
+
+        static int Rows(int columns)
+        {
+            return Mathf.Max(1, Mathf.RoundToInt(columns * 9f / 16f));
+        }
+
+        // ---- the pass (one per camera, enabled only for the renders it takes over)
+
+        Material material;
+        Shader shader;
+        Mesh grid;
+        Taken taken;
+
+        bool Prepare(Taken t, Shader s)
+        {
+            taken = t;
+            if (material == null || material.shader != s)
+            {
+                material = new Material(s);
+                material.hideFlags = HideFlags.HideAndDontSave;
+            }
+            shader = s;
+            int before = s.maximumLOD;
+            s.maximumLOD = MergedLod;
+            bool ours = material.GetTag("MrbDelirium", false) == "1";
+            s.maximumLOD = before;
+            return ours;
+        }
+
+        Mesh Grid()
+        {
+            if (grid != null) return grid;
+            int columns = Mathf.Max(1, gridColumns), rows = Rows(columns);
+            var vertices = new Vector3[(columns + 1) * (rows + 1)];
+            var uvs = new Vector2[vertices.Length];
+            for (int y = 0, i = 0; y <= rows; y++)
+                for (int x = 0; x <= columns; x++, i++)
+                {
+                    float u = (float)x / columns, v = (float)y / rows;
+                    vertices[i] = new Vector3(u, v, 0f);
+                    uvs[i] = new Vector2(u, v);
+                }
+            var triangles = new int[columns * rows * 6];
+            for (int y = 0, k = 0; y < rows; y++)
+                for (int x = 0; x < columns; x++)
+                {
+                    int a = y * (columns + 1) + x, b = a + 1, c = a + columns + 1, d = c + 1;
+                    triangles[k++] = a;
+                    triangles[k++] = c;
+                    triangles[k++] = b;
+                    triangles[k++] = b;
+                    triangles[k++] = c;
+                    triangles[k++] = d;
+                }
+            grid = new Mesh { name = "MrbDeliriumGrid", hideFlags = HideFlags.HideAndDontSave };
+            grid.vertices = vertices;
+            grid.uv = uvs;
+            grid.triangles = triangles;
+            grid.bounds = new Bounds(new Vector3(0.5f, 0.5f, 0f), new Vector3(2f, 2f, 2f));
+            Debug.Log("MRB_GPU delirium grid " + columns + "x" + rows + ": " + vertices.Length + " vertices");
+            return grid;
+        }
+
+        void OnRenderImage(RenderTexture source, RenderTexture destination)
+        {
+            Taken t = taken;
+            if (material == null || shader == null || t == null || t.wiggle == null)
+            {
+                Graphics.Blit(source, destination);
+                return;
+            }
+            // Wiggle.OnRenderImage's parameters (Timer is advanced by its Update while it is enabled).
+            bool complex = Convert.ToInt32(wiggleMode.GetValue(t.wiggle)) == 1;
+            float timer = (float)wiggleTimer.GetValue(t.wiggle);
+            material.SetVector("_Params", new Vector4((float)wiggleFrequency.GetValue(t.wiggle), (float)wiggleAmplitude.GetValue(t.wiggle), timer * (complex ? 0.1f : 1f), 0f));
+            // Grayscale.OnRenderImage's: a plain copy while Amount is 0 or below.
+            float amount = 0f;
+            Vector3 weights = new Vector3(0.299f, 0.587f, 0.114f);
+            if (t.grayOn && t.gray != null)
+            {
+                amount = Mathf.Max(0f, (float)grayAmount.GetValue(t.gray));
+                weights = new Vector3((float)grayRed.GetValue(t.gray), (float)grayGreen.GetValue(t.gray), (float)grayBlue.GetValue(t.gray));
+            }
+            material.SetVector("_MrbGray", new Vector4(weights.x, weights.y, weights.z, amount));
+            if (complex) material.DisableKeyword("MRB_WIGGLE_SIMPLE");
+            else material.EnableKeyword("MRB_WIGGLE_SIMPLE");
+            if (mode == "pixel") material.EnableKeyword("MRB_DELIRIUM_PIXEL");
+            else material.DisableKeyword("MRB_DELIRIUM_PIXEL");
+            material.SetTexture("_MainTex", source);
+            Mesh mesh = Grid();
+
+            int before = shader.maximumLOD;
+            shader.maximumLOD = MergedLod;
+            RenderTexture.active = destination;
+            if (destination == null && t.camera != null) GL.Viewport(t.camera.pixelRect);
+            GL.PushMatrix();
+            GL.LoadOrtho();
+            material.SetPass(0);
+            Graphics.DrawMeshNow(mesh, Matrix4x4.identity);
+            GL.PopMatrix();
+            shader.maximumLOD = before;
+        }
+    }
+}

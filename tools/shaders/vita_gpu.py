@@ -1,5 +1,5 @@
-"""The overdraw counting SubShader and the merged Berserk pass (docs/gpu.md), added to the game's translated
-Sprites/Default and Hidden/Colorful/LensDistortionBlur.
+"""The overdraw counting SubShader, the merged Berserk pass and the merged Delirium pass (docs/gpu.md, docs/perf.md),
+added to the game's translated Sprites/Default, Hidden/Colorful/LensDistortionBlur and Hidden/Colorful/Wiggle.
 
 The game's own SubShader gets `LOD 300` and stays first, so by default nothing changes. After it, at LOD 100, one
 pass that draws every fragment additively with 8/255 in each channel, with no depth test and no culling, tagged
@@ -100,11 +100,95 @@ BERSERK = f'''SubShader {{
 '''
 
 
+# Delirium's two camera effects (Levels 5-3 and 8-2) as one pass (MrbCompat PerfGpuDelirium, -mrb-gpu-delirium), a
+# SubShader of the game's Hidden/Colorful/Wiggle at LOD 100, chosen with Shader.maximumLOD for that one draw:
+# - Wiggle: each pixel samples the frame at uv + a wave offset. The game's Complex mode (pass 1) costs 142 cycles a
+#   pixel on the PS Vita (psp2shaderperf): eight sines and cosines, then a dependent texture read. The offset is a
+#   smooth function of uv (about two waves across the screen at Frequency 12), so here it is computed per vertex of a
+#   grid that PerfGpuDelirium draws over the screen, and the fragment reads the interpolated uv: one plain texture read.
+#   MRB_DELIRIUM_PIXEL computes it per pixel instead, as the game does (for comparing). MRB_WIGGLE_SIMPLE is the
+#   game's Simple mode (pass 0). The formulas are the game's passes, read from their assembly.
+# - Grayscale: the luminance dot product, mixed in by Amount (0 when the effect is off). Alpha stays, as in the game.
+# The two commute (one moves pixels, the other changes each pixel's colour), so their order doesn't matter.
+DELIRIUM_NAME, DELIRIUM_ASSET = 'Hidden/Colorful/Wiggle', 'Wiggle'
+DELIRIUM_LOD = 100  # PerfGpuDelirium.MergedLod
+DELIRIUM_PROPERTIES = ' _MrbGray ("", Vector) = (0.299,0.587,0.114,0)' + chr(10)
+
+DELIRIUM = f'''SubShader {{
+ LOD {DELIRIUM_LOD}
+ Tags {{ "MrbDelirium"="1" }}
+ Pass {{
+  Name "MRB_DELIRIUM"
+  ZTest Always
+  ZWrite Off
+  Cull Off
+  CGPROGRAM
+  #pragma vertex mrb_vert
+  #pragma fragment mrb_frag
+  #pragma target 3.0
+  #pragma multi_compile __ MRB_WIGGLE_SIMPLE
+  #pragma multi_compile __ MRB_DELIRIUM_PIXEL
+  #include "UnityCG.cginc"
+  sampler2D _MainTex;
+  float4 _Params;  // Wiggle's: frequency, amplitude, timer (times 0.1 in Complex mode)
+  float4 _MrbGray;  // Grayscale's luminance weights (rgb) and amount (a; 0 while it is off)
+  struct mrb_v2f
+  {{
+      float4 pos : SV_POSITION;
+      float2 uv : TEXCOORD0;
+  }};
+  float2 mrb_wiggle(float2 uv)
+  {{
+      float f = _Params.x;
+      float a = _Params.y;
+      float t = _Params.z;
+  #if defined(MRB_WIGGLE_SIMPLE)
+      return float2(uv.x + sin(uv.x * f + t) * a, uv.y + cos(uv.y * f + t) * a - a);
+  #else
+      float2 p = uv + t;
+      float2 g = p * f;
+      float2 w1 = cos(float2(cos(g.y) * cos(f * p.x - g.y), sin(g.y) * sin(g.y + g.x)));
+      float2 q = p + 1.0;
+      float2 h = q * f;
+      float2 w2 = cos(float2(cos(h.y) * cos(f * q.x - h.y), sin(h.y) * sin(h.y + h.x)));
+      return uv + a * (w1 - w2);
+  #endif
+  }}
+  mrb_v2f mrb_vert(appdata_img v)
+  {{
+      mrb_v2f o;
+      o.pos = mul(UNITY_MATRIX_MVP, v.vertex);
+  #if defined(MRB_DELIRIUM_PIXEL)
+      o.uv = v.texcoord.xy;
+  #else
+      o.uv = mrb_wiggle(v.texcoord.xy);
+  #endif
+      return o;
+  }}
+  half4 mrb_frag(mrb_v2f i) : SV_Target
+  {{
+  #if defined(MRB_DELIRIUM_PIXEL)
+      half4 c = tex2D(_MainTex, mrb_wiggle(i.uv));
+  #else
+      half4 c = tex2D(_MainTex, i.uv);
+  #endif
+      half l = dot(c.rgb, (half3)_MrbGray.rgb);
+      c.rgb = lerp(c.rgb, half3(l, l, l), (half)_MrbGray.a);
+      return c;
+  }}
+  ENDCG
+ }}
+}}
+'''
+
+
 def add_subshaders(name, asset, source):
-    """source with the counting SubShader (the game's Sprites/Default) or the Berserk SubShader (LensDistortionBlur);
-    otherwise source unchanged."""
+    """source with the counting SubShader (the game's Sprites/Default), the Berserk SubShader (LensDistortionBlur) or
+    the Delirium SubShader (Wiggle); otherwise source unchanged."""
     if name == BERSERK_NAME and asset == BERSERK_ASSET:
         return add_after_game(name, source, BERSERK, properties=BERSERK_PROPERTIES)
+    if name == DELIRIUM_NAME and asset == DELIRIUM_ASSET:
+        return add_after_game(name, source, DELIRIUM, properties=DELIRIUM_PROPERTIES)
     if name != NAME or asset != ASSET:
         return source
     return add_after_game(name, source, COUNTING)
