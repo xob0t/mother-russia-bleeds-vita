@@ -100,27 +100,28 @@ BERSERK = f'''SubShader {{
 '''
 
 
-# Delirium's two camera effects (Levels 5-3 and 8-2) as one pass (MrbCompat PerfGpuDelirium, -mrb-gpu-delirium), a
-# SubShader of the game's Hidden/Colorful/Wiggle at LOD 100, chosen with Shader.maximumLOD for that one draw:
+# Delirium's two camera effects (Levels 5-3 and 8-2) as one pass (MrbCompat PerfGpuDelirium, -mrb-gpu-delirium): a
+# third Pass in the game's own SubShader of Hidden/Colorful/Wiggle (the game uses passes 0 and 1, by Wiggle.Mode),
+# which PerfGpuDelirium draws with Material.SetPass(2):
 # - Wiggle: each pixel samples the frame at uv + a wave offset. The game's Complex mode (pass 1) costs 142 cycles a
 #   pixel on the PS Vita (psp2shaderperf): eight sines and cosines, then a dependent texture read. The offset is a
-#   smooth function of uv (about two waves across the screen at Frequency 12), so here it is computed per vertex of a
-#   grid that PerfGpuDelirium draws over the screen, and the fragment reads the interpolated uv: one plain texture read.
-#   MRB_DELIRIUM_PIXEL computes it per pixel instead, as the game does (for comparing). MRB_WIGGLE_SIMPLE is the
+#   smooth function of uv (about two waves across the screen at Frequency 12), so here it is computed at the vertices
+#   of a grid that PerfGpuDelirium draws over the screen, and the fragment reads the interpolated uv: one plain texture
+#   read. MRB_DELIRIUM_PIXEL computes it per pixel instead, as the game does (for comparing). MRB_WIGGLE_SIMPLE is the
 #   game's Simple mode (pass 0). The formulas are the game's passes, read from their assembly.
 # - Grayscale: the luminance dot product, mixed in by Amount (0 when the effect is off). Alpha stays, as in the game.
 # - BrightnessContrastGamma (MRB_DELIRIUM_BCG), when the GAMMA option isn't 100: it comes after the other two on every
 #   camera, so it is applied last, as the game's pass computes it (alpha included).
 # Moving pixels commutes with changing each pixel's colour, so the wiggle's place among them doesn't matter.
+# MRB_DELIRIUM_VERTEX takes everything from the vertices instead of the material: the grid's texture coordinates are
+# already moved by the wave (computed on the CPU), the colour holds the grayscale weights and amount, and texture
+# coordinates 1 and 2 hold BrightnessContrastGamma's settings.
 DELIRIUM_NAME, DELIRIUM_ASSET = 'Hidden/Colorful/Wiggle', 'Wiggle'
-DELIRIUM_LOD = 100  # PerfGpuDelirium.MergedLod
+DELIRIUM_PASS = 2  # PerfGpuDelirium.Pass
 DELIRIUM_PROPERTIES = (' _MrbGray ("", Vector) = (0.299,0.587,0.114,0)' + chr(10) + ' _MrbBCG ("", Vector) = (1,1,1,0)' + chr(10) +
                        ' _MrbCoeffs ("", Vector) = (0.5,0.5,0.5,0)' + chr(10))
 
-DELIRIUM = f'''SubShader {{
- LOD {DELIRIUM_LOD}
- Tags {{ "MrbDelirium"="1" }}
- Pass {{
+DELIRIUM = ''' Pass {
   Name "MRB_DELIRIUM"
   ZTest Always
   ZWrite Off
@@ -130,7 +131,7 @@ DELIRIUM = f'''SubShader {{
   #pragma fragment mrb_frag
   #pragma target 3.0
   #pragma multi_compile __ MRB_WIGGLE_SIMPLE
-  #pragma multi_compile __ MRB_DELIRIUM_PIXEL
+  #pragma multi_compile __ MRB_DELIRIUM_PIXEL MRB_DELIRIUM_VERTEX
   #pragma multi_compile __ MRB_DELIRIUM_BCG
   #include "UnityCG.cginc"
   sampler2D _MainTex;
@@ -138,13 +139,24 @@ DELIRIUM = f'''SubShader {{
   float4 _MrbGray;  // Grayscale's luminance weights (rgb) and amount (a; 0 while it is off)
   float4 _MrbBCG;  // BrightnessContrastGamma's _BCG: (brightness + 100) / 100, (contrast + 100) / 100, 1 / gamma
   float4 _MrbCoeffs;  // and its _Coeffs (ContrastCoeff)
+  struct mrb_appdata
+  {
+      float4 vertex : POSITION;
+      float2 texcoord : TEXCOORD0;
+      float4 color : COLOR;
+      float3 bcg : TEXCOORD1;
+      float3 coeffs : TEXCOORD2;
+  };
   struct mrb_v2f
-  {{
+  {
       float4 pos : SV_POSITION;
       float2 uv : TEXCOORD0;
-  }};
+      half4 gray : TEXCOORD1;
+      half3 bcg : TEXCOORD2;
+      half3 coeffs : TEXCOORD3;
+  };
   float2 mrb_wiggle(float2 uv)
-  {{
+  {
       float f = _Params.x;
       float a = _Params.y;
       float t = _Params.z;
@@ -159,38 +171,47 @@ DELIRIUM = f'''SubShader {{
       float2 w2 = cos(float2(cos(h.y) * cos(f * q.x - h.y), sin(h.y) * sin(h.y + h.x)));
       return uv + a * (w1 - w2);
   #endif
-  }}
-  mrb_v2f mrb_vert(appdata_img v)
-  {{
+  }
+  mrb_v2f mrb_vert(mrb_appdata v)
+  {
       mrb_v2f o;
       o.pos = mul(UNITY_MATRIX_MVP, v.vertex);
-  #if defined(MRB_DELIRIUM_PIXEL)
-      o.uv = v.texcoord.xy;
+  #if defined(MRB_DELIRIUM_VERTEX)
+      o.uv = v.texcoord;
+      o.gray = v.color;
+      o.bcg = v.bcg;
+      o.coeffs = v.coeffs;
   #else
-      o.uv = mrb_wiggle(v.texcoord.xy);
+  #if defined(MRB_DELIRIUM_PIXEL)
+      o.uv = v.texcoord;
+  #else
+      o.uv = mrb_wiggle(v.texcoord);
+  #endif
+      o.gray = _MrbGray;
+      o.bcg = _MrbBCG.xyz;
+      o.coeffs = _MrbCoeffs.xyz;
   #endif
       return o;
-  }}
+  }
   half4 mrb_frag(mrb_v2f i) : SV_Target
-  {{
+  {
   #if defined(MRB_DELIRIUM_PIXEL)
       half4 c = tex2D(_MainTex, mrb_wiggle(i.uv));
   #else
       half4 c = tex2D(_MainTex, i.uv);
   #endif
-      half l = dot(c.rgb, (half3)_MrbGray.rgb);
-      c.rgb = lerp(c.rgb, half3(l, l, l), (half)_MrbGray.a);
+      half l = dot(c.rgb, i.gray.rgb);
+      c.rgb = lerp(c.rgb, half3(l, l, l), i.gray.a);
   #if defined(MRB_DELIRIUM_BCG)
-      half4 b = c * (half)_MrbBCG.x - half4((half3)_MrbCoeffs.xyz, c.a);
-      c.a = saturate(b.a * (half)_MrbBCG.y + c.a);
-      c.rgb = saturate(b.rgb * (half)_MrbBCG.y + (half3)_MrbCoeffs.xyz);
-      c = pow(c, (half)_MrbBCG.z);
+      half4 b = c * i.bcg.x - half4(i.coeffs, c.a);
+      c.a = saturate(b.a * i.bcg.y + c.a);
+      c.rgb = saturate(b.rgb * i.bcg.y + i.coeffs);
+      c = pow(c, i.bcg.z);
   #endif
       return c;
-  }}
+  }
   ENDCG
- }}
-}}
+ }
 '''
 
 
@@ -200,7 +221,7 @@ def add_subshaders(name, asset, source):
     if name == BERSERK_NAME and asset == BERSERK_ASSET:
         return add_after_game(name, source, BERSERK, properties=BERSERK_PROPERTIES)
     if name == DELIRIUM_NAME and asset == DELIRIUM_ASSET:
-        return add_after_game(name, source, DELIRIUM, properties=DELIRIUM_PROPERTIES)
+        return add_pass_to_game(name, source, DELIRIUM, properties=DELIRIUM_PROPERTIES)
     if name != NAME or asset != ASSET:
         return source
     return add_after_game(name, source, COUNTING)
@@ -220,3 +241,19 @@ def add_after_game(name, source, extra, properties=''):
     if fallback >= 0:
         return source[: end + 1] + extra + source[end + 1 :]
     return source[:end] + extra + source[end:]
+
+
+def add_pass_to_game(name, source, extra, properties=''):
+    """extra (a Pass) added at the end of the game's single SubShader, after its own passes, and extra properties (if
+    any) added."""
+    if properties:
+        at = source.index('Properties {\n') + len('Properties {\n')
+        source = source[:at] + properties + source[at:]
+    if source.count('\nSubShader {') != 1:
+        raise ValueError(f'{name}: expected one SubShader')
+    fallback = source.rfind('\nFallback ')
+    # The SubShader's closing brace: the last line "}" before the Fallback (or before the shader's own closing brace).
+    end = source.rindex('\n}', 0, fallback if fallback >= 0 else source.rstrip().rindex('\n}'))
+    return source[: end + 1] + extra + source[end + 1 :]
+
+

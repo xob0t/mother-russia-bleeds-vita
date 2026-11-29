@@ -69,6 +69,7 @@ namespace MrbCompat
             public string berserk = "game";  // PerfGpuBerserk.cs
             public string delirium = "game";  // PerfGpuDelirium.cs
             public int deliriumGrid = PerfGpuDelirium.DefaultGrid;
+            public string deliriumParams = "material";  // PerfGpuDelirium: vertex|material
             public string deliriumTestShader;  // test aid: another shader's pass 0 draws the grid (the PC copy)
             public string heal = "game", healLayers;  // PerfGpuHeal.cs
             public string keepRt = "game";  // PerfGpuKeepRt.cs
@@ -91,7 +92,7 @@ namespace MrbCompat
             public string Describe()
             {
                 return "bcg=" + bcg + " depth=" + depth + " berserk=" + berserk + " delirium=" + delirium +
-                       (deliriumGrid != PerfGpuDelirium.DefaultGrid ? " delirium_grid=" + deliriumGrid : "") + " heal=" + heal + (healLayers != null ? " heal_layers=" + healLayers : "") + " keep_rt=" + keepRt + " res=" + (pixel ? "pixel" : width > 0 ? width + "x" + height : scale < 0.999f ? scale.ToString(Inv) : "native") +
+                       (deliriumGrid != PerfGpuDelirium.DefaultGrid ? " delirium_grid=" + deliriumGrid : "") + " delirium_params=" + deliriumParams + " heal=" + heal + (healLayers != null ? " heal_layers=" + healLayers : "") + " keep_rt=" + keepRt + " res=" + (pixel ? "pixel" : width > 0 ? width + "x" + height : scale < 0.999f ? scale.ToString(Inv) : "native") +
                        (Scaled ? " filter=" + filter : "") + " particles=" + particles.ToString(Inv) +
                        (particleNames != null ? " particle_names=" + string.Join(",", particleNames) : "") +
                        (hide != null ? " hide=" + string.Join(",", hide) : "") +
@@ -133,6 +134,7 @@ namespace MrbCompat
             if ((v = Value(words, "-mrb-gpu-delirium-grid")) != null && int.TryParse(v, NumberStyles.Integer, Inv, out grid) && grid >= 1 && grid <= 256)
                 s.deliriumGrid = grid;
             s.deliriumTestShader = Value(words, "-mrb-gpu-delirium-test-shader");
+            if ((v = Value(words, "-mrb-gpu-delirium-params")) != null) s.deliriumParams = v == "vertex" ? "vertex" : "material";
             if ((v = Value(words, "-mrb-gpu-heal")) != null) s.heal = PerfGpuHeal.Normal(v);
             if ((v = Value(words, "-mrb-gpu-heal-layers")) != null) s.healLayers = v;
             if ((v = Value(words, "-mrb-gpu-keep-rt")) != null) s.keepRt = v.ToLowerInvariant() == "on" ? "on" : "game";
