@@ -20,7 +20,7 @@ using UnityEngine;
 // GAMMA option isn't 100) comes after them in every scene: the pass applies it too, last, as the game does, and it is
 // disabled for that render with the others.
 // The pass is a SubShader at LOD 100 of the game's Hidden/Colorful/Wiggle (tools/shaders/vita_gpu.py, tag
-// MrbDelirium), chosen with Shader.maximumLOD for that one draw. Nothing is released: the material is made once and
+// MrbDelirium), chosen with Shader.maximumLOD from the take-over to the end of the frame. Nothing is released: the material is made once and
 // kept; the grid is drawn as triangle strips in GL's immediate mode, as Blit draws its quad.
 namespace MrbCompat
 {
@@ -228,6 +228,8 @@ namespace MrbCompat
             if (t.gray != null && t.grayOn) t.gray.enabled = true;
             if (t.bcg != null && t.bcgOn) t.bcg.enabled = true;
             enabled = false;
+            if (lowered != null) lowered.maximumLOD = lowerBefore;
+            lowered = null;
         }
 
         internal static void FrameEnd()
@@ -252,7 +254,8 @@ namespace MrbCompat
         // ---- the pass (one per camera, enabled only for the renders it takes over)
 
         Material material;
-        Shader shader;
+        Shader shader, lowered;
+        int lowerBefore;
         Taken taken;
 
         bool Prepare(Taken t, Shader s)
@@ -265,11 +268,19 @@ namespace MrbCompat
             }
             shader = s;
             if (testShader != null) return true;
+            // The shader's maximumLOD stays at the pass's LOD until the end of the frame (RestoreAtEnd), as
+            // PerfGpuBerserk does: lowered and put back around the draw alone, SetPass still took the game's SubShader
+            // (its pass 0, the Simple wiggle), so the grayscale and the Complex wave were missing.
             int before = s.maximumLOD;
             s.maximumLOD = MergedLod;
-            bool ours = material.GetTag("MrbDelirium", false) == "1";
-            s.maximumLOD = before;
-            return ours;
+            if (material.GetTag("MrbDelirium", false) != "1")
+            {
+                s.maximumLOD = before;
+                return false;
+            }
+            if (lowered == null) lowerBefore = before;
+            lowered = s;
+            return true;
         }
 
         void OnRenderImage(RenderTexture source, RenderTexture destination)
@@ -313,8 +324,6 @@ namespace MrbCompat
             else material.DisableKeyword("MRB_DELIRIUM_PIXEL");
             material.SetTexture("_MainTex", source);
 
-            int before = shader.maximumLOD;
-            if (testShader == null) shader.maximumLOD = MergedLod;
             // As Graphics.Blit draws its quad, in GL's immediate mode: Graphics.DrawMeshNow ignores GL.LoadOrtho and
             // draws with the camera's matrices (nothing on the screen, on the PC copy and in Vita3K).
             RenderTexture.active = destination;
@@ -324,7 +333,6 @@ namespace MrbCompat
             bool passed = material.SetPass(0);
             Strips();
             GL.PopMatrix();
-            shader.maximumLOD = before;
             if (!loggedPass)
             {
                 loggedPass = true;
