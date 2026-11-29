@@ -37,7 +37,7 @@ namespace MrbCompat
         public static int Cast, Skipped, Missed;
         // The cost of the registry itself: boxes read again at a cast (a moving collider near the line, or one switched on
         // since the frame's read), the frame reads (ReadAll) and the boxes those read.
-        public static int Reread, FrameReads, FrameBoxes;
+        public static int Reread, Checked, FrameReads, FrameBoxes;
         static int missedLogged;
 
         public static void Configure(string value)
@@ -56,6 +56,7 @@ namespace MrbCompat
             public int Bit, Id;
             public bool Dynamic, Live, Box;
             public float MinX, MinY, MaxX, MaxY;
+            public Vector3 RawMin, RawMax;  // the bounds last read, for a moving one's check at a cast
             public BoxCollider2D Shape;
             public Transform Transform;
             // A box collider's own rectangle (Level 5-5's walls are boxes turned 45 degrees, whose boxes cover the band):
@@ -70,6 +71,7 @@ namespace MrbCompat
         static int readFrame = -1;
         static PerfSpawn.Feed feed;
         static int madeSeen;
+        static string movers = "";
 
         static int Tracked()
         {
@@ -89,9 +91,13 @@ namespace MrbCompat
             feed.Want();
             feed.Take();
             madeSeen = PerfSpawn.Made;
+            movers = "";
             foreach (Component c in PerfFind.SceneComponents(typeof(Collider2D))) Add(c as Collider2D);
             readFrame = -1;
             ready = started;
+            if (started)
+                Debug.Log("MRB_CROWD wall-cast " + UnityEngine.SceneManagement.SceneManager.GetActiveScene().name.Replace(' ', '_') + ": " + walls.Count +
+                          " colliders" + (movers.Length > 0 ? ", checked at casts: " + movers : ""));
         }
 
         // Once a frame (PerfCrowd.Update): what the game made, and the boxes read again at the next cast.
@@ -117,7 +123,11 @@ namespace MrbCompat
             if ((bit & Tracked()) == 0 || !ids.Add(c.GetInstanceID())) return;
             // Anything that can move it within a frame: a Rigidbody2D (kinematic ones too: a script can move them), an
             // Animator or an Animation above it.
-            bool moves = c.attachedRigidbody != null || c.GetComponentsInParent<Animator>(true).Length > 0 || c.GetComponentsInParent<Animation>(true).Length > 0;
+            Rigidbody2D body = c.attachedRigidbody;
+            string why = body != null ? (body.isKinematic ? "kinematic body" : "body") : c.GetComponentsInParent<Animator>(true).Length > 0 ? "Animator" :
+                         c.GetComponentsInParent<Animation>(true).Length > 0 ? "Animation" : null;
+            bool moves = why != null;
+            if (moves && movers.Length < 300) movers += (movers.Length > 0 ? ", " : "") + c.name + " (" + why + ")";
             var wall = new Wall { Collider = c, Bit = bit, Id = c.GetInstanceID(), Dynamic = moves, Shape = c as BoxCollider2D, Transform = c.transform };
             walls.Add(wall);
             readFrame = -1;  // all read again at the next cast
@@ -131,6 +141,8 @@ namespace MrbCompat
             if (!wall.Live) return;
             Bounds b = c.bounds;
             Vector3 min = b.min, max = b.max;
+            wall.RawMin = min;
+            wall.RawMax = max;
             wall.MinX = min.x - Margin;
             wall.MinY = min.y - Margin;
             wall.MaxX = max.x + Margin;
@@ -211,9 +223,15 @@ namespace MrbCompat
                     // One that can move is read again at the cast when its last box, grown by Reach (more than a body
                     // moves between two reads), is near the line.
                     if (x1 < wall.MinX - Reach || x0 > wall.MaxX + Reach || y1 < wall.MinY - Reach || y0 > wall.MaxY + Reach) continue;
-                    Read(wall);
-                    Reread++;
-                    if (!wall.Live) continue;
+                    // Its bounds (one call) say whether it moved since the read; only then is it read in full.
+                    Checked++;
+                    Bounds now = wall.Collider.bounds;
+                    if (now.min != wall.RawMin || now.max != wall.RawMax)
+                    {
+                        Read(wall);
+                        Reread++;
+                        if (!wall.Live) continue;
+                    }
                 }
                 if (x1 >= wall.MinX && x0 <= wall.MaxX && y1 >= wall.MinY && y0 <= wall.MaxY && (!wall.Box || Touches(wall, sx, sy, ex, ey))) return true;
             }
