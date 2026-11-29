@@ -14,21 +14,24 @@ using UnityEngine;
 // LensDistortionBlur enabled (Berserk), the three are disabled for that render and this component, added to the camera,
 // draws the merged pass; at the end of the frame (WaitForEndOfFrame, after every camera and its image effects) the
 // game's enabled flags are put back, so the game's code (CameraZoom's pause handling reads glitch.enabled) always sees
-// its own state. Not at onPostRender: Unity runs a camera's OnRenderImage after its OnPostRender. The merged pass is a SubShader at LOD 100 of the game's Hidden/Colorful/LensDistortionBlur
-// (tools/shaders/vita_gpu.py), chosen with Shader.maximumLOD for that render only. GlitchEffect's per-frame random
+// its own state. Not at onPostRender: Unity runs a camera's OnRenderImage after its OnPostRender. The merged pass is a
+// second Pass (pass 1) appended to the game's own SubShader of Hidden/Colorful/LensDistortionBlur (tools/shaders/vita_gpu.py),
+// drawn with Graphics.Blit(..., 1). (Until 2026-11-29 it was a SubShader of its own at LOD 100 chosen with
+// Shader.maximumLOD; the PS Vita player didn't select it, and Blit drew the game's lens blur instead: no ramp, no glitch.)
+// GlitchEffect's per-frame random
 // parameters are computed here as its OnRenderImage would (it doesn't run). Nothing is released: the material is made
 // once and kept, the ramp is the game's texture, and the render textures are Unity's image-effect chain.
 // tint: none of the three is drawn, so the camera draws straight to its target as without Berserk (no render texture,
 // no copy); after it renders (Camera.onPostRender), one full-screen quad multiplies the frame by a constant colour
-// (-mrb-gpu-berserk-tint r,g,b; default 0.99,0.76,0.79, the ramp fitted over game frames): a SubShader at LOD 90 of the
-// same shader, Blend Zero SrcColor (dst x colour). The glitch's red/blue shift and the lens blur's pulsing zoom are lost.
+// (-mrb-gpu-berserk-tint r,g,b; default 0.99,0.76,0.79, the ramp fitted over game frames): a third Pass (pass 2) of the
+// game's SubShader, Blend Zero SrcColor (dst x colour), drawn as a GL triangle strip. The glitch's red/blue shift and the lens blur's pulsing zoom are lost.
 // off: none of the three and no tint (a measuring aid: what Berserk's effects cost at all).
 // MRB_GPU berserk lines: each take-over start and end, with the pass's settings.
 namespace MrbCompat
 {
     public class PerfGpuBerserk : MonoBehaviour
     {
-        public const int MergedLod = 100, TintLod = 90;
+        public const int MergedPass = 1, TintPass = 2;
         static Color tint = new Color(0.99f, 0.76f, 0.79f, 1f);
         static bool registered;
         static string mode = "game";
@@ -158,14 +161,14 @@ namespace MrbCompat
                     t.tint = t.pass.PrepareTint(shader);
                     if (!t.tint)
                     {
-                        Debug.LogWarning("MRB_GPU berserk: " + shader.name + " has no tint SubShader (LOD " + TintLod + "); merged");
+                        Debug.LogWarning("MRB_GPU berserk: " + shader.name + " has no tint pass (pass " + TintPass + "); merged");
                         mode = "merged";
                     }
                 }
                 if ((mode == "merged" || mode == "lite") && !t.pass.Prepare(t, shader))
                 {
                     // A build whose LensDistortionBlur lacks the merged SubShader: the game's passes.
-                    Debug.LogWarning("MRB_GPU berserk: " + shader.name + " has no merged SubShader (LOD " + MergedLod + "); game");
+                    Debug.LogWarning("MRB_GPU berserk: " + shader.name + " has no merged pass (pass " + MergedPass + "); game");
                     mode = "game";
                     return;
                 }
@@ -244,8 +247,6 @@ namespace MrbCompat
         // ---- the pass (one per camera, enabled only for the renders it takes over)
 
         Material material;
-        Shader lowered;
-        int lowerBefore;
         float glitchUp, glitchDown, flicker, glitchUpTime = 0.05f, glitchDownTime = 0.05f, flickerTime = 0.5f;
         float filterRadius, random;
 
@@ -256,15 +257,8 @@ namespace MrbCompat
                 material = new Material(shader);
                 material.hideFlags = HideFlags.HideAndDontSave;
             }
-            int before = shader.maximumLOD;
-            shader.maximumLOD = MergedLod;
-            if (material.GetTag("MrbBerserk", false) != "1")
-            {
-                shader.maximumLOD = before;
-                return false;
-            }
-            if (lowered == null) lowerBefore = before;
-            lowered = shader;
+            // The game's SubShader with the two passes appended (pass 0 is the game's).
+            if (material.passCount <= TintPass) return false;
             if (mode == "lite") material.EnableKeyword("MRB_BERSERK_LITE");
             else material.DisableKeyword("MRB_BERSERK_LITE");
 
@@ -344,43 +338,30 @@ namespace MrbCompat
                 tintMaterial = new Material(shader);
                 tintMaterial.hideFlags = HideFlags.HideAndDontSave;
             }
-            int before = shader.maximumLOD;
-            shader.maximumLOD = TintLod;
-            bool has = tintMaterial.GetTag("MrbBerserkTint", false) == "1";
-            shader.maximumLOD = before;
             tintMaterial.SetColor("_MrbTint", tint);
-            return has;
+            return tintMaterial.passCount > TintPass;
         }
 
         void DrawTint()
         {
-            Shader shader = tintMaterial.shader;
-            int before = shader.maximumLOD;
-            shader.maximumLOD = TintLod;
-            try
-            {
-                GL.PushMatrix();
-                GL.LoadOrtho();
-                tintMaterial.SetPass(0);
-                GL.Begin(GL.QUADS);
-                GL.Color(tint);
-                GL.Vertex3(0f, 0f, 0f);
-                GL.Vertex3(0f, 1f, 0f);
-                GL.Vertex3(1f, 1f, 0f);
-                GL.Vertex3(1f, 0f, 0f);
-                GL.End();
-                GL.PopMatrix();
-            }
-            finally
-            {
-                shader.maximumLOD = before;
-            }
+            // GL immediate mode: Graphics.DrawMeshNow draws nothing on the PS Vita player (PR #28). The PC copy's
+            // Internal-Colored has one pass and takes the colour from the vertices.
+            bool pc = tintMaterial.passCount <= TintPass;
+            GL.PushMatrix();
+            GL.LoadOrtho();
+            tintMaterial.SetPass(pc ? 0 : TintPass);
+            GL.Begin(GL.TRIANGLE_STRIP);
+            GL.Color(tint);
+            GL.Vertex3(0f, 0f, 0f);
+            GL.Vertex3(0f, 1f, 0f);
+            GL.Vertex3(1f, 0f, 0f);
+            GL.Vertex3(1f, 1f, 0f);
+            GL.End();
+            GL.PopMatrix();
         }
 
         void Restore()
         {
-            if (lowered != null) lowered.maximumLOD = lowerBefore;
-            lowered = null;
         }
 
         void OnRenderImage(RenderTexture source, RenderTexture destination)
@@ -390,7 +371,7 @@ namespace MrbCompat
                 Graphics.Blit(source, destination);
                 return;
             }
-            Graphics.Blit(source, destination, material);
+            Graphics.Blit(source, destination, material, MergedPass);
         }
     }
 }
