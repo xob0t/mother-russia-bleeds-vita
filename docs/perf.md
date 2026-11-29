@@ -1199,7 +1199,10 @@ An option: no shadows in crowds only, normal fights keep theirs. `-mrb-crowd-sha
 - The gain is small: about 1-2 fps where the crowd is. The round-2 knock-out (`ko1`, +2.4 fps in 5-5) switched off every ShadowMaker renderer, the weapons' too, and ran with the phase timing on; without it 5-5 now runs at 45 fps, where the same 0.7 ms of render is worth less than at 37.
 - No exception and no new crash dump in `cs1-22`, `cs2-55`, `cs3-shots`, nor in Vita3K (2-2, 5-5, 1-1). At the end the console was left with the game closed, args.txt empty and the lock released.
 
-## Sweep of every scene on master's defaults (2026-11-29, console .151, hard difficulty)
+## Sweep of every scene on master's defaults (2026-11-29, console .151, hard difficulty): invalidated
+
+**Invalidated by the registry fault** ("Empty registries after a level change", below): most of its rows ran with empty registries, so they are low by the fault, not by hard difficulty.
+The rerun on the fixed build replaces it: "Sweep of every scene, again, on healthy registries", at the end.
 
 Measurement only, no code change. Build `mrb-vita-20261129-0048-0a43de5b.vpk` (master b46de9e, with PR #17), installed 01:56:55-02:09:32. Uncapped (`-mrb-fps-lock off`), ARM 444 / GPU 222. `-mrb-sweep 75 -mrb-autoplay -mrb-god -mrb-heartbeat 2 -mrb-load-trace`, the 2026-11-27 sweep's flags without `-mrb-phases -mrb-threads 5`, which cost about 4 ms a frame (crowds round 2, above). These are real frame rates. Every scene in build order, 1-45, in three runs: `sw1129-a` (1-15), `sw1129-b` (16-30) and `sw1129-c` (31-45).
 
@@ -1496,3 +1499,153 @@ So the 11-29 sweep's "fight levels fell on hard" is mostly this fault. It needs 
   - build `mrb-vita-20261129-0851-fdfd0608.vpk` (reference comparer, id-0 test) was installed 08:51:49-09:04:26, and `rs4-fix4-32` (5-3 into 5-4, then 3-2 from the menu) ran in the same lock hold: 3-2 59.9 fps (p10 57.0), 0 exceptions, no MRB_SCANS line (the destroyed roots went quietly through the null test);
   - in Vita3K, build `mrb-vita-20261129-0918-9ae36ffc.vpk` (the same, plus the report line) logs the two removals above, once each. After the 5-4 → menu load it has 0 exceptions, `12 UI animators active, 5 paused as hidden, 5 more given a canvas` in 1-1, and no image effect on the main camera.
 - At the end the console was left with the game closed and args.txt empty.
+
+## Sweep of every scene, again, on healthy registries (2026-11-29 afternoon, console .151, hard difficulty)
+
+Measurement only, no code change.
+This repeats the morning's sweep (above, invalidated) on a build with the registry fix ("Empty registries after a level change"), so every scene runs with working registries.
+
+- **Build.** `mrb-vita-20261129-1209-92c4836f.vpk`, master b85feb4 (with #22 and #23), installed 12:09:47-12:20:31.
+- **Flags.** The morning's, plus an explicit difficulty: `-mrb-sweep 75 -mrb-autoplay -mrb-god -mrb-heartbeat 2 -mrb-fps-lock off -mrb-load-trace -mrb-difficulty 3`. No `-mrb-phases`, no `-mrb-threads`. ARM 444 / GPU 222.
+- **Runs.** The scenes in build order, 1-45: `sw1129b-a` (1-15) and `sw1129b-b` (16-30) in the install's lock hold, then `sw1129b-c` (31-45).
+- **Which build ran.** The console's install record (`work/vita/synced-MRBV00001.json`) was last written at 12:20:30, by this install. `which_build.py` can't tell this build from `1125-f1360bdf`: their global-metadata.dat is the same.
+- **Columns.** The same as the morning's (`work/perf/sw-1129/sweep.py`): fps median (p10) of the 2-s beats from 4 s after the start, missed vsyncs, worst frame (median beat's), load.
+- **Easy pass.** `sw1129b-e1` repeats the scenes under 55 fps (all but 7-2, a short passage) at `-mrb-difficulty 1`.
+- **Survival ignores the difficulty.** `Survival.Start` sets `Toolbox.difficulty = 2`, so every Survival row is at normal, in this sweep and the morning's. The easy pass's Survival rows are repeats at the same setting.
+
+| Scene | 11-27 (easy) | 11-29 morning (hard; † empty registries) | **now, hard** fps (p10) | missed vsyncs | worst frame ms (median beat) | load s | now, easy |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| Tutorial (into 0-1) | 59.9 | 59.9 | **59.9** (59.8) | 7% | 2797 (24) | 25.9 | |
+| Level 0-1 | 59.9 | 31.4 † | **59.9** (59.9) | 4% | 1394 (22) | 6.4 | |
+| Level 1-Intro (into 1-1) | - | 56.0 † | **58.0** (13.2) | 28% | 1678 (61) | 2.2 | |
+| Level 1-1 | 59.4 | 43.8 † | **59.9** (57.4) | 3% | 1376 (24) | 7.0 | |
+| Level 1-2 | - | 17.5 † | **59.0** (42.8) | 10% | 85 (30) | 8.5 | |
+| Level 1-3 | - | 29.9 † | **59.9** (57.5) | 1% | 75 (26) | 6.7 | |
+| Level 2-1 | 59.8 | 46.0 † | **59.9** (59.9) | 0% | 52 (19) | 9.1 | |
+| Level 2-2 | 22.8 | 14.1 † | **48.8** (19.3) | 24% | 78 (38) | 8.9 | 40.8 (21.7) |
+| Level 2-3 | - | 20.6 † | **43.9** (40.6) | 25% | 106 (37) | 6.3 | 44.9 (42.5) |
+| Level 3-1 | 40.5 | 40.9 † | **59.9** (56.6) | 2% | 73 (24) | 9.9 | |
+| Level 3-2 | 53.5 | 32.8 † | **59.9** (59.9) | 0% | 38 (19) | 7.5 | |
+| Level 3-3 | - | 23.3 † | **55.5** (51.4) | 7% | 67 (37) | 8.2 | |
+| Level 3-4 | - | 38.9 † | **59.9** (59.9) | 0% | 32 (20) | 8.1 | |
+| Level 4-1 | - | 26.5 † | **46.5** (44.2) | 18% | 52 (38) | 6.0 | 46.0 (44.5) |
+| Level 4-2 | - | 31.7 † | **59.9** (59.9) | 0% | 44 (21) | 8.2 | |
+| Level 4-3 | 59.5 | 59.9 | **59.9** (59.5) | 0% | 39 (27) | 29.6 | |
+| Level 4-4 | - | 28.2 | **45.0** (31.4) | 26% | 93 (39) | 7.7 | 29.4 (20.9) |
+| Level 5-1 | - | 59.9 | **59.9** (59.8) | 0% | 48 (28) | 4.7 | |
+| Level 5-2 | 45.3 | 59.9 | **59.9** (55.5) | 3% | 42 (28) | 9.0 | |
+| Level 5-3 (into 5-4) | - | 30.0 | **30.0** (29.5) | 52% | 2356 (40) | 8.6 | 30.2 (4.0) |
+| Level 5-4 | - | 30.0 † | **59.9** (59.4) | 3% | 1092 (24) | 7.7 | |
+| Level 5-5 | 27.7 | 14.8 † | **38.0** (31.7) | 32% | 188 (44) | 7.7 | 40.9 (34.1) |
+| Level 6-1 | 55.6 | 31.9 † | **56.0** (53.5) | 7% | 71 (37) | 10.2 | |
+| Level 6-2 | - | 24.4 † | **52.9** (30.4) | 19% | 67 (38) | 9.6 | 55.0 (31.6) |
+| Level 6-3 | - | 30.0 † | **58.0** (27.8) | 17% | 143 (36) | 7.3 | |
+| Level 7-1 | 59.5 | 43.0 † | **59.9** (55.4) | 3% | 64 (29) | 7.4 | |
+| Level 7-2 (into 7-3) | - | 22.2 † | **33.4** (0.2) | 47% | 4415 (812) | 4.0 | |
+| Level 7-3 | - | 19.0 † | **43.6** (42.5) | 28% | 1063 (37) | 9.1 | 40.8 (38.2) |
+| Level 7-4 (into 8-1) | - | 59.9 † | **59.9** (2.5) | 31% | 4343 (22) | 3.0 | |
+| Level 8-1 | 45.5 | 18.2 † | **43.6** (42.5) | 27% | 1258 (38) | 10.8 | 48.5 (45.5) |
+| Level 8-2 | - | 59.9 | **59.4** (53.4) | 3% | 361 (35) | 29.8 | |
+| Level 8-3 | - | 54.9 | **40.4** (14.0) | 40% | 186 (46) | 7.6 | 48.1 (34.0) |
+| Level 8-4 | - | 59.9 | **59.9** (58.4) | 1% | 37 (27) | 10.1 | |
+| Level 8-5 | 37.9 | 58.4 | **59.0** (53.3) | 4% | 58 (31) | 10.1 | |
+| Level 8-6 (into Menu) | - | 59.9 | **59.9** (59.6) | 5% | 2175 (35) | 2.6 | |
+| Survival 0 | - | 41.1 † | **59.9** (59.9) | 0% | 64 (21) | 6.9 | |
+| Survival 1 | - | 39.8 † | **59.9** (58.6) | 1% | 368 (26) | 8.4 | |
+| Survival 2 | - | 28.9 † | **54.0** (48.0) | 12% | 42 (36) | 8.1 | 55.9 (55.4), same difficulty |
+| Survival 3 | - | 42.9 † | **56.0** (53.5) | 6% | 41 (36) | 7.3 | |
+| Survival 4 | - | 20.5 † | **59.9** (59.9) | 0% | 51 (23) | 9.3 | |
+| Survival 5 | - | 49.2 † | **59.9** (59.4) | 1% | 49 (27) | 8.1 | |
+| Survival 6 | - | 19.8 † | **39.1** (38.5) | 28% | 56 (38) | 7.8 | 23.0 (16.8), same difficulty |
+| Survival 7 | - | 34.1 † | **59.9** (59.2) | 1% | 44 (25) | 6.5 | |
+| Survival 8 | - | 27.9 † | **59.9** (59.9) | 0% | 59 (25) | 7.2 | |
+| Survival 9 | - | 49.7 † | **59.9** (59.9) | 0% | 46 (21) | 6.0 | |
+
+The morning's 4-4 and 8-3 rows carry no † but differ by 15-17 fps. The bot's fights differ between runs, and the easy pass shows by how much (below).
+
+**What the fault cost.** With working registries, 32 of the 45 scenes hold 55 fps or more on hard, against 10 in the morning.
+- 0-1, 1-1, 1-2, 1-3, 2-1, 3-2, 3-4, 4-2, 7-1, Survival 0, 1, 4, 5, 7, 8 and 9 hold 59-60.
+- 3-1 holds 59.9 as well, against 40.9 in the morning. Both builds have the snow work of 11-28, so the morning's 3-1 was the fault too.
+- The scenes that ran healthy in the morning (the Tutorial, 4-3 to 5-3, 8-2, 8-4 to 8-6) agree within 1 fps, except 4-4 and 8-3 (the bot's fights, below).
+- So the morning's "the fight levels fell on hard" was the fault. Hard costs fps only where crowds gather, in 2-2, 5-5 and 8-3.
+
+**Registries after every transition.** `work/perf/sw-1129b/health.py` splits each log at MRB_START.
+- In every level of every run, PerfUi found 12-16 UI animators (4 in the 1-Intro passage) (`N UI animators active, M paused as hidden`; never the fault's `0 active, 0 paused`).
+- PerfGpu turned the neutral BrightnessContrastGamma off (`MRB_GPU bcg off`), and PerfLights found the scene's lights (2-94).
+- That holds after the game's own transitions too: Tutorial → 0-1, 1-Intro → 1-1, 5-3 → 5-4, 7-2 → 7-3, 7-4 → 8-1, and 8-6 → Menu, each followed by another load.
+
+**MRB_SCANS lines,** one at each stale kept root, once each, then nothing:
+
+| Run | at | line |
+|---|---|---|
+| `sw1129b-a` | 144.6 s, in Level 0-1 (after the Tutorial → 0-1 → menu loads) | `removed a destroyed kept root: Player1 (-15948), id now 0 (collecting BrightnessContrastGamma in Level 0-1; 1 kept roots left)` |
+| `sw1129b-b` | 517.2 s, 5-4 → menu | `Player1 (-42350)` and `AllyOld (68266)`, `collecting CanvasGroup in Loading` |
+| `sw1129b-b` | 1163.7 s, 7-3 → menu | `Player1 (-91704)` |
+| `sw1129b-b` | 1345.1 s, 8-1 → menu | `Player1 (-107540)` |
+| `sw1129b-c` | 485.6 s, 8-6 → menu | `Player1 (-59586)`, `collecting BrightnessContrastGamma in Menu` |
+| `sw1129b-e1` | 515.8 s, 5-4 → menu | `Player1 (-48460)` and `AllyOld (70928)` |
+
+No `MRB_SCANS dropped ...` line, so no collect threw.
+
+**Exceptions** (repeats counted from the log's `(the line above N more times)`):
+
+| Run | morning (`sw1129-*`) | **now** |
+|---|--:|--:|
+| a (1-15) | 380 message-less + 59 null checks | **148 null checks** (0-1: 5; 4-1: 143) |
+| b (16-30) | 6185 message-less | **0** |
+| c (31-45) | 260 message-less + 1 null check | **1 null check** (Survival 7) |
+| e1 (easy pass) | - | 144 null checks (4-1); 6 message-less (the end of 2-3) |
+
+- **The fault's exceptions are gone.** It threw `NullReferenceException` with no message, every frame in 7-3 and 8-1. In b and c there are none.
+- **"Null checks"** are IL2CPP's own (`NullReferenceException: A null value was found where an object instance was required.`), from game or port code. They come with the morning's sweep and with the 11-27 sweep (`sw1127-a`: 4 in 0-1), so they predate the registries.
+  - **4-1:** a burst of 143-144 over 3 s, 5.4 s after the level starts, in the frame the bot takes player 1 (`MRB_AUTOPLAY leading Player1`). It happens in every run that visits 4-1: `sw1129b-a`, `sw1129b-e1`, and the morning's `sw1129-a` (51). Not traced; no stack in the console's log.
+  - **0-1:** 5 at 128-131 s, just after the Tutorial leads into it; 4 in `sw1127-a` at the same point.
+  - **Survival 7:** one.
+- **The 6 message-less ones in the easy pass** come at 238.1-238.9 s. That is the sweep's end of 2-3, in the Boss2 fight (the bot's `controls=False`), as the sweep loads the menu. PerfUi had just counted 9 UI animators, and the next level was healthy, so this isn't the registry fault. They came once, and not in the hard run's 2-3.
+- No new crash dump (newest still 2026-11-27 04:07).
+
+**The easy pass: the bot's path matters more than the difficulty.**
+- 2-2 (48.8 hard, 40.8 easy) and 4-4 (45.0, 29.4) ran slower on easy.
+- Survival 6, at the same difficulty both times, gave 39.1 and 23.0.
+- Only 8-1 (+4.9) and 8-3 (+7.7) rose clearly: 8-3 on easy had up to 15 enemies near the bot, against 32 on hard.
+- One 75-s pass of the bot can move a fight scene by 15 fps. Scenes within 5 fps of each other below don't rank firmly.
+
+**Under 55 fps on hard, slowest first.** Two kinds of evidence:
+- **Enemies.** `work/perf/sw-1129b/crowd.py` sorts each scene's beats by the bot's enemy count (MRB_AUTOPLAY `targets=`, every 10 s). A scene at 60 with none near and slow in fights is limited by its fights. One slow with none near is limited by the scene.
+- **Earlier profiles.** The 2026-11-27/28 profiled runs named, for the scenes they covered.
+
+Nothing here was profiled (no `-mrb-phases`). perf.txt's CPU samples are single moments, and the main thread moves between cores, so they aren't used.
+
+| # | Scene | morning | **now** | easy | fps, none near / 1-3 / 4+ | most enemies | likely limit |
+|--:|---|--:|--:|--:|---|--:|---|
+| 1 | 5-3 | 30.0 | **30.0** | 30.2 | 30.5 / 30.0 / - | 3 | **The scene, not the fight.** A flat 33 ms frame for the whole Delirium sequence: two 2-s beats at 49 fps, then 29.5-30.8 to the end. The same healthy in the morning and on easy. keep-rt learned two sets of image effects in its first 3 s (11 temporary textures, some 960x960). Likely the GPU and the effects; to profile first. |
+| 2 | 5-5 | 14.8 † | **38.0** | 40.9 | 59.4 / 33.7 / - | 1 near (35 in the level) | CPU: the crowd, 35 characters (11-27, crowds rounds 1-2) |
+| 3 | Survival 6 | 19.8 † | **39.1** | 23.0 (same difficulty) | 53.5 / 39.1 / - | 3 | CPU in the waves (slow with enemies near). An unzoomed scene (11-27's list), so the GPU may share it. |
+| 4 | 8-3 | 54.9 | **40.4** | 48.1 | 59.9 / 41.6 / 24.9 | 32 | **CPU: crowd size.** The one scene where the bot met 15-32 enemies at once. The morning's run met fewer. |
+| 5 | 7-3 | 19.0 † | **43.6** | 40.8 | 44.5 / 43.6 / - | 3-5 | **The scene.** The same 44 with no enemy near and on easy: the arena's spectators (CPU, 11-28) and the background fill (2-3 fps, GPU). 43.3 in `s4-sweep` (11-28). |
+| 6 | 8-1 | 18.2 † | **43.6** | 48.5 | 55.0 / 43.5 / 43.5 | 6 | list8 lighting: the main thread waits for the render thread (11-27, prerender 6.7 ms), plus the fights. 46.0 in `rs3-fix-sweep`. |
+| 7 | 2-3 | 20.6 † | **43.9** | 44.9 | 46.5 / 43.4 / - | 2 | **The scene.** 46 with none near, the same on easy. An unzoomed scene, like 8-5, which was GPU-bound by its pixels (11-27). A guess: GPU. |
+| 8 | 4-4 | 28.2 | **45.0** | 29.4 | 52.5 / 41.9 / - | 3-4 | Fights (slower with enemies near); 29.4 on the easy pass, so the bot's path. Not profiled. |
+| 9 | 4-1 | 26.5 † | **46.5** | 46.0 | 59.8 / 46.3 / 43.6 | 5 | CPU in fights (60 with none near) |
+| 10 | 2-2 | 14.1 † | **48.8** | 40.8 | 47.0 / 56.0 / 49.5 | 8 (12 easy) | CPU: the opening crowd's characters and weapons (11-27: main thread 94-98%; crowds rounds 1-2) |
+| 11 | 6-2 | 24.4 † | **52.9** | 55.0 | 53.5 / 46.2 / - | 1 | Mostly the scene (53.5 with none near), lower in fights. Not profiled. |
+| 12 | Survival 2 | 28.9 † | **54.0** | 55.9 (same difficulty) | 55.4 / 54.0 / - | 3 | Near the line: the scene (55 with none near) |
+
+7-2 (33.4) is a 4-s passage into 7-3; its beats are the load, not play.
+
+**Next.**
+- **A profiled pass** (`-mrb-phases -mrb-threads 5`, and a GPU-clock A/B, `-mrb-gpu-mhz`) of 5-3, 2-3, 7-3 and 6-2, the scenes slow without a fight, to settle CPU against GPU.
+  - 5-3 first: it runs a steady 30 whatever happens, so one A/B of the clock or `-mrb-disable-fx` should show what holds it.
+- **8-3 and 5-5:** the crowd cost per character (crowds rounds 1-2), now the main limit in fights on hard.
+- **4-1's burst** of null checks when the bot takes player 1: trace it in Vita3K.
+- **A second pass** of the fight scenes, to average out the bot's path before ranking them closely.
+
+**The save.** The easy pass saved `difficulty` 1 into `Savegame.nekro` (byte 0x570), at the 5-3 → 5-4 unlock (Toolbox.UnlockLevel saves).
+- A sweep without `-mrb-difficulty` plays at the save's value. So `sw1129b-d3b` (`-mrb-sweep 75 -mrb-sweep-list 5-3 -mrb-difficulty 3`, 14:39-14:44) saved 3 again, and its pull reads 03.
+- A 20-s 5-1 run before it (`sw1129b-d3`, no unlock) left it at 1.
+
+**Runs and install.**
+- Install on .151: `mrb-vita-20261129-1209-92c4836f.vpk` 12:09:47-12:20:31, then `sw1129b-a` and `-b` in the same lock hold (to 13:25:59).
+- Later holds, without a reinstall: `sw1129b-c` 13:26-13:59, `sw1129b-e1` 13:59-14:33, `sw1129b-d3` and `-d3b` 14:34-14:44.
+- Runs: `work/perf/runs/sw1129b-*`. Scripts (`hold1-3.sh`, `health.py`, `crowd.py`, `cpu.py`) and outputs: `work/perf/sw-1129b/`.
+- No crash. At the end the console has this build installed, the game closed and args.txt empty.
