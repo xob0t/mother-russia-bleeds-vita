@@ -394,33 +394,39 @@ namespace MrbCompat
             string depthBefore = cam != null ? cam.depthTextureMode.ToString().Replace(", ", "+") : "-";
             bool peaked = false;
             int frames = 0;
+            float held = 0f, holdStart;  // seconds spent in holds, left out of the times
             sink = light;
             // The light phase: from the launch (the light on) to the pulse (Player.Inject: 0.25 s into the short Inject
             // clips, 3 s into Serguei's first and the Delirium ones). The light stays on to EndInject.
-            while (Time.realtimeSinceStartup - start < 6f)
+            while (Time.realtimeSinceStartup - start - held < 6f)
             {
                 yield return null;
-                if (lightOff < 0f && (action == null || !action.enabled)) lightOff = Time.realtimeSinceStartup - start;
+                if (lightOff < 0f && (action == null || !action.enabled)) lightOff = Time.realtimeSinceStartup - start - held;
                 int p = pulseField != null ? (int)pulseField.GetValue(zoom) : 0;
                 if (p != 0) break;
                 if (++frames == 3)
                 {
                     reach = Reach(action);
+                    holdStart = Time.realtimeSinceStartup;
                     if (hold > 0f) yield return StartCoroutine(Hold("heal-" + n.ToString("D2") + "-light-", scene, zoom));
+                    held += Time.realtimeSinceStartup - holdStart;
                 }
             }
             sink = pulse;
-            float pulseStart = Time.realtimeSinceStartup;
+            float pulseStart = Time.realtimeSinceStartup, pulseAt = pulseStart - start - held;
             while (Time.realtimeSinceStartup - pulseStart < 2f)
             {
-                if (lightOff < 0f && (action == null || !action.enabled)) lightOff = Time.realtimeSinceStartup - start;
+                if (lightOff < 0f && (action == null || !action.enabled)) lightOff = Time.realtimeSinceStartup - start - held;
                 int p = pulseField != null ? (int)pulseField.GetValue(zoom) : 0;
-                if (p == 0 && Time.realtimeSinceStartup > pulseStart) break;
+                if (p == 0) break;
                 if (p == -1 && !peaked)
                 {
                     peaked = true;
                     fx = Effects();
+                    holdStart = Time.realtimeSinceStartup;
                     if (hold > 0f) yield return StartCoroutine(Hold("heal-" + n.ToString("D2") + "-pulse-", scene, zoom));
+                    held += Time.realtimeSinceStartup - holdStart;
+                    pulseStart += Time.realtimeSinceStartup - holdStart;
                 }
                 yield return null;
             }
@@ -429,13 +435,13 @@ namespace MrbCompat
             float afterStart = Time.realtimeSinceStartup;
             while (Time.realtimeSinceStartup - afterStart < 2f)
             {
-                if (lightOff < 0f && (action == null || !action.enabled)) lightOff = Time.realtimeSinceStartup - start;
+                if (lightOff < 0f && (action == null || !action.enabled)) lightOff = Time.realtimeSinceStartup - start - held;
                 yield return null;
             }
             sink = null;
             Camera main = PerfCache.MainCamera();
             Debug.Log("MRB_HEAL n=" + n + " mode=" + mode + " scene=" + scene + " char=" + Get(player, "char_name") + " before=" + Stats(before) + " light=" + Stats(light) +
-                      " pulse=" + Stats(pulse) + " after=" + Stats(after) + " pulse_at_s=" + (pulseStart - start).ToString("F2", Inv) + " light_on_s=" + (lightOff >= 0f ? lightOff.ToString("F2", Inv) : ">6") + " " + reach + " " + fx +
+                      " pulse=" + Stats(pulse) + " after=" + Stats(after) + " pulse_at_s=" + pulseAt.ToString("F2", Inv) + " light_on_s=" + (lightOff >= 0f ? lightOff.ToString("F2", Inv) : ">6") + " " + reach + " " + fx +
                       " depth=" + depthBefore + "->" + (main != null ? main.depthTextureMode.ToString().Replace(", ", "+") : "-"));
             PerfGpuHeal.Test(null);
             running = false;
