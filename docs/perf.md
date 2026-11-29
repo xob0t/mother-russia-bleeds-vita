@@ -1319,10 +1319,12 @@ The same fault made the 11-29 sweep's NullReferenceException storms in 7-3 and 8
 
 **Why.**
 - `PerfFind.SceneComponents` keeps the roots of the objects kept over loads, so that their inactive children are found too.
-- On a load after a level that the game left for the next one by itself, `transform.root` of such an object gave a Transform with instance id 0. It isn't `== null`, but it throws a NullReferenceException with no message on every call.
-- The roots are the game's own objects kept over loads. Build `mrb-vita-20261129-0812-f45aa43e.vpk` names them in Vita3K at the 5-4 → menu load: `MRB_SCANS dropped a kept root that can no longer be read: Player1 (-15944), id now 0` and `AllyOld (24572), id now 0`. They are the player and the ally that GameManager carries into the next level (renamed AllyOld, DontDestroyOnLoad), both destroyed by then. Their Transforms' instance ids had turned to 0, and the managed `== null` still said they were alive.
-- Kept, it made every collect of every type throw from then on.
+- After a level that the game leaves for the next one by itself (3-1 into 3-2, 5-3 into 5-4), two of those roots are `Player1` and `AllyOld`, the ally that GameManager carries into the next level (renamed AllyOld, DontDestroyOnLoad).
+- The next load (the death's reload in the playtest, the way back to the menu in the sweep) destroys them. On the PS Vita player their Transforms' instance id then reads 0.
+- `UnityEngine.Object` hashes by its instance id, so the `HashSet<Transform>` holding the roots looked in the wrong bucket and never removed them. MonoPSP2's `RemoveWhere` calls `Remove`, which hashes again.
+- Every later collect called `GetComponentsInChildren` on the dead roots and threw a NullReferenceException with no message. Every collect of every type then failed for the rest of the session.
 - PerfFind sets its scene signature before it collects, so a registry that threw stayed empty until the next scene change, where it threw again.
+- The first version of the fix (below, builds f0b2501b and 7f963154) read this as roots that aren't `== null` but throw. The review of PR #23 found the hash. Build 9ae36ffc's log shows what really happens: `MRB_SCANS removed a destroyed kept root: Player1 (-15950), id now 0` and `AllyOld (24572), id now 0`, both at the 5-4 → menu load, once each, then nothing.
 - Every consumer lost its objects: PerfUi's Animators and Canvases, PerfScriptUi's CanvasGroups, PerfGpu's BrightnessContrastGamma and Renderers, and PerfLights' Lights.
 - PerfLightList (list8 in 7-3 and 8-1) collects again every frame until a collect succeeds, so there the exception came every frame: the sweep's 30-40 a second.
 - No plain reload does this. On the same build, three `-mrb-load-reload` reloads of 3-2 started from the menu stayed healthy at 59.9 fps (`rs1-32-reload`). In Vita3K, an idle 3-1 → 3-4 by `-mrb-scene-timeout` stayed healthy, and so did the bot's death and reload in 3-1.
@@ -1330,12 +1332,12 @@ The same fault made the 11-29 sweep's NullReferenceException storms in 7-3 and 8
 - The 11-29 sweep's "not in Vita3K" only meant that its Vita3K check loaded 7-3 and 8-1 from the menu. In Vita3K, `-mrb-sweep 200 -mrb-sweep-list 5-3,1-1 -mrb-autoplay -mrb-god` breaks the playtest build every time at the 5-4 → menu load.
 
 **The fix** (PerfSpawn.cs):
-- A root is stale when its instance id reads 0. That is a managed field, never 0 for a live object, so it can be read without a native call.
-- A stale or unreadable root is not kept. The log names the component that led to it.
-- A kept root that turns stale, or whose `GetComponentsInChildren` throws, is dropped. The set compares roots by reference: Unity hashes an Object by its id, and a stale root's id has changed since it went in.
+- The kept roots are compared by reference (`RuntimeHelpers.GetHashCode`), so a destroyed root leaves the set. A destroyed root whose id reads 0 is reported once (`MRB_SCANS removed a destroyed kept root`).
+- A root whose id reads 0 is never called natively. That id is a managed field, never 0 for a live object. Such a root is not kept, and a kept root that turns that way, or whose `GetComponentsInChildren` throws, is dropped (`MRB_SCANS dropped ...`).
 - A component whose GameObject can't be read is skipped.
 - Each of these logs an `MRB_SCANS` line.
 - A collect that throws anyway is tried again a second later, instead of leaving the registry empty for the scene.
+- PerfLightList's own collect (it calls `SceneComponents` directly) gets the same 1-s retry, so nothing left there can throw every frame again.
 - Nothing else changes: with healthy registries every consumer works as before.
 
 **Counts in Vita3K** (Level 1-1 after the 5-3 → 5-4 → menu path, `-mrb-census -mrb-probe 10`):
@@ -1379,4 +1381,7 @@ So the 11-29 sweep's "fight levels fell on hard" is mostly this fault. It needs 
   - `mrb-vita-20261129-0629-f0b2501b.vpk` 06:34:27-06:46:58 (overwritten by another agent's install before its test ran);
   - `mrb-vita-20261129-0735-7f963154.vpk` 07:35:46-07:48:22, then `rs3-fix-sweep` in the same lock hold.
 - Vita3K: instances 33 and 34. The playtest build is retitled MRBR00001, the fix MRBR00002 (`work/respawn/retitle.py`). Runs and screenshots are in `/opt/vita3k/out/rs-*` on green and in `work/respawn/shots`.
+- After the review:
+  - build `mrb-vita-20261129-0851-fdfd0608.vpk` (reference comparer, id-0 test) was installed 08:51:49-09:04:26, and `rs4-fix4-32` (5-3 into 5-4, then 3-2 from the menu) ran in the same lock hold: 3-2 59.9 fps (p10 57.0), 0 exceptions, no MRB_SCANS line (the destroyed roots went quietly through the null test);
+  - in Vita3K, build `mrb-vita-20261129-0918-9ae36ffc.vpk` (the same, plus the report line) logs the two removals above, once each. After the 5-4 → menu load it has 0 exceptions, `12 UI animators active, 5 paused as hidden, 5 more given a canvas` in 1-1, and no image effect on the main camera.
 - At the end the console was left with the game closed and args.txt empty.

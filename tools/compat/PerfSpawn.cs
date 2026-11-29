@@ -277,14 +277,17 @@ namespace MrbCompat
         // `_Soundbank` after the first load, in Vita3K, `-mrb-scans check`), like an asset. Those come from
         // FindObjectsOfType instead (the active ones, which leaves out assets), and from the hierarchies under their
         // roots (their inactive children). The roots seen are kept for every type.
-        // A kept root can be unreadable: on a load after a level the game left for the next by itself (5-3 into 5-4, then
-        // the menu; 3-1 into 3-2, then a death's reload), `transform.root` of an object kept over loads gave a Transform
-        // with instance id 0 that isn't == null but throws a NullReferenceException (no message) on every call. Kept, it
-        // made every collect of every type throw for the rest of the session: the registries stayed empty (no HUD
-        // overlay, UI Animators running, the neutral BrightnessContrastGamma pass on, no lights for PerfLights), and the
-        // list8 levels, which collect again each frame until one succeeds, threw every frame (docs/perf.md, "Empty
-        // registries after a level change"). Such a root is skipped or dropped and reported (MRB_SCANS), a component that
-        // can't be read is skipped, and a collect that fails anyway is tried again a second later.
+        // Destroyed roots must leave the set. Player1 and AllyOld (the ally GameManager carries into the next level) are
+        // kept roots after a level the game leaves for the next by itself (5-3 into 5-4, 3-1 into 3-2); the next load
+        // (the menu, a death's reload) destroys them, and on the PS Vita player their instance id then reads 0.
+        // UnityEngine.Object hashes by that id, so the HashSet<Transform> this was looked in the wrong bucket and never
+        // removed them (MonoPSP2's RemoveWhere calls Remove, which hashes again). Every later collect of every type
+        // called GetComponentsInChildren on them and threw a NullReferenceException (no message) for the rest of the
+        // session: the registries stayed empty (no HUD overlay, UI Animators running, the neutral
+        // BrightnessContrastGamma pass on, no lights for PerfLights), and the list8 levels, which collect again each
+        // frame, threw every frame (docs/perf.md, "Empty registries after a level change"). Now the set compares by
+        // reference, a root whose id is 0 is never touched natively, a root that throws anyway is dropped, an unreadable
+        // component is skipped, each is reported (MRB_SCANS), and a collect that fails anyway is tried again 1 s later.
         // By reference: UnityEngine.Object hashes by its instance id, and a stale root's id has turned to 0 by the time
         // it is dropped, so a HashSet with Unity's own equality looked in the wrong bucket and never removed it.
         static readonly HashSet<Transform> keptRoots = new HashSet<Transform>(new ByReference());
