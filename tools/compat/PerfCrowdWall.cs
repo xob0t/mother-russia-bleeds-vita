@@ -15,8 +15,9 @@ using UnityEngine;
 // The colliders: every loaded Collider2D on those layers (inactive ones too, and those under objects kept over loads:
 // PerfFind.SceneComponents), collected at each scene change and level start, plus those in what the game makes
 // (PerfSpawn, taken as soon as PerfSpawn.Made moves, so a wall made earlier in the same step is seen). Their boxes are
-// read again each frame, and each fixed step for one with a Rigidbody2D that isn't kinematic; one inactive or disabled
-// at that read is tested for being active again at every cast while it stays so (its box read then). A destroyed one
+// read again each frame; one with a Rigidbody2D, an Animator or an Animation above it is read again at each cast its
+// last box (grown by Reach) is near; one inactive or disabled at the frame's read is tested for being active again at
+// every cast while it stays so (its box read then). A destroyed one
 // drops out. No cast is skipped until the level's first collect (a level's objects come over several frames of its
 // load), nor in a scene where PerfCrowdCast's scan found a wall that can move (an Animator, Animation, dynamic body or
 // script above it: Level 3-4, 8-1), nor outside levels. What isn't covered: a static wall that a script elsewhere
@@ -29,6 +30,9 @@ namespace MrbCompat
     public static class PerfCrowdWall
     {
         const float Margin = 0.05f;
+        // Further than a moving collider gets between two reads of its box (they are at most a frame apart: at most 3
+        // fixed steps, -mrb-max-steps, 60 ms, in which a thrown body at 30 units/s moves 1.8).
+        const float Reach = 4f;
         static int mode;  // 0 game, 1 on, 2 check
         public static int Cast, Skipped, Missed;
         static int missedLogged;
@@ -61,7 +65,6 @@ namespace MrbCompat
         static int tracked;
         static bool ready;
         static int readFrame = -1;
-        static float readStep = -1f;
         static PerfSpawn.Feed feed;
         static int madeSeen;
 
@@ -109,8 +112,10 @@ namespace MrbCompat
             if (c == null) return;
             int bit = 1 << c.gameObject.layer;
             if ((bit & Tracked()) == 0 || !ids.Add(c.GetInstanceID())) return;
-            Rigidbody2D body = c.attachedRigidbody;
-            var wall = new Wall { Collider = c, Bit = bit, Id = c.GetInstanceID(), Dynamic = body != null && !body.isKinematic, Shape = c as BoxCollider2D, Transform = c.transform };
+            // Anything that can move it within a frame: a Rigidbody2D (kinematic ones too: a script can move them), an
+            // Animator or an Animation above it.
+            bool moves = c.attachedRigidbody != null || c.GetComponentsInParent<Animator>(true).Length > 0 || c.GetComponentsInParent<Animation>(true).Length > 0;
+            var wall = new Wall { Collider = c, Bit = bit, Id = c.GetInstanceID(), Dynamic = moves, Shape = c as BoxCollider2D, Transform = c.transform };
             walls.Add(wall);
             readFrame = -1;  // all read again at the next cast
         }
@@ -165,11 +170,8 @@ namespace MrbCompat
         static void ReadAll()
         {
             int frame = Time.frameCount;
-            float step = Time.fixedTime;
-            bool newFrame = frame != readFrame;
-            if (!newFrame && step == readStep) return;
+            if (frame == readFrame) return;
             readFrame = frame;
-            readStep = step;
             for (int i = walls.Count - 1; i >= 0; i--)
             {
                 Wall wall = walls[i];
@@ -180,7 +182,7 @@ namespace MrbCompat
                     walls.RemoveAt(walls.Count - 1);
                     continue;
                 }
-                if (newFrame || wall.Dynamic || !wall.Live) Read(wall);
+                Read(wall);
             }
         }
 
@@ -197,6 +199,14 @@ namespace MrbCompat
                     // Switched on since the read, earlier in this step or frame?
                     if (wall.Collider == null || !wall.Collider.isActiveAndEnabled) continue;
                     Read(wall);
+                }
+                else if (wall.Dynamic)
+                {
+                    // One that can move is read again at the cast when its last box, grown by Reach (more than a body
+                    // moves between two reads), is near the line.
+                    if (x1 < wall.MinX - Reach || x0 > wall.MaxX + Reach || y1 < wall.MinY - Reach || y0 > wall.MaxY + Reach) continue;
+                    Read(wall);
+                    if (!wall.Live) continue;
                 }
                 if (x1 >= wall.MinX && x0 <= wall.MaxX && y1 >= wall.MinY && y0 <= wall.MaxY && (!wall.Box || Touches(wall, sx, sy, ex, ey))) return true;
             }

@@ -21,8 +21,8 @@ using UnityEngine;
 //   -mrb-anim-batch <n>|game    an idle character's Animator runs in the engine's batched update one frame in n, its
 //                               speed raised for that frame by the time it missed (PerfPhysicsCrowd.BatchLate). PS Vita
 //                               default 4.
-//   -mrb-enemy-count once|game  GameManager.ForceCheckEnemies counts once a frame, not once per caller, unless the game
-//                               made something in between (PerfCrowdEnemies.cs). PS Vita default once.
+//   -mrb-enemy-count cache|game GameManager's enemy count finds each character's Enemy once, not with a walk of its
+//                               hierarchy at every count (PerfCrowdEnemies.cs). Same answers. PS Vita default cache.
 //   -mrb-crowd-sleep <s>        measurement: every s seconds MRB_CROWD sleep, the 2D rigidbodies asleep by owner
 //                               (PerfCrowdSleep.cs).
 //   -mrb-crowd-ko <a,b,...>|none  measurement: switches parts of a crowd frame off (PerfCrowdKo.cs), to see what
@@ -138,8 +138,8 @@ namespace MrbCompat
             if (wall != null) s.WallCast = wall == "on" || wall == "check" ? wall : "game";
             string batch = Value(words, "-mrb-anim-batch") ?? (start ? (vita ? "4" : "game") : null);
             if (batch != null) s.AnimBatch = int.TryParse(batch, out n) && n > 1 ? n : 0;
-            string count = Value(words, "-mrb-enemy-count") ?? (start ? (vita ? "once" : "game") : null);
-            if (count != null) s.EnemyCount = count == "once" ? "once" : "game";
+            string count = Value(words, "-mrb-enemy-count") ?? (start ? (vita ? "cache" : "game") : null);
+            if (count != null) s.EnemyCount = count == "cache" ? "cache" : "game";
             string load = Value(words, "-mrb-crowd-hz-load");
             if (load != null) s.HzLoad = int.TryParse(load, out n) && n > 0 ? n : 0;
             return s;
@@ -153,7 +153,7 @@ namespace MrbCompat
             PerfCrowdCast.Configure(s.CastReuse);
             PerfCrowdWall.Configure(s.WallCast);
             PerfPhysicsCrowd.ConfigureBatch(s.AnimBatch);
-            PerfCrowdEnemies.Configure(s.EnemyCount == "once");
+            PerfCrowdEnemies.Configure(s.EnemyCount == "cache");
             PerfCrowdKo.Set(s.Ko);
             int hideAt = 0, showAt = 0;
             string[] pair = s.Shadows.Split(':');
@@ -193,6 +193,7 @@ namespace MrbCompat
                 PerfCrowdShadow.LevelStarted();
                 PerfCrowdCast.SceneStarted(scene);
                 PerfCrowdWall.SceneStarted(scene.StartsWith("Level_") || scene.StartsWith("Survival_"), started);
+                PerfCrowdEnemies.SceneChanged();
             }
             frames++;
             Alternate();
@@ -201,7 +202,6 @@ namespace MrbCompat
             PerfCrowdKo.Frame();
             PerfCrowdCast.Frame();
             PerfCrowdWall.Frame();
-            PerfCrowdEnemies.Frame();
             if (sleepEvery > 0f && Time.realtimeSinceStartup >= nextSleep)
             {
                 nextSleep = Time.realtimeSinceStartup + sleepEvery;
@@ -233,10 +233,10 @@ namespace MrbCompat
                     Debug.Log("MRB_CROWD anim-batch " + Scene() + ": per frame held=" + PerfPhysicsCrowd.BatchOwned + " run=" + DiagFlags.F((double)PerfPhysicsCrowd.BatchFrames / Math.Max(1, frames), 1) +
                               " taken=" + PerfPhysicsCrowd.BatchTaken + " woken=" + PerfPhysicsCrowd.BatchWoken + " (last 10 s)");
                 PerfPhysicsCrowd.BatchTaken = PerfPhysicsCrowd.BatchFrames = PerfPhysicsCrowd.BatchWoken = 0;
-                if (PerfCrowdEnemies.Counted + PerfCrowdEnemies.Reused > 0)
-                    Debug.Log("MRB_CROWD enemy-count " + Scene() + ": per frame counted=" + DiagFlags.F((double)PerfCrowdEnemies.Counted / Math.Max(1, frames), 2) +
-                              " reused=" + DiagFlags.F((double)PerfCrowdEnemies.Reused / Math.Max(1, frames), 2));
-                PerfCrowdEnemies.Counted = PerfCrowdEnemies.Reused = 0;
+                if (PerfCrowdEnemies.Found + PerfCrowdEnemies.Kept > 0)
+                    Debug.Log("MRB_CROWD enemy-count " + Scene() + ": per frame searched=" + DiagFlags.F((double)PerfCrowdEnemies.Found / Math.Max(1, frames), 1) +
+                              " kept=" + DiagFlags.F((double)PerfCrowdEnemies.Kept / Math.Max(1, frames), 1));
+                PerfCrowdEnemies.Found = PerfCrowdEnemies.Kept = 0;
                 frames = 0;
             }
             if (!Platform.Vita || Time.unscaledTime < nextLive) return;

@@ -1,48 +1,59 @@
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 
-// -mrb-enemy-count once|game (PerfCrowd.cs). GameManager.ForceCheckEnemies counts the living enemies and berserks: two
-// FindGameObjectsWithTag and a GetComponentInChildren<Enemy> for each one found. Each SpawnCheckpoint calls it every
-// frame while it waits for the fight to thin out (Level 8-3 has four: 1.0-1.3 ms a frame, cc1-prof), and every one of
-// them asks the same question in the same frame. The rewriter (PerfCrowdPasses.cs, HookEnemyCount) starts
-// ForceCheckEnemies with `if (PerfCrowdGate.EnemyCount && PerfCrowdEnemies.Fresh()) return;`: the second and later calls
-// in a frame keep the lists the first made, unless the game made something since (PerfSpawn.Made: a spawn point's
-// enemy). What differs from the game: an enemy killed between two of those calls in one frame is still counted by the
-// later ones in that frame, so a wave that the kill lets in starts one frame later.
+// -mrb-enemy-count cache|game (PerfCrowd.cs). GameManager.ForceCheckEnemies counts the living enemies and berserks
+// (GetEnemiesObject, GetBerserksObject): FindGameObjectsWithTag, then for each object found
+// `gameObject.transform.parent.GetComponentInChildren<Enemy>()`, a walk of the character's hierarchy. Each
+// SpawnCheckpoint calls it every frame while it waits for the fight to thin out (Level 8-3 has four: 1.0-1.3 ms a frame,
+// cc1-prof). The rewriter (PerfCrowdPasses.cs, HookEnemyCount) sends those two GetComponentInChildren<Enemy> calls here:
+// the Enemy found under a character's root is kept by the root and given again while it exists. Everything else in the
+// count (the tag search, life, ground box, activeInHierarchy, the AI type) is the game's, at every call.
+// Same answers: a character's Enemy is the first in its hierarchy and the game never moves it under another root.
+// Only a found Enemy is kept, so a root with none (or with its Enemy on an inactive object, which the game's call
+// doesn't see) is searched each time, as the game does; a kept Enemy on an inactive object is then left out by the
+// count's own activeInHierarchy test, as the game's null would be.
 namespace MrbCompat
 {
     public static class PerfCrowdEnemies
     {
-        static int frame = -1, made = -1;
-        static PerfSpawn.Feed feed;
-        public static int Counted, Reused;
+        static readonly Dictionary<int, Component> byRoot = new Dictionary<int, Component>();
+        public static int Found, Kept;
 
         public static void Configure(bool on)
         {
             PerfCrowdGate.EnemyCount = on;
-            frame = -1;
-            if (on && feed == null) feed = PerfSpawn.Open();
+            byRoot.Clear();
         }
 
-        // Once a frame (PerfCrowd.Update): PerfSpawn counts what the game makes only while some feed wants it.
-        public static void Frame()
+        public static void SceneChanged()
         {
-            if (!PerfCrowdGate.EnemyCount || feed == null) return;
-            feed.Want();
-            feed.Take();
+            byRoot.Clear();
         }
 
-        public static bool Fresh()
+        // parent.GetComponentInChildren<Enemy>() (type is Enemy).
+        public static Component EnemyIn(Transform parent, Type type)
         {
-            int now = Time.frameCount;
-            if (now == frame && PerfSpawn.Made == made && feed != null && feed.Continuous)
+            if (!PerfCrowdGate.EnemyCount || (object)parent == null) return parent.GetComponentInChildren(type);
+            int id = parent.GetInstanceID();
+            Component kept;
+            if (byRoot.TryGetValue(id, out kept))
             {
-                Reused++;
-                return true;
+                if (kept != null)
+                {
+                    Kept++;
+                    return kept;
+                }
+                byRoot.Remove(id);
             }
-            frame = now;
-            made = PerfSpawn.Made;
-            Counted++;
-            return false;
+            Component found = parent.GetComponentInChildren(type);
+            Found++;
+            if (found != null)
+            {
+                if (byRoot.Count > 4096) byRoot.Clear();
+                byRoot[id] = found;
+            }
+            return found;
         }
     }
 }

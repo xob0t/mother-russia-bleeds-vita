@@ -290,18 +290,38 @@ partial class MrbRewriter
         return sites;
     }
 
-    // -mrb-enemy-count (PerfCrowdEnemies.cs): GameManager.ForceCheckEnemies starts with
-    //   if (PerfCrowdGate.EnemyCount && PerfCrowdEnemies.Fresh()) return;
+    // -mrb-enemy-count (PerfCrowdEnemies.cs): in GameManager.GetEnemiesObject and GetBerserksObject,
+    //   parent.GetComponentInChildren<Enemy>()  ->  (Enemy)PerfCrowdEnemies.EnemyIn(parent, typeof(Enemy))
     static int HookEnemyCount(ModuleDefinition module)
     {
-        TypeDefinition manager = GameType(module, "GameManager");
-        if (manager == null) return 0;
-        MethodDefinition check = manager.Methods.Single(m => m.Name == "ForceCheckEnemies" && m.HasBody && m.Parameters.Count == 0);
-        ReturnAtStartIf(check, OpCodes.Brtrue,
-                        Instruction.Create(OpCodes.Ldsfld, CrowdGate(module, "EnemyCount")), Instruction.Create(OpCodes.Brfalse, check.Body.Instructions[0]),
-                        Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCrowdEnemies", "Fresh")));
-        Count("crowd enemy-count ForceCheckEnemies hook", 1);
-        return 1;
+        TypeDefinition manager = GameType(module, "GameManager"), enemy = GameType(module, "Enemy");
+        if (manager == null || enemy == null) return 0;
+        MethodReference helper = CompatMethod(module, "PerfCrowdEnemies", "EnemyIn");
+        // Type.GetTypeFromHandle(RuntimeTypeHandle) in the game's own corlib (typeof(Enemy)).
+        var systemType = new TypeReference("System", "Type", module, module.TypeSystem.CoreLibrary);
+        var handleType = new TypeReference("System", "RuntimeTypeHandle", module, module.TypeSystem.CoreLibrary, true);
+        var typeFromHandle = new MethodReference("GetTypeFromHandle", systemType, systemType) { HasThis = false };
+        typeFromHandle.Parameters.Add(new ParameterDefinition(handleType));
+        int sites = 0;
+        foreach (string name in new[] { "GetEnemiesObject", "GetBerserksObject" })
+        {
+            MethodDefinition method = manager.Methods.Single(m => m.Name == name && m.HasBody && m.Parameters.Count == 0);
+            foreach (Instruction call in method.Body.Instructions.Where(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+                                                                              Calls(i, "UnityEngine.Component", "GetComponentInChildren")).ToArray())
+            {
+                var generic = call.Operand as GenericInstanceMethod;
+                if (generic == null || generic.Parameters.Count != 0 || generic.GenericArguments.Count != 1 || generic.GenericArguments[0].Resolve() != enemy) continue;
+                ILProcessor il = method.Body.GetILProcessor();
+                InsertBeforeRetarget(method, call, Instruction.Create(OpCodes.Ldtoken, module.ImportReference(enemy)), Instruction.Create(OpCodes.Call, typeFromHandle));
+                call.OpCode = OpCodes.Call;
+                call.Operand = helper;
+                il.InsertAfter(call, Instruction.Create(OpCodes.Castclass, module.ImportReference(enemy)));
+                sites++;
+            }
+        }
+        if (sites != 2) throw new InvalidOperationException("enemy-count: " + sites + " GetComponentInChildren<Enemy> calls in GetEnemiesObject/GetBerserksObject, expected 2");
+        Count("crowd enemy-count GetComponentInChildren<Enemy> calls", sites);
+        return sites;
     }
 
     // -mrb-crowd-shadows (PerfCrowdShadow.cs): ShadowMaker.Animate and ShadowMaker.MrbSprite (added by
