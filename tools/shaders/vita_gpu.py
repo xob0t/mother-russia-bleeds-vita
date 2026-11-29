@@ -113,9 +113,8 @@ BERSERK = f'''SubShader {{
 # - BrightnessContrastGamma (MRB_DELIRIUM_BCG), when the GAMMA option isn't 100: it comes after the other two on every
 #   camera, so it is applied last, as the game's pass computes it (alpha included).
 # Moving pixels commutes with changing each pixel's colour, so the wiggle's place among them doesn't matter.
-# MRB_DELIRIUM_VERTEX takes everything from the vertices instead of the material: the grid's texture coordinates are
-# already moved by the wave (computed on the CPU), the colour holds the grayscale weights and amount, and texture
-# coordinates 1 and 2 hold BrightnessContrastGamma's settings.
+# (A SubShader of its own at LOD 100, chosen with Shader.maximumLOD as for Berserk, drew a plain copy in Vita3K: no wave
+# and no grayscale. As a pass of the game's SubShader it draws as the game's.)
 DELIRIUM_NAME, DELIRIUM_ASSET = 'Hidden/Colorful/Wiggle', 'Wiggle'
 DELIRIUM_PASS = 2  # PerfGpuDelirium.Pass
 DELIRIUM_PROPERTIES = (' _MrbGray ("", Vector) = (0.299,0.587,0.114,0)' + chr(10) + ' _MrbBCG ("", Vector) = (1,1,1,0)' + chr(10) +
@@ -131,7 +130,7 @@ DELIRIUM = ''' Pass {
   #pragma fragment mrb_frag
   #pragma target 3.0
   #pragma multi_compile __ MRB_WIGGLE_SIMPLE
-  #pragma multi_compile __ MRB_DELIRIUM_PIXEL MRB_DELIRIUM_VERTEX
+  #pragma multi_compile __ MRB_DELIRIUM_PIXEL
   #pragma multi_compile __ MRB_DELIRIUM_BCG
   #include "UnityCG.cginc"
   sampler2D _MainTex;
@@ -139,21 +138,10 @@ DELIRIUM = ''' Pass {
   float4 _MrbGray;  // Grayscale's luminance weights (rgb) and amount (a; 0 while it is off)
   float4 _MrbBCG;  // BrightnessContrastGamma's _BCG: (brightness + 100) / 100, (contrast + 100) / 100, 1 / gamma
   float4 _MrbCoeffs;  // and its _Coeffs (ContrastCoeff)
-  struct mrb_appdata
-  {
-      float4 vertex : POSITION;
-      float2 texcoord : TEXCOORD0;
-      float4 color : COLOR;
-      float3 bcg : TEXCOORD1;
-      float3 coeffs : TEXCOORD2;
-  };
   struct mrb_v2f
   {
       float4 pos : SV_POSITION;
       float2 uv : TEXCOORD0;
-      half4 gray : TEXCOORD1;
-      half3 bcg : TEXCOORD2;
-      half3 coeffs : TEXCOORD3;
   };
   float2 mrb_wiggle(float2 uv)
   {
@@ -172,24 +160,14 @@ DELIRIUM = ''' Pass {
       return uv + a * (w1 - w2);
   #endif
   }
-  mrb_v2f mrb_vert(mrb_appdata v)
+  mrb_v2f mrb_vert(appdata_img v)
   {
       mrb_v2f o;
       o.pos = mul(UNITY_MATRIX_MVP, v.vertex);
-  #if defined(MRB_DELIRIUM_VERTEX)
-      o.uv = v.texcoord;
-      o.gray = v.color;
-      o.bcg = v.bcg;
-      o.coeffs = v.coeffs;
-  #else
   #if defined(MRB_DELIRIUM_PIXEL)
-      o.uv = v.texcoord;
+      o.uv = v.texcoord.xy;
   #else
-      o.uv = mrb_wiggle(v.texcoord);
-  #endif
-      o.gray = _MrbGray;
-      o.bcg = _MrbBCG.xyz;
-      o.coeffs = _MrbCoeffs.xyz;
+      o.uv = mrb_wiggle(v.texcoord.xy);
   #endif
       return o;
   }
@@ -200,13 +178,14 @@ DELIRIUM = ''' Pass {
   #else
       half4 c = tex2D(_MainTex, i.uv);
   #endif
-      half l = dot(c.rgb, i.gray.rgb);
-      c.rgb = lerp(c.rgb, half3(l, l, l), i.gray.a);
+      half l = dot(c.rgb, (half3)_MrbGray.rgb);
+      c.rgb = lerp(c.rgb, half3(l, l, l), (half)_MrbGray.a);
   #if defined(MRB_DELIRIUM_BCG)
-      half4 b = c * i.bcg.x - half4(i.coeffs, c.a);
-      c.a = saturate(b.a * i.bcg.y + c.a);
-      c.rgb = saturate(b.rgb * i.bcg.y + i.coeffs);
-      c = pow(c, i.bcg.z);
+      half3 coeffs = (half3)_MrbCoeffs.xyz;
+      half4 b = c * (half)_MrbBCG.x - half4(coeffs, c.a);
+      c.a = saturate(b.a * (half)_MrbBCG.y + c.a);
+      c.rgb = saturate(b.rgb * (half)_MrbBCG.y + coeffs);
+      c = pow(c, (half)_MrbBCG.z);
   #endif
       return c;
   }

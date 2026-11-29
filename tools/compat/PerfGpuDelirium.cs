@@ -32,7 +32,6 @@ namespace MrbCompat
         static bool registered;
         static string mode = "game";
         static int gridColumns = DefaultGrid;
-        static bool paramsVertex;  // -mrb-gpu-delirium-params vertex|material: where the pass reads its settings
         static string testShader;  // -mrb-gpu-delirium-test-shader <name>: test aid, another shader's pass 0 over the grid
         static bool loggedPass;
         static Type wiggleType, grayType, bcgType;
@@ -54,13 +53,12 @@ namespace MrbCompat
 
         static readonly Dictionary<int, Taken> cameras = new Dictionary<int, Taken>();
         static bool wasActive;
-        static string activeWhat;
+        static int activeState = -1;
 
         internal static void Apply(PerfGpu.Settings settings)
         {
             mode = settings != null ? settings.delirium : "game";
             testShader = settings != null ? settings.deliriumTestShader : null;
-            paramsVertex = settings != null && settings.deliriumParams == "vertex";
             int columns = settings != null ? settings.deliriumGrid : DefaultGrid;
             gridColumns = columns;
             if (registered) return;
@@ -195,7 +193,7 @@ namespace MrbCompat
                 }
                 if (!t.pass.Prepare(t, shader))
                 {
-                    // A build whose Wiggle shader lacks the merged SubShader: the game's passes.
+                    // A build whose Wiggle shader lacks the merged pass: the game's passes.
                     Debug.LogWarning("MRB_GPU delirium: " + shader.name + " has no merged pass (pass " + Pass + "); game");
                     mode = "game";
                     return;
@@ -206,13 +204,15 @@ namespace MrbCompat
                 t.pass.enabled = true;
                 if (!t.active) t.pass.StartCoroutine(t.pass.RestoreAtEnd(t));
                 t.active = true;
-                string what = mode + " on " + camera.name + (mode == "merged" ? " (grid " + gridColumns + "x" + Rows(gridColumns) + ")" : "") +
-                              " wiggle " + wiggleMode.GetValue(t.wiggle) + ", grayscale " + t.grayOn + ", brightness-contrast-gamma " + t.bcgOn;
-                if (!wasActive || what != activeWhat)
+                // A line at each change of what is taken over (no string built in the other frames).
+                object wave = wiggleMode.GetValue(t.wiggle);
+                int state = (mode == "merged" ? 1 : 2) + (t.grayOn ? 4 : 0) + (t.bcgOn ? 8 : 0) + 16 * Convert.ToInt32(wave);
+                if (!wasActive || state != activeState)
                 {
                     wasActive = true;
-                    activeWhat = what;
-                    Debug.Log("MRB_GPU delirium " + what);
+                    activeState = state;
+                    Debug.Log("MRB_GPU delirium " + mode + " on " + camera.name + (mode == "merged" ? " (grid " + gridColumns + "x" + Rows(gridColumns) + ")" : "") +
+                              " wiggle " + wave + ", grayscale " + t.grayOn + ", brightness-contrast-gamma " + t.bcgOn);
                 }
             }
             catch (Exception exception)
@@ -242,7 +242,7 @@ namespace MrbCompat
             if (!any || mode == "game")
             {
                 wasActive = false;
-                activeWhat = null;
+                activeState = -1;
                 Debug.Log("MRB_GPU delirium " + mode + " off");
             }
         }
@@ -301,18 +301,13 @@ namespace MrbCompat
                     coeffs = (Vector3)bcgCoeff.GetValue(t.bcg);
                 }
             }
-            bool vertex = paramsVertex && mode == "merged";
-            if (!vertex)
-            {
-                material.SetVector("_Params", new Vector4(wave.x, wave.y, wave.z, 0f));
-                material.SetVector("_MrbGray", new Vector4(gray.r, gray.g, gray.b, gray.a));
-                material.SetVector("_MrbBCG", new Vector4(bcgValues.x, bcgValues.y, bcgValues.z, 0f));
-                material.SetVector("_MrbCoeffs", new Vector4(coeffs.x, coeffs.y, coeffs.z, 0f));
-            }
+            material.SetVector("_Params", new Vector4(wave.x, wave.y, wave.z, 0f));
+            material.SetVector("_MrbGray", new Vector4(gray.r, gray.g, gray.b, gray.a));
+            material.SetVector("_MrbBCG", new Vector4(bcgValues.x, bcgValues.y, bcgValues.z, 0f));
+            material.SetVector("_MrbCoeffs", new Vector4(coeffs.x, coeffs.y, coeffs.z, 0f));
             Keyword("MRB_DELIRIUM_BCG", bcg);
             Keyword("MRB_WIGGLE_SIMPLE", !complex);
             Keyword("MRB_DELIRIUM_PIXEL", mode == "pixel");
-            Keyword("MRB_DELIRIUM_VERTEX", vertex);
             material.SetTexture("_MainTex", source);
 
             // As Graphics.Blit draws its quad, in GL's immediate mode: Graphics.DrawMeshNow ignores GL.LoadOrtho and
@@ -322,13 +317,12 @@ namespace MrbCompat
             GL.PushMatrix();
             GL.LoadOrtho();
             bool passed = material.SetPass(testShader != null ? 0 : Pass);
-            if (vertex) Strips(wave, complex, gray, bcgValues, coeffs);
-            else Strips();
+            Strips();
             GL.PopMatrix();
             if (!loggedPass)
             {
                 loggedPass = true;
-                Debug.Log("MRB_GPU delirium pass: SetPass " + passed + ", grid " + gridColumns + "x" + Rows(gridColumns) + ", params " + (vertex ? "vertex" : "material") +
+                Debug.Log("MRB_GPU delirium pass: SetPass " + passed + ", grid " + gridColumns + "x" + Rows(gridColumns) + 
                           ", source " + source.width + "x" + source.height + " " + source.format +
                           ", destination " + (destination == null ? "screen" : destination.width + "x" + destination.height) +
                           (t.camera != null ? ", camera " + t.camera.pixelRect : "") + ", shader " + shader.name);
@@ -361,52 +355,6 @@ namespace MrbCompat
                 }
                 GL.End();
             }
-        }
-
-        static Vector2[] moved = new Vector2[0];
-
-        // -mrb-gpu-delirium-params vertex: the same grid with the wave computed here, at its vertices (the shader's
-        // mrb_wiggle, from Wiggle's passes), and the grayscale and BrightnessContrastGamma settings as vertex
-        // attributes (colour, texture coordinates 1 and 2), so the pass reads no material value.
-        static void Strips(Vector3 wave, bool complex, Color gray, Vector3 bcg, Vector3 coeffs)
-        {
-            int columns = Mathf.Max(1, gridColumns), rows = Rows(columns);
-            int count = (columns + 1) * (rows + 1);
-            if (moved.Length != count) moved = new Vector2[count];
-            for (int y = 0, i = 0; y <= rows; y++)
-                for (int x = 0; x <= columns; x++, i++)
-                    moved[i] = Wiggle((float)x / columns, (float)y / rows, wave, complex);
-            for (int y = 0; y < rows; y++)
-            {
-                float v0 = (float)y / rows, v1 = (float)(y + 1) / rows;
-                GL.Begin(GL.TRIANGLE_STRIP);
-                GL.Color(gray);
-                GL.MultiTexCoord(1, bcg);
-                GL.MultiTexCoord(2, coeffs);
-                int below = y * (columns + 1), above = below + columns + 1;
-                for (int x = 0; x <= columns; x++)
-                {
-                    float u = (float)x / columns;
-                    Vector2 a = moved[above + x], b = moved[below + x];
-                    GL.TexCoord2(a.x, a.y);
-                    GL.Vertex3(u, v1, 0f);
-                    GL.TexCoord2(b.x, b.y);
-                    GL.Vertex3(u, v0, 0f);
-                }
-                GL.End();
-            }
-        }
-
-        // Wiggle's offset at uv: its Simple pass (0) or Complex pass (1), as the shader's mrb_wiggle.
-        static Vector2 Wiggle(float u, float v, Vector3 wave, bool complex)
-        {
-            float f = wave.x, a = wave.y, t = wave.z;
-            if (!complex) return new Vector2(u + Mathf.Sin(u * f + t) * a, v + Mathf.Cos(v * f + t) * a - a);
-            float px = u + t, py = v + t, gx = px * f, gy = py * f;
-            float w1x = Mathf.Cos(Mathf.Cos(gy) * Mathf.Cos(f * px - gy)), w1y = Mathf.Cos(Mathf.Sin(gy) * Mathf.Sin(gy + gx));
-            float qx = px + 1f, qy = py + 1f, hx = qx * f, hy = qy * f;
-            float w2x = Mathf.Cos(Mathf.Cos(hy) * Mathf.Cos(f * qx - hy)), w2y = Mathf.Cos(Mathf.Sin(hy) * Mathf.Sin(hy + hx));
-            return new Vector2(u + a * (w1x - w2x), v + a * (w1y - w2y));
         }
     }
 }
