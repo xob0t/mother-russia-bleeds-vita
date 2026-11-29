@@ -31,6 +31,26 @@ namespace MrbCompat
             next = now + 60;
         }
 
+        // collider.transform.parent.GetComponentInChildren<T>() where the hit collider has no parent: null, which the
+        // game's code after it tests for, as it does in Character.Punch's own test (an enemy hit with no parent is
+        // skipped). The first hit of each object at each site says what it is (MRB_GUARD parentless).
+        static readonly HashSet<string> described = new HashSet<string>();
+
+        public static T InParent<T>(Transform child, string site)
+        {
+            Transform parent = child.parent;
+            if (parent != null) return parent.GetComponentInChildren<T>();
+            Hit(site + " parentless hit");
+            if (described.Count < 32 && described.Add(site + child.GetInstanceID()))
+            {
+                GameObject go = child.gameObject;
+                Debug.Log("MRB_GUARD parentless " + site + ": " + go.name + " tag=" + go.tag + " layer=" + LayerMask.LayerToName(go.layer) +
+                          " scene=" + go.scene.name + " at " + DiagFlags.F(child.position.x, 2) + "," + DiagFlags.F(child.position.y, 2) +
+                          " children=" + child.childCount + " components=" + string.Join(",", go.GetComponents<Component>().Select(c => c == null ? "null" : c.GetType().Name).ToArray()));
+            }
+            return default(T);
+        }
+
         // Language.GetData(key) of a key the language data lacks.
         public static void MissingText(string key)
         {

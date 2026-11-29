@@ -96,6 +96,8 @@ partial class MrbRewriter
         new Pass("diag", Game, PatchAutoplayLead),
         new Pass("diag", Game, AddVitaMemoryReaders),
         new Pass("diag", Any, TimeUpdateRoots),
+        new Pass("diag", Game, TraceGameCalls),  // a measurement build only (MRB_EXC_TRACE=1); after TimeUpdateRoots, outermost
+        new Pass("diag", Firstpass, TraceGameCalls),
         // After the others: what they leave must not reach a native library the PS Vita lacks.
         new Pass("native", Any, CheckNativeLibraries),
     };

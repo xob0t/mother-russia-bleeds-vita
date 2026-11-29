@@ -67,6 +67,7 @@ namespace MrbCompat
             Camera.onPreCull += c => { long now = Stopwatch.GetTimestamp(); if (cameraFirst == 0) cameraFirst = now; };
             Camera.onPostRender += c => { cameraLast = Stopwatch.GetTimestamp(); };
             DiagPhaseGate.On = true;
+            Application.logMessageReceived += Thrown;
             Debug.Log("MRB_PHASES timing " + names.Count(n => n != null) + " Unity messages of the game's behaviours" +
                       (DiagFlags.Number("-mrb-heartbeat", 0f) > 0f ? "" : " (no -mrb-heartbeat: nothing will be reported)"));
         }
@@ -144,6 +145,51 @@ namespace MrbCompat
             else last[kinds[id]] = now;
         }
 
+        // An exception that leaves a Unity message reaches the log with no stack in the PS Vita's IL2CPP player, and its
+        // wrapped calls never Exit: the calls still open when Unity logs it are where it was thrown (innermost last).
+        // MRB_PHASES thrown in <calls> (or "outside every timed message": a coroutine, a trigger, an event), the first
+        // ThrownLines distinct ones, each with its count every heartbeat it repeats in. The stack is left as it is: Unity
+        // also logs exceptions it catches while the caller runs on (a coroutine's first step, a SendMessage receiver,
+        // Debug.LogException), and that caller's Exit must still find its entry. A call left by an exception is dropped when
+        // its caller Exits (Exit's drop down) or at the frame's end (EndOfFrame), so a second exception later in the same
+        // frame can show the first one's calls before its own.
+        const int ThrownLines = 24;
+        static readonly Dictionary<string, int> thrown = new Dictionary<string, int>();
+
+        static void Thrown(string message, string stack, LogType type)
+        {
+            if (type != LogType.Exception) return;
+            var open = new StringBuilder();
+            for (int i = 0; i < Math.Min(depth, Depth); i++)
+            {
+                int id = stackIds[i];
+                open.Append(i == 0 ? "" : " > ").Append((uint)id < (uint)names.Length && names[id] != null ? names[id] : "#" + id);
+            }
+            string key = (open.Length > 0 ? open.ToString() : "outside every timed message") + ": " + message;
+            int count;
+            if (thrown.TryGetValue(key, out count))
+            {
+                thrown[key] = count + 1;
+                return;
+            }
+            if (thrown.Count >= ThrownLines) return;
+            thrown[key] = 1;
+            DiagThrown.Later("MRB_PHASES thrown in " + key + " (frame " + Time.frameCount + ", scene " + DiagHeartbeat.Scene + ")");
+        }
+
+        // The repeats since the last heartbeat (DiagHeartbeat, with the MRB_PHASES line).
+        static string ThrownSince()
+        {
+            var parts = new StringBuilder();
+            foreach (string key in thrown.Keys.ToArray())
+                if (thrown[key] > 1)
+                {
+                    parts.Append(" | ").Append(thrown[key] - 1).Append("x ").Append(key);
+                    thrown[key] = 1;
+                }
+            return parts.ToString();
+        }
+
         // WaitForEndOfFrame (DiagHeartbeat): the frame is cut into its parts.
         internal static void EndOfFrame()
         {
@@ -192,6 +238,8 @@ namespace MrbCompat
             foreach (int id in Enumerable.Range(0, sums.Length).Where(i => sums[i] > 0).OrderByDescending(i => sums[i]).Take(Top))
                 line.Append(' ').Append(names[id] ?? ("#" + id)).Append('=').Append(DiagFlags.F(sums[id] * per, 2))
                     .Append('/').Append(DiagFlags.F(calls[id] / (double)frames, 0));
+            string again = ThrownSince();
+            if (again.Length > 0) line.Append(" thrown again").Append(again);
             Array.Clear(sums, 0, sums.Length);
             Array.Clear(calls, 0, calls.Length);
             Array.Clear(segmentSums, 0, segmentSums.Length);
