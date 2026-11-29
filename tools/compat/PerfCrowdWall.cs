@@ -10,7 +10,8 @@ using UnityEngine;
 // them. A cast whose mask holds only those layers is answered 0 without casting when the line's box, grown by
 // Margin, overlaps the box of no collider on those layers; otherwise it is cast. A collider's box holds its shape
 // (Box2D's fixture box, Collider2D.bounds), so a line that misses every box can't hit anything: the answer is the
-// one the cast would give.
+// one the cast would give. A BoxCollider2D's own rectangle (turned with its transform, grown by Margin) is tested as
+// well, so a line inside a turned wall's box but clear of the wall is answered 0 too.
 // The colliders: every loaded Collider2D on those layers (inactive ones too, and those under objects kept over loads:
 // PerfFind.SceneComponents), collected at each scene change and level start, plus those in what the game makes
 // (PerfSpawn, taken as soon as PerfSpawn.Made moves, so a wall made earlier in the same step is seen). Their boxes are
@@ -46,8 +47,13 @@ namespace MrbCompat
         {
             public Collider2D Collider;
             public int Bit, Id;
-            public bool Dynamic, Live;
+            public bool Dynamic, Live, Box;
             public float MinX, MinY, MaxX, MaxY;
+            public BoxCollider2D Shape;
+            public Transform Transform;
+            // A box collider's own rectangle (Level 5-5's walls are boxes turned 45 degrees, whose boxes cover the band):
+            // centre, axes and half sizes grown by Margin.
+            public float Cx, Cy, Ux, Uy, Vx, Vy, Hu, Hv;
         }
 
         static readonly List<Wall> walls = new List<Wall>();
@@ -104,7 +110,7 @@ namespace MrbCompat
             int bit = 1 << c.gameObject.layer;
             if ((bit & Tracked()) == 0 || !ids.Add(c.GetInstanceID())) return;
             Rigidbody2D body = c.attachedRigidbody;
-            var wall = new Wall { Collider = c, Bit = bit, Id = c.GetInstanceID(), Dynamic = body != null && !body.isKinematic };
+            var wall = new Wall { Collider = c, Bit = bit, Id = c.GetInstanceID(), Dynamic = body != null && !body.isKinematic, Shape = c as BoxCollider2D, Transform = c.transform };
             walls.Add(wall);
             readFrame = -1;  // all read again at the next cast
         }
@@ -121,6 +127,39 @@ namespace MrbCompat
             wall.MinY = min.y - Margin;
             wall.MaxX = max.x + Margin;
             wall.MaxY = max.y + Margin;
+            wall.Box = false;
+            BoxCollider2D box = wall.Shape;
+            if (box == null) return;
+            Vector2 o = box.offset, h = box.size * 0.5f;
+            Transform t = wall.Transform;
+            Vector3 p0 = t.TransformPoint(o.x - h.x, o.y - h.y, 0f), p1 = t.TransformPoint(o.x + h.x, o.y - h.y, 0f), p3 = t.TransformPoint(o.x - h.x, o.y + h.y, 0f);
+            float ax = p1.x - p0.x, ay = p1.y - p0.y, bx = p3.x - p0.x, by = p3.y - p0.y;
+            float la = Mathf.Sqrt(ax * ax + ay * ay), lb = Mathf.Sqrt(bx * bx + by * by);
+            if (la < 1e-4f || lb < 1e-4f) return;
+            ax /= la; ay /= la; bx /= lb; by /= lb;
+            if (Mathf.Abs(ax * bx + ay * by) > 1e-3f) return;  // sheared by a parent's scale: the box only
+            wall.Ux = ax; wall.Uy = ay; wall.Vx = bx; wall.Vy = by;
+            wall.Hu = la * 0.5f + Margin;
+            wall.Hv = lb * 0.5f + Margin;
+            wall.Cx = (p1.x + p3.x) * 0.5f;
+            wall.Cy = (p1.y + p3.y) * 0.5f;
+            wall.Box = true;
+        }
+
+        // Whether the line (x0, y0)-(x1, y1) can touch the wall's rectangle (separating axes: the rectangle's two and
+        // the line's normal).
+        static bool Touches(Wall w, float x0, float y0, float x1, float y1)
+        {
+            float px = x0 - w.Cx, py = y0 - w.Cy, qx = x1 - w.Cx, qy = y1 - w.Cy;
+            float s0 = px * w.Ux + py * w.Uy, s1 = qx * w.Ux + qy * w.Uy;
+            if ((s0 > w.Hu && s1 > w.Hu) || (s0 < -w.Hu && s1 < -w.Hu)) return false;
+            s0 = px * w.Vx + py * w.Vy;
+            s1 = qx * w.Vx + qy * w.Vy;
+            if ((s0 > w.Hv && s1 > w.Hv) || (s0 < -w.Hv && s1 < -w.Hv)) return false;
+            float nx = y0 - y1, ny = x1 - x0;  // the line's normal
+            float k = px * nx + py * ny;
+            float r = w.Hu * Mathf.Abs(w.Ux * nx + w.Uy * ny) + w.Hv * Mathf.Abs(w.Vx * nx + w.Vy * ny);
+            return Mathf.Abs(k) <= r;
         }
 
         static void ReadAll()
@@ -145,8 +184,9 @@ namespace MrbCompat
             }
         }
 
-        // Whether a collider on one of the mask's layers could touch the box (x0..x1, y0..y1).
-        static bool Near(float x0, float y0, float x1, float y1, int mask)
+        // Whether a collider on one of the mask's layers could touch the line from (sx, sy) to (ex, ey), whose box is
+        // (x0..x1, y0..y1).
+        static bool Near(float sx, float sy, float ex, float ey, float x0, float y0, float x1, float y1, int mask)
         {
             for (int i = 0; i < walls.Count; i++)
             {
@@ -158,7 +198,7 @@ namespace MrbCompat
                     if (wall.Collider == null || !wall.Collider.isActiveAndEnabled) continue;
                     Read(wall);
                 }
-                if (x1 >= wall.MinX && x0 <= wall.MaxX && y1 >= wall.MinY && y0 <= wall.MaxY) return true;
+                if (x1 >= wall.MinX && x0 <= wall.MaxX && y1 >= wall.MinY && y0 <= wall.MaxY && (!wall.Box || Touches(wall, sx, sy, ex, ey))) return true;
             }
             return false;
         }
@@ -171,7 +211,7 @@ namespace MrbCompat
             ReadAll();
             float x0 = start.x < end.x ? start.x : end.x, x1 = start.x < end.x ? end.x : start.x;
             float y0 = start.y < end.y ? start.y : end.y, y1 = start.y < end.y ? end.y : start.y;
-            if (Near(x0, y0, x1, y1, layerMask))
+            if (Near(start.x, start.y, end.x, end.y, x0, y0, x1, y1, layerMask))
             {
                 Cast++;
                 return Physics2D.LinecastNonAlloc(start, end, results, layerMask);
