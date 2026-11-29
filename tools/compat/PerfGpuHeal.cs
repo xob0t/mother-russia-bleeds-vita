@@ -39,6 +39,7 @@ using UnityEngine;
 //   point or spot light reaches: they go from the vertex to the per-pixel lighting> fx=<image effects on the main
 //   camera at the pulse's peak> depth=<the camera's depthTextureMode after> top=<the largest reached>
 //   -mrb-heal-test-b <mode>    every second heal with -mrb-gpu-heal <mode> (an A/B over the same stretch)
+//   -mrb-heal-rts              rts= in the line: the render textures at the pulse's peak (a search in a measured frame)
 //   -mrb-heal-hold <s>         3 frames into the light and at the pulse's peak, the moment held (time stopped,
 //                              CameraZoom paused) for s seconds, logging MRB_HEAL hold <name>, with a DiagShots
 //                              shot (Vita3K gives no pixels back: take its own screenshot during the hold); with
@@ -104,6 +105,8 @@ namespace MrbCompat
         static string test;
 
         internal static string TestMode { get { return test; } }
+
+        internal static string SettingsMode { get { return settingsMode; } }
 
         internal static void Test(string m)
         {
@@ -269,7 +272,9 @@ namespace MrbCompat
         string modeB;
         int count, epoch = -1;
         float nextAt;
-        bool running, holding;
+        bool running, holding, rts;
+        float runStart;
+        int runEpoch;
 
         // Frame times (real time) of the last 2 s, for "before".
         readonly Queue<KeyValuePair<float, float>> recent = new Queue<KeyValuePair<float, float>>();
@@ -280,6 +285,7 @@ namespace MrbCompat
             every = DiagFlags.Number("-mrb-heal-test", 15f);
             if (every < 6f) every = 6f;
             hold = DiagFlags.Number("-mrb-heal-hold", 0f);
+            rts = DiagFlags.Has("-mrb-heal-rts");  // the render textures at the pulse's peak: a search, in a measured frame
             modeB = Platform.Value("-mrb-heal-test-b");
             if (modeB != null) modeB = PerfGpuHeal.Normal(modeB);
             Debug.Log("MRB_HEAL test every " + every.ToString(Inv) + " s" + (modeB != null ? ", every second heal " + modeB : "") +
@@ -301,8 +307,14 @@ namespace MrbCompat
                 while (recent.Count > 0 && recent.Peek().Key < now - 2f) recent.Dequeue();
                 if (sink != null) sink.Add(dt);
             }
-            if (running) return;
             string scene = PerfGpu.SceneName();
+            if (running)
+            {
+                // A heal whose coroutine was cut off (an exception in it or in a hold, a scene change while it ran) is
+                // ended here: its hold undone, its mode back.
+                if (now - runStart > 30f + 2f * hold || PerfFind.LevelEpoch != runEpoch || !Level(scene)) Abandon(scene);
+                return;
+            }
             if (!Level(scene)) return;
             if (PerfFind.LevelEpoch != epoch)
             {
@@ -313,6 +325,9 @@ namespace MrbCompat
             nextAt = now + every;
             List<Component> list = PerfGpuHeal.Players();
             if (list.Count == 0 || list[0] == null) return;
+            running = true;
+            runStart = now;
+            runEpoch = PerfFind.LevelEpoch;
             StartCoroutine(Heal(list[0], scene));
         }
 
@@ -345,9 +360,33 @@ namespace MrbCompat
             if (f != null) f.SetValue(o, value);
         }
 
+        void Abandon(string scene)
+        {
+            StopAllCoroutines();
+            EndHold();
+            sink = null;
+            PerfGpuHeal.Test(null);
+            running = false;
+            Debug.Log("MRB_HEAL n=" + count + " abandoned (" + scene + ")");
+        }
+
         IEnumerator Heal(Component player, string scene)
         {
-            running = true;
+            try
+            {
+                IEnumerator steps = HealSteps(player, scene);
+                while (steps.MoveNext()) yield return steps.Current;
+            }
+            finally
+            {
+                sink = null;
+                PerfGpuHeal.Test(null);
+                running = false;
+            }
+        }
+
+        IEnumerator HealSteps(Component player, string scene)
+        {
             int n = ++count;
             string m = modeB != null && n % 2 == 0 ? modeB : null;
             PerfGpuHeal.Test(m);
@@ -381,9 +420,7 @@ namespace MrbCompat
             if (!ok)
             {
                 Debug.Log("MRB_HEAL n=" + n + " scene=" + scene + " skipped: " + why);
-                PerfGpuHeal.Test(null);
                 nextAt = Time.realtimeSinceStartup + 2f;
-                running = false;
                 yield break;
             }
             Light action = PerfGpuHeal.ActionLight(player);
@@ -422,7 +459,7 @@ namespace MrbCompat
                 if (p == -1 && !peaked)
                 {
                     peaked = true;
-                    fx = Effects() + " rts=" + PerfGpuKeepRt.Temps();
+                    fx = Effects() + (rts ? " rts=" + PerfGpuKeepRt.Temps() : "");
                     holdStart = Time.realtimeSinceStartup;
                     if (hold > 0f) yield return StartCoroutine(Hold("heal-" + n.ToString("D2") + "-pulse-", scene, zoom));
                     held += Time.realtimeSinceStartup - holdStart;
@@ -443,40 +480,70 @@ namespace MrbCompat
             Debug.Log("MRB_HEAL n=" + n + " mode=" + mode + " scene=" + scene + " char=" + Get(player, "char_name") + " before=" + Stats(before) + " light=" + Stats(light) +
                       " pulse=" + Stats(pulse) + " after=" + Stats(after) + " pulse_at_s=" + pulseAt.ToString("F2", Inv) + " light_on_s=" + (lightOff >= 0f ? lightOff.ToString("F2", Inv) : ">6") + " " + reach + " " + fx +
                       " depth=" + depthBefore + "->" + (main != null ? main.depthTextureMode.ToString().Replace(", ", "+") : "-"));
-            PerfGpuHeal.Test(null);
-            running = false;
         }
 
-        // The moment held: time stopped and CameraZoom paused (its pulse runs on GameManager.delta / Time.timeScale).
+        // The moment held: time stopped and CameraZoom paused (its pulse runs on GameManager.delta / Time.timeScale). What it
+        // changed is kept in fields, so EndHold puts it back from the hold's finally or from Abandon.
+        float holdScale = 1f;
+        Behaviour holdZoom, holdShafts;
+        string holdWas;
+        bool holdMode;
+
         IEnumerator Hold(string name, string scene, Component zoom)
         {
-            holding = true;
-            float scale = Time.timeScale;
-            Behaviour zoomBehaviour = zoom as Behaviour;
-            bool zoomOn = zoomBehaviour != null && zoomBehaviour.enabled;
-            if (zoomOn) zoomBehaviour.enabled = false;
-            Time.timeScale = 0f;
-            for (int i = 0; i < 4; i++) yield return null;
-            DiagShots.Take(name + "a-" + scene);
-            Debug.Log("MRB_HEAL hold " + name + "a mode=" + PerfGpuHeal.Mode + " for " + hold.ToString(Inv) + " s");
-            for (float until = Time.realtimeSinceStartup + hold; Time.realtimeSinceStartup < until;) yield return null;
-            if (modeB != null)
+            try
             {
-                string was = PerfGpuHeal.TestMode;
-                PerfGpuHeal.Test(PerfGpuHeal.Mode == modeB ? "game" : modeB);
-                Behaviour shafts = Shafts(zoom);
-                bool shaftsOff = shafts != null && shafts.enabled && !PerfGpuHeal.KeepsShafts(PerfGpuHeal.Mode);
-                if (shaftsOff) shafts.enabled = false;
-                for (int i = 0; i < 6; i++) yield return null;
-                DiagShots.Take(name + "b-" + scene);
-                Debug.Log("MRB_HEAL hold " + name + "b mode=" + PerfGpuHeal.Mode + " for " + hold.ToString(Inv) + " s");
-                for (float until = Time.realtimeSinceStartup + hold; Time.realtimeSinceStartup < until;) yield return null;
-                if (shaftsOff) shafts.enabled = true;
-                PerfGpuHeal.Test(was);
+                holding = true;
+                holdScale = Time.timeScale;
+                Behaviour zoomBehaviour = zoom as Behaviour;
+                if (zoomBehaviour != null && zoomBehaviour.enabled)
+                {
+                    zoomBehaviour.enabled = false;
+                    holdZoom = zoomBehaviour;
+                }
+                Time.timeScale = 0f;
                 for (int i = 0; i < 4; i++) yield return null;
+                DiagShots.Take(name + "a-" + scene);
+                Debug.Log("MRB_HEAL hold " + name + "a mode=" + PerfGpuHeal.Mode + " for " + hold.ToString(Inv) + " s");
+                for (float until = Time.realtimeSinceStartup + hold; Time.realtimeSinceStartup < until;) yield return null;
+                if (modeB != null)
+                {
+                    holdWas = PerfGpuHeal.TestMode;
+                    holdMode = true;
+                    PerfGpuHeal.Test(PerfGpuHeal.Mode == modeB ? PerfGpuHeal.SettingsMode : modeB);
+                    Behaviour shafts = Shafts(zoom);
+                    if (shafts != null && shafts.enabled && !PerfGpuHeal.KeepsShafts(PerfGpuHeal.Mode))
+                    {
+                        shafts.enabled = false;
+                        holdShafts = shafts;
+                    }
+                    for (int i = 0; i < 6; i++) yield return null;
+                    DiagShots.Take(name + "b-" + scene);
+                    Debug.Log("MRB_HEAL hold " + name + "b mode=" + PerfGpuHeal.Mode + " for " + hold.ToString(Inv) + " s");
+                    for (float until = Time.realtimeSinceStartup + hold; Time.realtimeSinceStartup < until;) yield return null;
+                    if (holdShafts != null) holdShafts.enabled = true;
+                    holdShafts = null;
+                    PerfGpuHeal.Test(holdWas);
+                    holdMode = false;
+                    for (int i = 0; i < 4; i++) yield return null;
+                }
             }
-            Time.timeScale = scale;
-            if (zoomOn) zoomBehaviour.enabled = true;
+            finally
+            {
+                EndHold();
+            }
+        }
+
+        // Undoes a hold (Unity-null checks: the scene may have gone).
+        void EndHold()
+        {
+            if (!holding) return;
+            if (holdShafts != null) holdShafts.enabled = true;
+            if (holdMode) PerfGpuHeal.Test(holdWas);
+            Time.timeScale = holdScale;
+            if (holdZoom != null) holdZoom.enabled = true;
+            holdShafts = holdZoom = null;
+            holdMode = false;
             holding = false;
         }
 

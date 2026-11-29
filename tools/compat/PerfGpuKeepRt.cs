@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using UnityEngine;
 
@@ -12,22 +13,31 @@ using UnityEngine;
 // every burst creates them again, and on the PS Vita that costs about 150 ms for the first and 80 ms for the next
 // (console, Level 1-1: a 155 ms frame with Blur or Fisheye alone, 235 ms with both, none without either).
 // on: every frame, each descriptor seen in use is taken from the pool and given back (RenderTexture.GetTemporary,
-// ReleaseTemporary), which counts as a use, so the textures stay. Nothing is drawn. The descriptors are learned: in
-// each frame an image effect is enabled on the main camera (at most 240 such frames a run), the temporary render textures that exist (FindObjectsOfTypeAll,
-// named ImageEffects Temp for the camera's chain, TempBuffer for the effects' own) are read, and each new size/depth/format/antialiasing is added (at most MaxKept, and
-// MaxBytes in all). So the first burst after the boot still creates them; the ones after don't. MRB_GPU keep-rt lines:
-// each learned descriptor. The memory stays taken: about 2 MB per 960x544 colour texture, 2 more with a depth buffer.
+// ReleaseTemporary), which counts as a use, so the textures stay. Nothing is drawn.
+// Learning: the main camera's set of enabled image effects (BrightnessContrastGamma with GAMMA off 100, AnalogTV with
+// the CRT option, a pulse's Blur and Fisheye, ...) is checked every frame. When it changes to a set not learned yet, the
+// temporary render textures that exist are read on its next two frames (after one and two renders with it;
+// FindObjectsOfTypeAll, names ImageEffects Temp for the camera's chain and TempBuffer for the effects' own), each new
+// size/depth/format/antialiasing is added, and the set counts as learned. So a GAMMA option or the CRT option, on in
+// every frame, costs two reads, and each later set (a pulse on top of them) is learned at its first burst. Reading
+// stops once MaxKept descriptors are kept, or after MaxSets sets. The first burst of each set still creates its
+// textures; the ones after don't. A change of the camera's render size (-mrb-gpu-res, the screen) forgets everything
+// and learns again (the pool then frees the old ones). MRB_GPU keep-rt lines: each read (ms, textures found), each
+// learned descriptor with the bytes kept (by format: 4 bytes a pixel for ARGB32, 4 more for a 24-bit depth buffer),
+// each forget.
+// The memory stays taken from the first burst on, through level loads: at most MaxKept descriptors and MaxBytes.
 // game: the game's (the pool frees them). Off the PS Vita nothing runs unless asked.
 namespace MrbCompat
 {
     public static class PerfGpuKeepRt
     {
-        const int MaxKept = 6;
+        const int MaxKept = 6, MaxSets = 32;
         const long MaxBytes = 12L << 20;
         static bool on;
-        static int learnBudget = 240;
         static readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>();
+        static readonly HashSet<int> learnedSets = new HashSet<int>();
         static long bytes;
+        static int signature, setFrames, viewKey;
 
         struct Desc
         {
@@ -39,6 +49,31 @@ namespace MrbCompat
             {
                 return width + "x" + height + " depth " + depth + " " + format + " " + readWrite + " aa " + aa;
             }
+
+            public long Bytes()
+            {
+                return (long)width * height * aa * (PixelBytes(format) + (depth >= 24 ? 4 : depth > 0 ? 2 : 0));
+            }
+        }
+
+        static int PixelBytes(RenderTextureFormat format)
+        {
+            switch (format)
+            {
+                case RenderTextureFormat.ARGBFloat:
+                    return 16;
+                case RenderTextureFormat.ARGBHalf:
+                    return 8;
+                case RenderTextureFormat.RGB565:
+                case RenderTextureFormat.ARGB4444:
+                case RenderTextureFormat.ARGB1555:
+                case RenderTextureFormat.RHalf:
+                    return 2;
+                case RenderTextureFormat.R8:
+                    return 1;
+                default:
+                    return 4;
+            }
         }
 
         static readonly List<Desc> kept = new List<Desc>();
@@ -49,19 +84,34 @@ namespace MrbCompat
             bool next = settings != null && settings.keepRt == "on";
             if (next == on) return;
             on = next;
-            Debug.Log("MRB_GPU keep-rt " + (on ? "on" : "off") + ", " + kept.Count + " descriptors");
+            Debug.Log("MRB_GPU keep-rt " + (on ? "on" : "off") + ", " + kept.Count + " descriptors, " + (bytes >> 10) + " KB");
         }
 
         // PerfGpu.LateUpdate, once a frame.
         internal static void Tick(float now)
         {
             if (!on) return;
-            // While an effect is on, the textures that exist are read every frame (bursts last a few frames), within a
-            // budget of reads, so the search can't cost a frame for long.
-            if (learnBudget > 0 && AnyEffect())
+            Camera main = PerfCache.MainCamera();
+            if (main != null)
             {
-                learnBudget--;
-                Learn();
+                int view = (main.pixelWidth * 4099 + main.pixelHeight) * 31 + Screen.width * 4099 + Screen.height;
+                if (view != viewKey)
+                {
+                    if (viewKey != 0 && (kept.Count > 0 || learnedSets.Count > 0)) Forget(main);
+                    viewKey = view;
+                }
+                int set = Signature(main);
+                if (set != signature)
+                {
+                    signature = set;
+                    setFrames = 0;
+                }
+                else if (setFrames < 1000) setFrames++;
+                if (set != 0 && (setFrames == 1 || setFrames == 2) && kept.Count < MaxKept && learnedSets.Count < MaxSets && !learnedSets.Contains(set))
+                {
+                    Learn(set);
+                    if (setFrames == 2) learnedSets.Add(set);
+                }
             }
             if (kept.Count == 0) return;
             try
@@ -80,30 +130,44 @@ namespace MrbCompat
             }
         }
 
-        // An enabled behaviour with OnRenderImage on a camera that draws (the main camera's bursts).
-        static bool AnyEffect()
+        static void Forget(Camera main)
         {
-            Camera main = PerfCache.MainCamera();
-            if (main == null) return false;
-            main.GetComponents(behaviours);
-            bool any = false;
-            foreach (MonoBehaviour b in behaviours)
-                if (b != null && b.enabled && PerfGpuProbe.IsEffect(b.GetType())) any = true;
-            behaviours.Clear();
-            return any;
+            Debug.Log("MRB_GPU keep-rt forget: render size now " + main.pixelWidth + "x" + main.pixelHeight + " (screen " + Screen.width + "x" + Screen.height +
+                      "), " + kept.Count + " descriptors, " + (bytes >> 10) + " KB let go");
+            kept.Clear();
+            learnedSets.Clear();
+            bytes = 0;
         }
 
-        static void Learn()
+        // The main camera's enabled behaviours with OnRenderImage, as one number (0: none); no allocation.
+        static int Signature(Camera main)
+        {
+            main.GetComponents(behaviours);
+            int set = 0;
+            foreach (MonoBehaviour b in behaviours)
+                if (b != null && b.enabled && PerfGpuProbe.IsEffect(b.GetType()))
+                {
+                    int h = b.GetType().GetHashCode() * -1640531535;
+                    set += (h ^ (h >> 15)) | 1;
+                }
+            behaviours.Clear();
+            return set;
+        }
+
+        static void Learn(int set)
         {
             try
             {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
                 // Counts per descriptor this moment: the chain may hold two of one size.
                 var now = new Dictionary<string, KeyValuePair<Desc, int>>();
+                int found = 0;
                 foreach (RenderTexture rt in Resources.FindObjectsOfTypeAll<RenderTexture>())
                 {
                     if (rt == null || rt.name == null) continue;
                     // the camera's chain (ImageEffects Temp) and the effects' own (TempBuffer <n> <w>x<h>): both Unity's pool
                     if (!rt.name.StartsWith("TempBuffer", StringComparison.Ordinal) && !rt.name.StartsWith("ImageEffects", StringComparison.Ordinal)) continue;
+                    found++;
                     Desc d = new Desc
                     {
                         width = rt.width, height = rt.height, depth = rt.depth, format = rt.format, aa = Mathf.Max(1, rt.antiAliasing),
@@ -121,13 +185,15 @@ namespace MrbCompat
                     for (int i = have; i < pair.Value && kept.Count < MaxKept; i++)
                     {
                         Desc d = pair.Key;
-                        long size = (long)d.width * d.height * (4 + (d.depth > 0 ? 4 : 0)) * d.aa;
+                        long size = d.Bytes();
                         if (bytes + size > MaxBytes) break;
                         bytes += size;
                         kept.Add(d);
                         Debug.Log("MRB_GPU keep-rt learned " + d.Text() + " (" + kept.Count + " kept, " + (bytes >> 10) + " KB)");
                     }
                 }
+                Debug.Log("MRB_GPU keep-rt read set " + set.ToString("x8") + " frame " + setFrames + ": " + found + " temporary textures, " +
+                          watch.Elapsed.TotalMilliseconds.ToString("F1", CultureInfo.InvariantCulture) + " ms, " + kept.Count + " kept, " + (bytes >> 10) + " KB");
             }
             catch (Exception exception)
             {

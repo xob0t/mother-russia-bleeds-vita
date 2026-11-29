@@ -31,8 +31,15 @@ partial class MrbRewriter
     {
         TypeDefinition zoom = GameType(module, "CameraZoom");
         if (zoom == null) return 0;
-        MethodDefinition pulse = zoom.Methods.Single(m => m.Name == "Pulse" && m.HasBody && m.Parameters.Count == 2 &&
-                                                          m.Parameters[0].ParameterType.Name == "Player");
+        // Pulse(Player player, bool hard): no such method is a NO MATCH (Count 0), not an exception.
+        MethodDefinition[] found = zoom.Methods.Where(m => m.Name == "Pulse" && m.HasBody && m.Parameters.Count == 2 &&
+                                                           m.Parameters[0].ParameterType.Name == "Player").ToArray();
+        if (found.Length != 1)
+        {
+            Count("gpu CameraZoom.Pulse heal hook", 0);
+            return 0;
+        }
+        MethodDefinition pulse = found[0];
         Instruction first = pulse.Body.Instructions[0];
         Prepend(pulse,
                 Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfGpuHeal", "DropShafts")),
