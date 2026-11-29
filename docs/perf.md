@@ -1650,6 +1650,47 @@ Nothing here was profiled (no `-mrb-phases`). perf.txt's CPU samples are single 
 - Runs: `work/perf/runs/sw1129b-*`. Scripts (`hold1-3.sh`, `health.py`, `crowd.py`, `cpu.py`) and outputs: `work/perf/sw-1129b/`.
 - No crash. At the end the console has this build installed, the game closed and args.txt empty.
 
+## The null checks in 4-1 and 0-1 (2026-11-29 evening, console .151)
+
+The healthy re-sweep (above) still logged IL2CPP null checks ("A null value was found where an object instance was required."): 143-144 in Level 4-1 over 3 s, from the frame the bot first leads, 5 in Level 0-1 (4 in the 11-27 sweep), and 1 in Survival 7. The PS Vita player logs them with no stack.
+
+**Where they come from.** A measurement build (`MRB_EXC_TRACE=1`, docs/diag.md `-mrb-exc-trace`) keeps a stack of the game's open calls, so the log names the throw site. Build `mrb-vita-20261129-1712-1f32424d.vpk` (master a486df6 plus the trace), run `exc41-t1` (`-mrb-sweep 90 -mrb-sweep-list 1,14`, Tutorial into 0-1, then 4-1, the re-sweep's other flags, `-mrb-exc-trace`):
+
+| Scene | exceptions | thrown in |
+|---|--:|---|
+| Level 4-1 | 145 | `Player.Update > Player.UpdateAI > Player.DetectTarget`, one a frame |
+| Level 0-1 | 4 | `Character+<Punch>c__Iterator13.MoveNext` (the `Punch` coroutine) |
+
+Both are the game's own code. The only reads in them that can be null are `collider.transform.parent.GetComponentInChildren<T>()` of a hit collider:
+- `Player.DetectTarget` is the bot's look ahead. With no target, `UpdateAI` calls it every frame after `FollowPlayer`, and it linecasts ahead (GroundHitbox, Destructible and Interactible layers, and GroundHitbox along the move). Each hit that `IsEnemy` accepts is looked up in its parent: `collider.transform.parent.GetComponentInChildren<Enemy>()`, and `<Player>` for the move. A hit with no parent throws, and the rest of the look ahead (`target_near`, the weapon search) is skipped that frame. In 4-1 that lasts from the bot's first lead until the camera lock at x 18 turns its controls off, the 3 s of the burst.
+- `Character.Punch` does the same for a weapon it touches and for the gun path. It has its own test (`else if (collider.transform.parent == null) continue;`), but only on the enemy path. So the game's authors knew such hits exist.
+- The rewritten `DetectTarget` calls no port code that could be null (only `PerfCache.NameToLayer`), and the trace leaves no game call inside it open.
+
+Only an AI player runs `DetectTarget` (`InitAI`, `UpdateAI`, `ManageAI`): the test bot, or a co-op bot added at PLAYER SELECTION. `Punch` runs for every character.
+
+**Not reproduced off the console.** The PC copy (`-mrb-level 4-1`, `-mrb-sweep-list 2,14`) and Vita3K (instance 37: `-mrb-level 4-1`, `-mrb-sweep-list 2-3,4-1`, and 4-1 with the re-sweep's exact flags) threw none. The 11-25 console run `long28` took the bot down the same path in 4-1 (leading at +6.1 s, the camera lock at x 18) with none either. So it depends on something the console has and they lack; the `MRB_GUARD parentless` lines below name the object.
+
+**The fix** (`GuardGameNulls`, Guards.cs):
+- Three of the four reads go through `Guards.InParent<T>(transform, site)`: both in `DetectTarget`, and `Punch`'s weapon touch. It returns the parent's component as before, and null for a collider with no parent. Each caller skips a null: `DetectTarget` continues on a null `Enemy` or `Player`, and `CheckWeaponTouched` returns on a null weapon.
+- `Punch`'s `char_script` read is not guarded, because a null there isn't skipped: it falls into the loop's last `else`, which shakes the camera and calls `char_script.HurtReal(...)`. Instead the gun path (a non-enemy hit by an enemy holding a gun), which branched past the game's own `parent == null` test, now branches to that test. A parentless hit then continues on both paths, as the game does for an enemy hit.
+- A guarded hit counts as `MRB_GUARD first <site> parentless hit`, and the first hit of each object at each site logs what it is: `MRB_GUARD parentless <site>: <name> tag= layer= scene= at x,y children= components=`. The gun path's parentless hits aren't logged: they take the game's test.
+- A hit collider whose parent exists but has no `Character` still reaches `HurtReal` on null on either path, as in the game; that wasn't seen and isn't changed.
+
+**Also:**
+- with `-mrb-phases`, an uncaught exception now names the Unity message it left (`MRB_PHASES thrown in ...`);
+- `MRB_EXC_TRACE=1` / `-mrb-exc-trace` gives the full managed stack in a measurement build.
+
+**Survival 7's one** was not traced; it came once in `sw1129b-c` (1186.9 s, in a fight), and the confirmation run below includes Survival 7.
+
+**Runs and installs.**
+- Trace build `mrb-vita-20261129-1712-1f32424d.vpk` (a486df6 + the trace, `MRB_EXC_TRACE=1`), installed on .151 in the hold of `exc41-t1` (17:1x-17:31).
+- Fix build `mrb-vita-20261129-2009-f526a728.vpk` (5cfb074, no trace; a copy in `work/exc41/`). The first fix build, `1747-42fdc99c` (608927c), guarded Punch's `char_script` read too and was never installed.
+- Vita3K: the re-sweep's build (`92c4836f`) as MRBZ00001, instance 37 (runs `out/exc41-v1..v3.log` on green).
+- PC copy: `work/exc41/pc` (hard links of `work/pcgame/mrb`, with its own Managed, globalgamemanagers and save).
+- Scripts and logs: `work/exc41/`.
+
+**Confirmation on the console: not run yet.** The first fix build's install and run (`exc41-f1`: Tutorial into 0-1, 4-1, Survival 7, the re-sweep's flags) got the device lock three times from 18:05 to 18:46, and each time the install stopped at connect: vitacompanion answered neither FTP (1337) nor commands (1338). From 18:49 to 19:41 `vita.py status` gave `FTP 1337 answers; commands 1338: no answer` every 4 minutes. Nothing was installed, so the console still has the trace build `1f32424d`, the game closed, and args.txt empty (written in `exc41-t1`'s hold). At 20:1x it still answered no commands. The after-counts and the `MRB_GUARD parentless` lines need that run (`work/exc41/scripts/hold2.sh`, now with build `2009-f526a728`), once vitacompanion is restarted on the console.
+
 ## Level 5-3's Delirium (2026-11-29 evening, console .151 and Vita3K)
 
 5-3 was the 11-29 sweep's slowest scene. It held a flat 33 ms frame (30.0 fps) through the whole Delirium sequence, with or without a fight, on hard and on easy.

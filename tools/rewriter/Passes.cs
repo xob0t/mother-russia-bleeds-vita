@@ -401,7 +401,62 @@ partial class MrbRewriter
                              Instruction.Create(OpCodes.Ldstr, "Enemy.ManageAI no player_target_script"),
                              Instruction.Create(OpCodes.Call, CompatMethod(module, "Guards", "Hit")), Instruction.Create(OpCodes.Ret), carryOn);
         Count("guards Enemy.ManageAI", 1);
-        return 2;
+
+        // collider.transform.parent.GetComponentInChildren<T>() of a hit collider with no parent (Guards.InParent, which answers
+        // null): Player.DetectTarget's two (the bot's look ahead, every frame it has no target; each null is skipped, as
+        // `componentInChildren == null` continues) and Character.Punch's weapon touch (CheckWeaponTouched returns on null).
+        TypeDefinition player = GameType(module, "Player"), character = GameType(module, "Character");
+        if (player == null || character == null) return 0;
+        TypeDefinition[] punches = character.NestedTypes.Where(t => t.Name.StartsWith("<Punch>c__Iterator")).ToArray();
+        if (punches.Length != 1) throw new InvalidOperationException("Character.Punch: " + punches.Length + " coroutines, not 1");
+        MethodDefinition detect = player.Methods.Single(m => m.Name == "DetectTarget" && m.Parameters.Count == 0);
+        MethodDefinition punch = punches[0].Methods.Single(m => m.Name == "MoveNext");
+        int guarded = GuardParentReads(module, detect, "Player.DetectTarget", null, 2) + GuardParentReads(module, punch, "Character.Punch", "Weapon", 1);
+
+        // Character.Punch's char_script read: its enemy path tests `collider.transform.parent == null` first and continues,
+        // but the gun path (a hit that isn't an enemy, by an enemy holding a gun) branches past that test, and a null
+        // char_script there goes on to `char_script.HurtReal(...)` after a camera shake. The gun path's branch is sent to
+        // the test instead, so a parentless hit continues on both paths, as the game does for an enemy.
+        Instruction[] parentTests = punch.Body.Instructions.Where(i => Calls(i, "UnityEngine.Transform", "get_parent") &&
+            i.Next.OpCode == OpCodes.Ldnull && Calls(i.Next.Next, "UnityEngine.Object", "op_Equality") &&
+            (i.Next.Next.Next.OpCode == OpCodes.Brfalse || i.Next.Next.Next.OpCode == OpCodes.Brfalse_S)).ToArray();
+        if (parentTests.Length != 1) throw new InvalidOperationException("Character.Punch: " + parentTests.Length + " transform.parent == null tests, not 1");
+        Instruction test = parentTests[0].Previous.Previous.Previous, read = (Instruction)parentTests[0].Next.Next.Next.Operand;
+        if (test.OpCode != OpCodes.Ldarg_0 || !Calls(test.Next.Next, "UnityEngine.Component", "get_transform") ||
+            !read.Next.Next.Next.Next.Next.OpCode.Equals(OpCodes.Callvirt) || !(read.Next.Next.Next.Next.Next.Operand is GenericInstanceMethod) ||
+            ((GenericInstanceMethod)read.Next.Next.Next.Next.Next.Operand).GenericArguments[0].Name != "Character")
+            throw new InvalidOperationException("Character.Punch: the parent test isn't followed by the char_script read");
+        Instruction[] past = punch.Body.Instructions.Where(i => i.Operand == read && i.Offset < test.Offset &&
+                                                                (i.OpCode == OpCodes.Br || i.OpCode == OpCodes.Br_S)).ToArray();
+        if (past.Length != 1) throw new InvalidOperationException("Character.Punch: " + past.Length + " branches past the parent test, not 1");
+        past[0].Operand = test;
+        Count("guards Character.Punch gun path through the parent test", 1);
+        return 2 + guarded + 1;
+    }
+
+    // Each collider.transform.parent.GetComponentInChildren<T>() in a method (only T named only, if given) becomes
+    // Guards.InParent<T>(collider.transform, site); there must be expected of them.
+    static int GuardParentReads(ModuleDefinition module, MethodDefinition method, string site, string only, int expected)
+    {
+        MethodDefinition inParent = compat["MrbCompat.Guards"].Methods.Single(m => m.Name == "InParent");
+        int n = 0;
+        foreach (Instruction call in method.Body.Instructions.ToArray())
+        {
+            var generic = call.Operand as GenericInstanceMethod;
+            if (generic == null || generic.Name != "GetComponentInChildren" || generic.Parameters.Count != 0 || generic.DeclaringType.FullName != "UnityEngine.Component" ||
+                !Calls(call.Previous, "UnityEngine.Transform", "get_parent") || only != null && generic.GenericArguments[0].Name != only)
+                continue;
+            var guarded = new GenericInstanceMethod(module.ImportReference(inParent));
+            guarded.GenericArguments.Add(generic.GenericArguments[0]);
+            call.Previous.OpCode = OpCodes.Ldstr;  // in place: a branch to the get_parent call still lands here
+            call.Previous.Operand = site;
+            call.OpCode = OpCodes.Call;
+            call.Operand = guarded;
+            n++;
+        }
+        if (n != expected) throw new InvalidOperationException(site + ": " + n + " transform.parent.GetComponentInChildren" + (only == null ? "" : "<" + only + ">") + " calls, not " + expected);
+        Count("guards " + site + " parentless hits", n);
+        return n;
     }
 
     // ---- characters on demand ------------------------------------------------------------------------------
