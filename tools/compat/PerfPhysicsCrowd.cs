@@ -25,7 +25,7 @@ using UnityEngine;
 // The same idle set, per frame:
 //   - Character.MrbLateQuiet(): MrbQuiet and nothing LateUpdate shows would change (PerfPhysicsPasses.cs). At
 //     Character.LateUpdate's start: if (PerfPhysicsGate.Late && PerfPhysicsCrowd.SkipLate(MrbLateQuiet(),
-//     ref mrb_late, ref mrb_anim, ref mrb_anim_dt, anim)) { shadow_maker.MrbSprite(sprite_renderer.sprite); return; }
+//     ref mrb_late, ref mrb_anim, ref mrb_anim_dt, anim, controls_activated)) { shadow_maker.MrbSprite(sprite_renderer.sprite); return; }
 //     -mrb-late-idle n: LateUpdate runs one frame in n (staggered); in the others the shadow (and Level 8-1/8-2's
 //     reflection) gets the Body's current sprite (ShadowMaker.MrbSprite, added by the rewriter), which is all that
 //     changes while the character stands.
@@ -129,10 +129,10 @@ namespace MrbCompat
 
         // mrb_late counts down to the next full LateUpdate (0: not idle); mrb_anim to the next Animator step (0: the
         // game's, enabled; > 0 paused by us), mrb_anim_dt the time it owes.
-        public static bool SkipLate(bool quiet, ref int late, ref int animState, ref float animTime, Animator anim)
+        public static bool SkipLate(bool quiet, ref int late, ref int animState, ref float animTime, Animator anim, bool controls)
         {
             lateCalls++;
-            if (batchEvery > 1 || animState < 0 || (animState > 0 && animEvery <= 1)) return BatchLate(quiet, ref late, ref animState, ref animTime, anim);
+            if (batchEvery > 1 || animState < 0 || (animState > 0 && animEvery <= 1)) return BatchLate(quiet, controls, ref late, ref animState, ref animTime, anim);
             if (quiet && animEvery > 1 && anim != null)
             {
                 if (animState <= 0)
@@ -201,19 +201,24 @@ namespace MrbCompat
         // gate is off (-mrb-late-idle game or 1), and only for an Animator at speed 1 in a game at time scale 1.
         // Only an Animator in its Idle or Walk state (a blocked walker: MrbQuiet's "standing") and not in a transition
         // is taken, at each of its frames: a character that stays idle in the game's sense while it plays something else
-        // (Mock, Talk, an order) keeps its Animator every frame.
+        // (Mock, Talk, an order) keeps its Animator every frame. Nor one whose character has its controls off, nor one a
+        // Play or trigger by name touched in this frame (an animation event's Play lands after the Animator ran).
         // -mrb-anim-batch-trace: MRB_CROWD anim-batch trace lines, an Animator's state time when it is taken and after its
         // next frame (the first 60), to see that a re-enabled Animator goes on where it was.
         static int batchEvery;
         static bool batchEver;
-        static readonly HashSet<int> batchOwned = new HashSet<int>(), batchRaised = new HashSet<int>();
+        static readonly Dictionary<int, Animator> batchOwned = new Dictionary<int, Animator>(), batchRaised = new Dictionary<int, Animator>();
+        // The frame of the last Play, SetTrigger or ResetTrigger by name on each Animator (PerfCrowdAnim, while anim-batch is
+        // on): one touched this frame isn't taken, so a Play from an animation event in this frame's Animator update
+        // (Enemy.GiveOrder -> ReceiveOrder's Play) is evaluated before anything is held.
+        static readonly Dictionary<int, int> touched = new Dictionary<int, int>();
         static readonly int idleHash = Animator.StringToHash("Idle"), walkHash = Animator.StringToHash("Walk");
         static int traceState, traced;
         static readonly Dictionary<int, float> traceTime = new Dictionary<int, float>();
         static readonly Dictionary<int, float> traceOwed = new Dictionary<int, float>();
         public static int BatchOwned { get { return batchOwned.Count; } }
         // Held or in a catch-up frame: PerfCrowdAnim calls Wake only then.
-        public static bool BatchActive { get { return batchOwned.Count + batchRaised.Count > 0; } }
+        public static bool BatchActive { get { return batchEvery > 1 || batchOwned.Count + batchRaised.Count > 0; } }
         public static int BatchEvery { get { return batchEvery; } }
         public static int BatchTaken, BatchFrames, BatchWoken;
 
@@ -228,6 +233,11 @@ namespace MrbCompat
         {
             if (anim == null) return;
             int id = anim.GetInstanceID();
+            if (batchEvery > 1)
+            {
+                if (touched.Count > 4096) touched.Clear();
+                touched[id] = Time.frameCount;
+            }
             if (batchRaised.Remove(id))
             {
                 anim.speed = 1f;
@@ -247,7 +257,7 @@ namespace MrbCompat
             }
         }
 
-        static bool BatchLate(bool quiet, ref int late, ref int animState, ref float animTime, Animator anim)
+        static bool BatchLate(bool quiet, bool controls, ref int late, ref int animState, ref float animTime, Animator anim)
         {
             // The late gate's decision first: the raised speed is only set in frames whose LateUpdate is skipped.
             bool skip = false;
@@ -287,7 +297,9 @@ namespace MrbCompat
                 return skip;
             }
             int n = batchEvery;
-            if (!quiet || n <= 1 || lateEvery <= 1 || Time.timeScale != 1f)
+            // Not with its controls off: a character the game holds (Character.Reset plays Idle with the controls off, and
+            // Character.Update releases it once Idle's normalizedTime reaches 0.1).
+            if (!quiet || !controls || n <= 1 || lateEvery <= 1 || Time.timeScale != 1f)
             {
                 if (animState > 0)
                 {
@@ -304,9 +316,13 @@ namespace MrbCompat
                 if (!anim.enabled || (!mine && anim.speed != 1f)) return skip;
                 AnimatorStateInfo info = anim.GetCurrentAnimatorStateInfo(0);
                 if ((info.shortNameHash != idleHash && info.shortNameHash != walkHash) || anim.IsInTransition(0)) return skip;
+                int when;
+                if (touched.TryGetValue(anim.GetInstanceID(), out when) && when == Time.frameCount) return skip;
                 if (Tracing) Trace(anim, "taken", info.normalizedTime, animTime);
                 anim.enabled = false;
-                if (batchOwned.Add(anim.GetInstanceID()) && !mine) BatchTaken++;
+                int taken = anim.GetInstanceID();
+                if (!batchOwned.ContainsKey(taken) && !mine) BatchTaken++;
+                batchOwned[taken] = anim;
                 animState = mine ? n - 1 : 1 + frameStagger++ % (n - 1);
                 animTime = 0f;
                 return skip;
@@ -323,12 +339,22 @@ namespace MrbCompat
             anim.speed = (animTime + dt) / dt;
             anim.enabled = true;
             batchOwned.Remove(anim.GetInstanceID());
-            batchRaised.Add(anim.GetInstanceID());
+            batchRaised[anim.GetInstanceID()] = anim;
             if (Tracing) traceOwed[anim.GetInstanceID()] = animTime + dt;
             animState = -1;
             animTime = 0f;
             BatchFrames++;
             return skip;
+        }
+
+        static readonly List<int> dropped = new List<int>();
+
+        static void Prune(Dictionary<int, Animator> set)
+        {
+            dropped.Clear();
+            foreach (KeyValuePair<int, Animator> entry in set)
+                if (entry.Value == null) dropped.Add(entry.Key);
+            foreach (int id in dropped) set.Remove(id);
         }
 
         // A taken Animator's state time, and after its next frame the time it has then, with the time it owed.
@@ -467,8 +493,11 @@ namespace MrbCompat
 
         public static void SceneChanged()
         {
-            batchOwned.Clear();
-            batchRaised.Clear();
+            // OnLevelWasLoaded comes for additive loads too (the EndScore scene over a finished level, with the level's
+            // characters, and an ally kept over the load, still there): only destroyed Animators leave the sets.
+            Prune(batchOwned);
+            Prune(batchRaised);
+            touched.Clear();
             children.Clear();
             lastParent = lastFound = null;
         }

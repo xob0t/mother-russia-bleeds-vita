@@ -35,6 +35,9 @@ namespace MrbCompat
         const float Reach = 4f;
         static int mode;  // 0 game, 1 on, 2 check
         public static int Cast, Skipped, Missed;
+        // The cost of the registry itself: boxes read again at a cast (a moving collider near the line, or one switched on
+        // since the frame's read), the frame reads (ReadAll) and the boxes those read.
+        public static int Reread, FrameReads, FrameBoxes;
         static int missedLogged;
 
         public static void Configure(string value)
@@ -172,6 +175,8 @@ namespace MrbCompat
             int frame = Time.frameCount;
             if (frame == readFrame) return;
             readFrame = frame;
+            FrameReads++;
+            FrameBoxes += walls.Count;
             for (int i = walls.Count - 1; i >= 0; i--)
             {
                 Wall wall = walls[i];
@@ -199,6 +204,7 @@ namespace MrbCompat
                     // Switched on since the read, earlier in this step or frame?
                     if (wall.Collider == null || !wall.Collider.isActiveAndEnabled) continue;
                     Read(wall);
+                    Reread++;
                 }
                 else if (wall.Dynamic)
                 {
@@ -206,6 +212,7 @@ namespace MrbCompat
                     // moves between two reads), is near the line.
                     if (x1 < wall.MinX - Reach || x0 > wall.MaxX + Reach || y1 < wall.MinY - Reach || y0 > wall.MaxY + Reach) continue;
                     Read(wall);
+                    Reread++;
                     if (!wall.Live) continue;
                 }
                 if (x1 >= wall.MinX && x0 <= wall.MaxX && y1 >= wall.MinY && y0 <= wall.MaxY && (!wall.Box || Touches(wall, sx, sy, ex, ey))) return true;

@@ -114,7 +114,7 @@ partial class MrbRewriter
     }
 
     // Character.LateUpdate starts with
-    //   if (PerfPhysicsGate.Late && PerfPhysicsCrowd.SkipLate(MrbLateQuiet(), ref mrb_late, ref mrb_anim, ref mrb_anim_dt, anim))
+    //   if (PerfPhysicsGate.Late && PerfPhysicsCrowd.SkipLate(MrbLateQuiet(), ref mrb_late, ref mrb_anim, ref mrb_anim_dt, anim, controls_activated))
     //   { shadow_maker.MrbSprite(sprite_renderer.sprite); return; }
     // (the idle characters' LateUpdate one frame in n, their Animators stepped one frame in n).
     static int HookCharacterLateUpdate(ModuleDefinition module)
@@ -142,6 +142,7 @@ partial class MrbRewriter
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, animState),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, animTime),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("anim")),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("controls_activated")),
                 callGate,
                 Instruction.Create(OpCodes.Brfalse, first),
                 // Skipped: the shadow takes the Body's current sprite.

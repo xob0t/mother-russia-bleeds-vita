@@ -227,8 +227,10 @@ namespace MrbCompat
                 if (PerfCrowdWall.Cast + PerfCrowdWall.Skipped > 0)
                     Debug.Log("MRB_CROWD wall-cast " + Scene() + ": per frame cast=" + DiagFlags.F((double)PerfCrowdWall.Cast / Math.Max(1, frames), 1) +
                               " skipped=" + DiagFlags.F((double)PerfCrowdWall.Skipped / Math.Max(1, frames), 1) + " colliders=" + PerfCrowdWall.Count +
+                              " reread=" + DiagFlags.F((double)PerfCrowdWall.Reread / Math.Max(1, frames), 1) + " frame_reads=" + DiagFlags.F((double)PerfCrowdWall.FrameReads / Math.Max(1, frames), 2) +
+                              " boxes=" + DiagFlags.F((double)PerfCrowdWall.FrameBoxes / Math.Max(1, frames), 1) +
                               (PerfCrowdWall.Missed > 0 ? " check_missed=" + PerfCrowdWall.Missed : ""));
-                PerfCrowdWall.Cast = PerfCrowdWall.Skipped = 0;
+                PerfCrowdWall.Cast = PerfCrowdWall.Skipped = PerfCrowdWall.Reread = PerfCrowdWall.FrameReads = PerfCrowdWall.FrameBoxes = 0;
                 if (PerfPhysicsCrowd.BatchTaken + PerfPhysicsCrowd.BatchFrames + PerfPhysicsCrowd.BatchWoken > 0)
                     Debug.Log("MRB_CROWD anim-batch " + Scene() + ": per frame held=" + PerfPhysicsCrowd.BatchOwned + " run=" + DiagFlags.F((double)PerfPhysicsCrowd.BatchFrames / Math.Max(1, frames), 1) +
                               " taken=" + PerfPhysicsCrowd.BatchTaken + " woken=" + PerfPhysicsCrowd.BatchWoken + " (last 10 s)");
