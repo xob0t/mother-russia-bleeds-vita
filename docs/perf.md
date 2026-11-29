@@ -1697,3 +1697,12 @@ Code: `tools/compat/PerfCrowdWall.cs`, `PerfCrowdEnemies.cs`, `PerfPhysicsCrowd.
 - Build 34525b3 (`mrb-vita-20261129-1755-1ade86fe.vpk`, with the turned-box test): 5-5 for 200 s, and a sweep of 2-3, 6-2, Survival 6, 8-1 and 7-3, all with `-mrb-wall-cast check`. No skipped cast would have found something. wall-cast skips 90-100% of these casts in 8-3, 2-2, 2-3, 4-1, 6-2, 7-3 and Survival 6, about 55% in 5-5 (characters near the diagonal walls), and none in 8-1 (its Delirium walls can move).
 - anim-batch holds 19-25 of 5-5's spectators' Animators at a time, and 8-11 in 8-3's fight. The cramps stand in their line with their shadows (`/opt/vita3k/out/cc2-55a-end.png` on green).
 - One message-less NullReferenceException came at a sweep's Survival 6 -> Menu transition (`cc2-sw2`). It also comes with all three flags at `game` (`cc2-s6g`: three Survival 6 passes, one exception at the third transition), so these changes don't cause it.
+
+**Console A/B: pending.** .151's vitacompanion stopped answering on its command port at about 18:45 (FTP timed out by 19:47); it needs a restart at the console.
+- Ready to run in one lock hold, install included: `work/perf/cc2/run-when-back.sh` (build 34525b3, `mrb-vita-20261129-1755-1ade86fe.vpk`, from a private copy in `work/perf/cc2/`). It plays 5-5 three times, 2-2 twice, 8-3 twice and Survival 6 for 150 s each at difficulty 3, with `-mrb-crowd-alt 10` switching between the defaults and four variants: each change at `game`, and all three at `game`. `tools/perf_alt.py work/perf/runs/cc2-ab1` gives the differences.
+- Until then the defaults are the ones the profile and Vita3K support: anim-batch 4, wall-cast on, enemy-count once.
+
+**Runs, installs and builds.**
+- `cc1-prof`: install of `mrb-vita-20261129-1209-92c4836f.vpk` (master b85feb4) 16:39:35-16:52:06, run 16:52-17:04 in the same hold.
+- Builds: a6d4ee7 `mrb-vita-20261129-1729-90f76504.vpk`, 34525b3 `mrb-vita-20261129-1755-1ade86fe.vpk`. The install of the second at 18:09 stopped when the console's FTP timed out; nothing ran on it.
+- Vita3K runs: `/opt/vita3k/out/cc2-*` on green. Scripts: `work/perf/cc2/` (`hold1.sh`, `hold2.sh`, `prof.py`, `retitle.py`).
