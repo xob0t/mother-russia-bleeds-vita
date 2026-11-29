@@ -103,7 +103,7 @@ BERSERK = f'''SubShader {{
 
 # -mrb-gpu-berserk tint (PerfGpuBerserk): no image effect at all. The camera draws straight to its target as without
 # Berserk, and after it one full-screen quad multiplies the frame by a colour (Blend Zero SrcColor): the ramp's red grade
-# as a constant per channel (_MrbTint; fitted to the ramp over game frames: about 0.99, 0.76, 0.79). No render texture,
+# as a constant per channel (the quad's vertex colour; fitted to the ramp over game frames: about 0.99, 0.76, 0.79). No render texture,
 # no copy, no texture read. A SubShader of the same shader at LOD 90, chosen with its maximumLOD for that draw only.
 TINT_LOD = 90  # PerfGpuBerserk.TintLod
 
@@ -121,14 +121,18 @@ TINT = f'''SubShader {{
   #pragma fragment mrb_frag
   #pragma target 2.0
   #include "UnityCG.cginc"
-  fixed4 _MrbTint;
-  float4 mrb_vert(float4 vertex : POSITION) : SV_POSITION
+  struct mrb_v2f {{ float4 pos : SV_POSITION; fixed4 color : COLOR; }};
+  // the colour comes with the quad's vertices (GL.Color in PerfGpuBerserk.DrawTint), not from a material property
+  mrb_v2f mrb_vert(float4 vertex : POSITION, fixed4 color : COLOR)
   {{
-      return mul(UNITY_MATRIX_MVP, vertex);
+      mrb_v2f o;
+      o.pos = mul(UNITY_MATRIX_MVP, vertex);
+      o.color = color;
+      return o;
   }}
-  fixed4 mrb_frag() : SV_Target
+  fixed4 mrb_frag(mrb_v2f i) : SV_Target
   {{
-      return _MrbTint;
+      return i.color;
   }}
   ENDCG
  }}

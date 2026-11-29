@@ -344,6 +344,7 @@ namespace MrbCompat
                 GL.LoadOrtho();
                 tintMaterial.SetPass(0);
                 GL.Begin(GL.QUADS);
+                GL.Color(tint);
                 GL.Vertex3(0f, 0f, 0f);
                 GL.Vertex3(0f, 1f, 0f);
                 GL.Vertex3(1f, 1f, 0f);
