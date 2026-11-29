@@ -53,6 +53,9 @@ namespace MrbCompat
         static readonly int[] stackIds = new int[Depth];
         static readonly long[] stackStarts = new long[Depth], stackChild = new long[Depth];
         static int depth;
+        // Entries below staleBase were left by an exception (Thrown): a timed message entering at or above it is a
+        // top-level one for the frame's cuts (first, last), as at depth 0.
+        static int staleBase;
 
         static readonly long[] first = new long[Kinds], last = new long[Kinds];
         static long cameraFirst, cameraLast, previousEnd;
@@ -109,7 +112,7 @@ namespace MrbCompat
         {
             long now = Stopwatch.GetTimestamp();
             if ((uint)id >= (uint)kinds.Length) return;
-            if (depth == 0)
+            if (depth <= staleBase)
             {
                 int kind = kinds[id];
                 if (first[kind] == 0) first[kind] = now;
@@ -138,10 +141,12 @@ namespace MrbCompat
                 return;
             }
             depth = at;
+            // An Exit below staleBase is a caller that ran on after the exception (Unity caught it): nothing was stale.
+            if (at < staleBase) staleBase = 0;
             long elapsed = now - stackStarts[at];
             sums[id] += elapsed - stackChild[at];
             calls[id]++;
-            if (at > 0) stackChild[at - 1] += elapsed;
+            if (at > staleBase) stackChild[at - 1] += elapsed;
             else last[kinds[id]] = now;
         }
 
@@ -150,15 +155,18 @@ namespace MrbCompat
         // MRB_PHASES thrown in <calls> (or "outside every timed message": a coroutine, a trigger, an event), the first
         // ThrownLines distinct ones, each with its count every heartbeat it repeats in. The stack is left as it is: Unity
         // also logs exceptions it catches while the caller runs on (a coroutine's first step, a SendMessage receiver,
-        // Debug.LogException), and that caller's Exit must still find its entry. A call left by an exception is dropped when
-        // its caller Exits (Exit's drop down) or at the frame's end (EndOfFrame), so a second exception later in the same
-        // frame can show the first one's calls before its own.
+        // Debug.LogException), and that caller's Exit must still find its entry. A timed Unity message has no wrapped
+        // caller, so the entries an uncaught one left stay until the frame's end (EndOfFrame), and a second exception
+        // later in the same frame shows them before its own calls. So that the later messages of that frame still count
+        // as top-level for the frame's cuts, the depth here becomes staleBase (Enter and Exit test against it instead of
+        // 0); an Exit that drops below it (the exception was caught, its caller ran on) and EndOfFrame set it back to 0.
         const int ThrownLines = 24;
         static readonly Dictionary<string, int> thrown = new Dictionary<string, int>();
 
         static void Thrown(string message, string stack, LogType type)
         {
             if (type != LogType.Exception) return;
+            staleBase = depth;
             var open = new StringBuilder();
             for (int i = 0; i < Math.Min(depth, Depth); i++)
             {
@@ -217,6 +225,7 @@ namespace MrbCompat
             for (int k = 0; k < Kinds; k++) first[k] = last[k] = 0;
             cameraFirst = cameraLast = 0;
             depth = 0;
+            staleBase = 0;
         }
 
         static long Min(long a, long b)

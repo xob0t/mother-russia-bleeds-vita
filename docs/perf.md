@@ -1670,7 +1670,7 @@ Only an AI player runs `DetectTarget` (`InitAI`, `UpdateAI`, `ManageAI`): the te
 
 **Not reproduced off the console.** The PC copy (`-mrb-level 4-1`, `-mrb-sweep-list 2,14`) and Vita3K (instance 37: `-mrb-level 4-1`, `-mrb-sweep-list 2-3,4-1`, and 4-1 with the re-sweep's exact flags) threw none. The 11-25 console run `long28` took the bot down the same path in 4-1 (leading at +6.1 s, the camera lock at x 18) with none either. So it depends on something the console has and they lack; the `MRB_GUARD parentless` lines below name the object.
 
-**The fix** (`GuardGameNulls`, Guards.cs):
+**The fix** (`GuardGameNulls` in tools/rewriter/Passes.cs, with `Guards.InParent` in tools/compat/Guards.cs):
 - Three of the four reads go through `Guards.InParent<T>(transform, site)`: both in `DetectTarget`, and `Punch`'s weapon touch. It returns the parent's component as before, and null for a collider with no parent. Each caller skips a null: `DetectTarget` continues on a null `Enemy` or `Player`, and `CheckWeaponTouched` returns on a null weapon.
 - `Punch`'s `char_script` read is not guarded, because a null there isn't skipped: it falls into the loop's last `else`, which shakes the camera and calls `char_script.HurtReal(...)`. Instead the gun path (a non-enemy hit by an enemy holding a gun), which branched past the game's own `parent == null` test, now branches to that test. A parentless hit then continues on both paths, as the game does for an enemy hit.
 - A guarded hit counts as `MRB_GUARD first <site> parentless hit`, and the first hit of each object at each site logs what it is: `MRB_GUARD parentless <site>: <name> tag= layer= scene= at x,y children= components=`. The gun path's parentless hits aren't logged: they take the game's test.
