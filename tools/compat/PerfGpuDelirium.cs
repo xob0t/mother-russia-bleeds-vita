@@ -14,10 +14,11 @@ using UnityEngine;
 // How (as PerfGpuBerserk): just before the camera culls (Camera.onPreCull), while the game has Wiggle enabled, Wiggle
 // and Grayscale are disabled for that render and this component, added to the camera, draws the pass from their
 // current settings; at the end of the frame (WaitForEndOfFrame) their enabled flags are put back, so the game's code
-// and Wiggle's own Update (which advances its timer) see the game's state. It takes over only while no other image
-// effect after them on the camera is enabled (BrightnessContrastGamma at a GAMMA other than 100, a pulse's Blur or
-// Fisheye, Berserk): the merged pass runs last, so it could not keep their order. Then the game's passes run, and an
-// MRB_GPU delirium line names the effect, once per type.
+// and Wiggle's own Update (which advances its timer) see the game's state. The merged pass runs last, so it takes over
+// only while no other image effect after them on the camera is enabled (a pulse's Blur or Fisheye, Berserk); then the
+// game's passes run, and an MRB_GPU delirium line names the effect, once per type. BrightnessContrastGamma (on while the
+// GAMMA option isn't 100) comes after them in every scene: the pass applies it too, last, as the game does, and it is
+// disabled for that render with the others.
 // The pass is a SubShader at LOD 100 of the game's Hidden/Colorful/Wiggle (tools/shaders/vita_gpu.py, tag
 // MrbDelirium), chosen with Shader.maximumLOD for that one draw. Nothing is released: the material is made once and
 // kept; the grid is drawn as triangle strips in GL's immediate mode, as Blit draws its quad.
@@ -32,17 +33,18 @@ namespace MrbCompat
         static int gridColumns = DefaultGrid;
         static string testShader;  // -mrb-gpu-delirium-test-shader <name>: test aid, another shader's pass 0 over the grid
         static bool loggedPass;
-        static Type wiggleType, grayType;
+        static Type wiggleType, grayType, bcgType;
         static FieldInfo wiggleShader, wiggleMode, wiggleTimer, wiggleFrequency, wiggleAmplitude;
         static FieldInfo grayRed, grayGreen, grayBlue, grayAmount;
+        static FieldInfo bcgBrightness, bcgContrast, bcgCoeff, bcgGamma;
         static bool looked;
         static readonly HashSet<string> skipped = new HashSet<string>();
 
         class Taken
         {
             public Camera camera;
-            public Behaviour wiggle, gray;
-            public bool grayOn, active;
+            public Behaviour wiggle, gray, bcg;
+            public bool grayOn, bcgOn, active;
             public MonoBehaviour[] behaviours;
             public int checkedAt = -1000;
             public PerfGpuDelirium pass;
@@ -71,6 +73,7 @@ namespace MrbCompat
             {
                 if (wiggleType == null) wiggleType = assembly.GetType("Colorful.Wiggle", false);
                 if (grayType == null) grayType = assembly.GetType("Colorful.Grayscale", false);
+                if (bcgType == null) bcgType = assembly.GetType("Colorful.BrightnessContrastGamma", false);
             }
             BindingFlags f = BindingFlags.Public | BindingFlags.Instance;
             if (wiggleType != null)
@@ -88,7 +91,15 @@ namespace MrbCompat
                 grayBlue = grayType.GetField("BlueLuminance", f);
                 grayAmount = grayType.GetField("Amount", f);
             }
-            Debug.Log("MRB_GPU delirium types: Wiggle " + (wiggleType != null && wiggleShader != null && wiggleMode != null && wiggleTimer != null &&
+            if (bcgType != null)
+            {
+                bcgBrightness = bcgType.GetField("Brightness", f);
+                bcgContrast = bcgType.GetField("Contrast", f);
+                bcgCoeff = bcgType.GetField("ContrastCoeff", f);
+                bcgGamma = bcgType.GetField("Gamma", f);
+                if (bcgBrightness == null || bcgContrast == null || bcgCoeff == null || bcgGamma == null) bcgType = null;
+            }
+            Debug.Log("MRB_GPU delirium types: BrightnessContrastGamma " + (bcgType != null) + ", Wiggle " + (wiggleType != null && wiggleShader != null && wiggleMode != null && wiggleTimer != null &&
                       wiggleFrequency != null && wiggleAmplitude != null) + ", Grayscale " + (grayType != null && grayAmount != null && grayRed != null));
         }
 
@@ -101,6 +112,7 @@ namespace MrbCompat
             t = new Taken { camera = camera };
             if (wiggleType != null) t.wiggle = camera.GetComponent(wiggleType) as Behaviour;
             if (grayType != null) t.gray = camera.GetComponent(grayType) as Behaviour;
+            if (bcgType != null) t.bcg = camera.GetComponent(bcgType) as Behaviour;
             cameras[id] = t;
             return t;
         }
@@ -116,7 +128,8 @@ namespace MrbCompat
         }
 
         // An enabled image effect after Wiggle (or after Grayscale, when that is on) in the camera's order: the merged
-        // pass, which runs last, would change the order. Null when there is none.
+        // pass, which runs last, would change the order. Null when there is none. BrightnessContrastGamma after them is
+        // taken into the pass instead (t.bcgOn).
         static Behaviour After(Taken t)
         {
             // The camera's behaviours, read again once a second (components are added at run time: this pass, Berserk's).
@@ -135,12 +148,19 @@ namespace MrbCompat
                     break;
                 }
             }
+            t.bcgOn = false;
             if (first < 0) return null;
             for (int i = first + 1; i < t.behaviours.Length; i++)
             {
                 MonoBehaviour b = t.behaviours[i];
                 if (b == null || ReferenceEquals(b, t.wiggle) || ReferenceEquals(b, t.gray) || ReferenceEquals(b, t.pass)) continue;
-                if (b.enabled && IsEffect(b.GetType())) return b;
+                if (!b.enabled || !IsEffect(b.GetType())) continue;
+                if (ReferenceEquals(b, t.bcg))
+                {
+                    t.bcgOn = true;
+                    continue;
+                }
+                return b;
             }
             return null;
         }
@@ -179,11 +199,12 @@ namespace MrbCompat
                 }
                 t.wiggle.enabled = false;
                 if (t.grayOn) t.gray.enabled = false;
+                if (t.bcgOn) t.bcg.enabled = false;
                 t.pass.enabled = true;
                 if (!t.active) t.pass.StartCoroutine(t.pass.RestoreAtEnd(t));
                 t.active = true;
                 string what = mode + " on " + camera.name + (mode == "merged" ? " (grid " + gridColumns + "x" + Rows(gridColumns) + ")" : "") +
-                              " wiggle " + wiggleMode.GetValue(t.wiggle) + ", grayscale " + t.grayOn;
+                              " wiggle " + wiggleMode.GetValue(t.wiggle) + ", grayscale " + t.grayOn + ", brightness-contrast-gamma " + t.bcgOn;
                 if (!wasActive || what != activeWhat)
                 {
                     wasActive = true;
@@ -205,6 +226,7 @@ namespace MrbCompat
             t.active = false;
             if (t.wiggle != null) t.wiggle.enabled = true;
             if (t.gray != null && t.grayOn) t.gray.enabled = true;
+            if (t.bcg != null && t.bcgOn) t.bcg.enabled = true;
             enabled = false;
         }
 
@@ -271,6 +293,20 @@ namespace MrbCompat
                 weights = new Vector3((float)grayRed.GetValue(t.gray), (float)grayGreen.GetValue(t.gray), (float)grayBlue.GetValue(t.gray));
             }
             material.SetVector("_MrbGray", new Vector4(weights.x, weights.y, weights.z, amount));
+            // BrightnessContrastGamma.OnRenderImage's, when it is on after them: a plain copy while neutral.
+            bool bcg = false;
+            if (t.bcgOn && t.bcg != null)
+            {
+                float brightness = (float)bcgBrightness.GetValue(t.bcg), contrast = (float)bcgContrast.GetValue(t.bcg), gamma = (float)bcgGamma.GetValue(t.bcg);
+                if (brightness != 0f || contrast != 0f || gamma != 1f)
+                {
+                    bcg = true;
+                    material.SetVector("_MrbBCG", new Vector4((brightness + 100f) * 0.01f, (contrast + 100f) * 0.01f, 1f / gamma, 0f));
+                    material.SetVector("_MrbCoeffs", (Vector3)bcgCoeff.GetValue(t.bcg));
+                }
+            }
+            if (bcg) material.EnableKeyword("MRB_DELIRIUM_BCG");
+            else material.DisableKeyword("MRB_DELIRIUM_BCG");
             if (complex) material.DisableKeyword("MRB_WIGGLE_SIMPLE");
             else material.EnableKeyword("MRB_WIGGLE_SIMPLE");
             if (mode == "pixel") material.EnableKeyword("MRB_DELIRIUM_PIXEL");

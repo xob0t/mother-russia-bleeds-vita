@@ -109,10 +109,13 @@ BERSERK = f'''SubShader {{
 #   MRB_DELIRIUM_PIXEL computes it per pixel instead, as the game does (for comparing). MRB_WIGGLE_SIMPLE is the
 #   game's Simple mode (pass 0). The formulas are the game's passes, read from their assembly.
 # - Grayscale: the luminance dot product, mixed in by Amount (0 when the effect is off). Alpha stays, as in the game.
-# The two commute (one moves pixels, the other changes each pixel's colour), so their order doesn't matter.
+# - BrightnessContrastGamma (MRB_DELIRIUM_BCG), when the GAMMA option isn't 100: it comes after the other two on every
+#   camera, so it is applied last, as the game's pass computes it (alpha included).
+# Moving pixels commutes with changing each pixel's colour, so the wiggle's place among them doesn't matter.
 DELIRIUM_NAME, DELIRIUM_ASSET = 'Hidden/Colorful/Wiggle', 'Wiggle'
 DELIRIUM_LOD = 100  # PerfGpuDelirium.MergedLod
-DELIRIUM_PROPERTIES = ' _MrbGray ("", Vector) = (0.299,0.587,0.114,0)' + chr(10)
+DELIRIUM_PROPERTIES = (' _MrbGray ("", Vector) = (0.299,0.587,0.114,0)' + chr(10) + ' _MrbBCG ("", Vector) = (1,1,1,0)' + chr(10) +
+                       ' _MrbCoeffs ("", Vector) = (0.5,0.5,0.5,0)' + chr(10))
 
 DELIRIUM = f'''SubShader {{
  LOD {DELIRIUM_LOD}
@@ -128,10 +131,13 @@ DELIRIUM = f'''SubShader {{
   #pragma target 3.0
   #pragma multi_compile __ MRB_WIGGLE_SIMPLE
   #pragma multi_compile __ MRB_DELIRIUM_PIXEL
+  #pragma multi_compile __ MRB_DELIRIUM_BCG
   #include "UnityCG.cginc"
   sampler2D _MainTex;
   float4 _Params;  // Wiggle's: frequency, amplitude, timer (times 0.1 in Complex mode)
   float4 _MrbGray;  // Grayscale's luminance weights (rgb) and amount (a; 0 while it is off)
+  float4 _MrbBCG;  // BrightnessContrastGamma's _BCG: (brightness + 100) / 100, (contrast + 100) / 100, 1 / gamma
+  float4 _MrbCoeffs;  // and its _Coeffs (ContrastCoeff)
   struct mrb_v2f
   {{
       float4 pos : SV_POSITION;
@@ -175,6 +181,12 @@ DELIRIUM = f'''SubShader {{
   #endif
       half l = dot(c.rgb, (half3)_MrbGray.rgb);
       c.rgb = lerp(c.rgb, half3(l, l, l), (half)_MrbGray.a);
+  #if defined(MRB_DELIRIUM_BCG)
+      half4 b = c * (half)_MrbBCG.x - half4((half3)_MrbCoeffs.xyz, c.a);
+      c.a = saturate(b.a * (half)_MrbBCG.y + c.a);
+      c.rgb = saturate(b.rgb * (half)_MrbBCG.y + (half3)_MrbCoeffs.xyz);
+      c = pow(c, (half)_MrbBCG.z);
+  #endif
       return c;
   }}
   ENDCG
