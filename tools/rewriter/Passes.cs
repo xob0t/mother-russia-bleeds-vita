@@ -434,7 +434,7 @@ partial class MrbRewriter
             if (n != 2) throw new InvalidOperationException(site.Key + ": " + n + " transform.parent.GetComponentInChildren calls, not 2");
             Count("guards " + site.Key + " parentless hits", n);
         }
-        return 4;
+        return 6;
     }
 
     // ---- characters on demand ------------------------------------------------------------------------------
