@@ -214,8 +214,8 @@ namespace MrbCompat
                 // The merged pass runs last on the camera (AddComponent), so it would come after BrightnessContrastGamma
                 // and AnalogTV, where the game's lens blur comes after them but its ramp and glitch before. While either
                 // changes the picture, merged and lite keep the game's passes (tint draws before every image effect, as the
-                // ramp does, so it stays).
-                if (mode != "tint" && (Changes(t.bcg) || (t.analog != null && t.analog.enabled)))
+                // ramp does, so it stays; off draws nothing).
+                if ((mode == "merged" || mode == "lite") && (Changes(t.bcg) || (t.analog != null && t.analog.enabled)))
                 {
                     string why = t.analog != null && t.analog.enabled ? "AnalogTV" : "BrightnessContrastGamma";
                     if (t.held != why)
