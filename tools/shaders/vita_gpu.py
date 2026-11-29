@@ -138,6 +138,11 @@ DELIRIUM = ''' Pass {
   float4 _MrbGray;  // Grayscale's luminance weights (rgb) and amount (a; 0 while it is off)
   float4 _MrbBCG;  // BrightnessContrastGamma's _BCG: (brightness + 100) / 100, (contrast + 100) / 100, 1 / gamma
   float4 _MrbCoeffs;  // and its _Coeffs (ContrastCoeff)
+  struct mrb_appdata
+  {
+      float4 vertex : POSITION;
+      float2 texcoord : TEXCOORD0;  // full precision (appdata_img's is half2)
+  };
   struct mrb_v2f
   {
       float4 pos : SV_POSITION;
@@ -160,14 +165,14 @@ DELIRIUM = ''' Pass {
       return uv + a * (w1 - w2);
   #endif
   }
-  mrb_v2f mrb_vert(appdata_img v)
+  mrb_v2f mrb_vert(mrb_appdata v)
   {
       mrb_v2f o;
       o.pos = mul(UNITY_MATRIX_MVP, v.vertex);
   #if defined(MRB_DELIRIUM_PIXEL)
-      o.uv = v.texcoord.xy;
+      o.uv = v.texcoord;
   #else
-      o.uv = mrb_wiggle(v.texcoord.xy);
+      o.uv = mrb_wiggle(v.texcoord);
   #endif
       return o;
   }

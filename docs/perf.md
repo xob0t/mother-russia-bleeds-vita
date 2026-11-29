@@ -1700,12 +1700,22 @@ The fix, `-mrb-gpu-delirium merged` (PerfGpuDelirium.cs, on by default on the PS
   - A 32-column grid would be off by 0.8 px and a 48-column one by 0.4 px. `-mrb-gpu-delirium-grid <columns>` sets it.
   - `pixel` computes the wave per pixel in the same single pass (136 cycles), for comparing.
 - **BrightnessContrastGamma.** With the GAMMA option off 100 that effect is on too, after Wiggle on every camera. The pass applies it last, as the game does (20 cycles a pixel with it).
-- **Other effects.** The merged pass runs after every other effect on the camera.
-  - While another effect after Wiggle is on (a pulse's Blur or Fisheye, Berserk's), the pass leaves that frame to the game's passes, so their order stays the game's.
-  - `MRB_GPU delirium: <type> is on after Wiggle ...` logs it once per type.
+- **Other effects.** The main camera's effects come in the same order in every scene. Read from the scenes with `work/scene53/camorder.py`:
+  - SunshaftEffect, Blur, FisheyeEffect, GlitchEffect, ColorCorrectionRamp, (Pixelate), Grayscale, Levels, Wiggle, Colorful's Glitch, RGBSplit, BrightnessContrastGamma, AnalogTV, LensDistortionBlur; LoFiPalette after them in 8-5.
+  - The merged pass runs last. The effects before Grayscale (a pulse's sun shafts, Blur and Fisheye) keep their place, so a pulse during Delirium stays merged.
+  - Any other effect between or after them that is on leaves the frame to the game's passes, so their order stays the game's. `MRB_GPU delirium: <type> is on after Wiggle ...` logs it once per type. These are:
+    - Levels (a flashbang);
+    - RGBSplit (Nekro's ending);
+    - LensDistortionBlur and PerfGpuBerserk's pass (Berserk);
+    - AnalogTV, the CRT option.
+  - **CRT.** A player with DISPLAY at CRT keeps the game's passes, and 30 fps, through Delirium.
+    - AnalogTV comes last but for LensDistortionBlur, and it is a pass of its own of 72 cycles a pixel (docs/gpu.md), so merging the rest under it would still leave a heavy pass.
+    - It could be added to the merged pass as BrightnessContrastGamma was. That is not done here: it isn't a few lines.
 - **The shader.** The pass is a third Pass in the game's own SubShader of `Hidden/Colorful/Wiggle` (`tools/shaders/vita_gpu.py`). The game's two passes are untouched.
   - It is drawn with `SetPass(2)` in GL's immediate mode, as Blit draws its quad.
-  - Nothing is released: one material, kept.
+  - One material per camera, destroyed with the camera.
+- **If the pass can't be drawn** (SetPass fails, or anything throws), the frame is copied as it is and that camera goes back to the game's passes for the scene. `MRB_GPU delirium failed on <camera> ...` logs it once.
+- **Reflection.** The settings Delirium animates (Wiggle's Timer and Frequency, Grayscale's Amount) are read every frame. The others are read every 30 frames, at a take-over's start and when BrightnessContrastGamma comes on: three boxed values a frame instead of about ten.
 - **What didn't work.**
   - Each was seen in Vita3K; the first also on the PC copy.
   - The PC checks used `-mrb-gpu-delirium-test-shader`, a test aid that draws the grid with another shader's pass 0.
