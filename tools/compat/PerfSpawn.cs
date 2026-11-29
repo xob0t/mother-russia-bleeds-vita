@@ -420,7 +420,7 @@ namespace MrbCompat
                         }
                     if (staleLogged++ < 10)
                         Debug.Log("MRB_SCANS dropped a kept root that can no longer be read: " + name + " (collecting " + type.Name + " in " +
-                                  UnityEngine.SceneManagement.SceneManager.GetActiveScene().name + ")");
+                                  UnityEngine.SceneManagement.SceneManager.GetActiveScene().name + "; " + keptRoots.Count + " kept roots left)");
                 }
             }
             return sceneComponents;
