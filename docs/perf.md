@@ -1664,6 +1664,8 @@ The user's playtest (build `mrb-vita-20261129-1209-92c4836f`, master b85feb4) dr
   - PR #28 found the same route drawing a plain copy for Delirium (the memory note on custom passes).
   - So master's Berserk on the console has most likely been the lens blur alone: no red, no glitch, at about the blur's cost. The playtest's 25 fps was that blur pass and the camera's copy.
   - **Fixed here.** The merged pass is now a second Pass (pass 1) of the game's own SubShader, drawn with `Graphics.Blit(..., 1)`.
+  - **The game's own blur is pinned to pass 0.** `Colorful.LensDistortionBlur.OnRenderImage` blits without a pass index, which draws every pass of the shader. With the passes appended it drew the 8-tap blur, then the 3-tap merged pass over it, then the tint, so `game` mode (and every fallback to it) changed and cost about three passes (Vita3K, build `2018-744877bf`: 33.1 fps). The rewriter's `PinLensBlurPass` (PerfGpuPasses.cs) gives that call pass 0.
+  - **Order.** The merged pass runs last on the camera, after BrightnessContrastGamma and AnalogTV, where the game runs the ramp and glitch before them. While BrightnessContrastGamma changes the picture (GAMMA off 100) or AnalogTV is on (the CRT option), `merged` and `lite` keep the game's passes (`MRB_GPU berserk merged: ... is on, the game's passes this Berserk`). `tint` draws before every image effect, as the ramp does, so it stays.
 - **Smaller costs:**
   - three afterimage sprites per player (`TrailEffect`, a coroutine a frame);
   - the audio low-pass filter (`Toolbox.ActiveBerserk`) and the mixer snapshot;
@@ -1674,12 +1676,13 @@ The user's playtest (build `mrb-vita-20261129-1209-92c4836f`, master b85feb4) dr
 - **`tint`** draws none of the three effects, so the camera keeps drawing straight to the screen (no render texture, no copy).
   - After the camera renders (`Camera.onPostRender`), one full-screen quad multiplies the frame by a constant colour.
   - The colour is `-mrb-gpu-berserk-tint r,g,b`, default 0.99,0.76,0.79: the ramp fitted by least squares over ten game frames, within 3-4 levels a channel on average (8 for green without it).
-  - The quad's shader is a third Pass (pass 2) of the game's SubShader of `Hidden/Colorful/LensDistortionBlur` (`tools/shaders/vita_gpu.py`), with `Blend Zero SrcColor` and the colour from `_MrbTint`. It is drawn as a GL triangle strip (`Graphics.DrawMeshNow` draws nothing on the PS Vita player, PR #28). Where the pass is missing, it falls back to `merged`.
+  - The quad's shader is a third Pass (pass 2) of the game's SubShader of `Hidden/Colorful/LensDistortionBlur` (`tools/shaders/vita_gpu.py`), with `Blend Zero SrcColor` and the colour from `_MrbTint`. It is drawn as a GL triangle strip (`Graphics.DrawMeshNow` draws nothing on the PS Vita player, PR #28), only when `SetPass` succeeds. Where the pass is missing, it falls back to `merged`, and where that is missing too (the PC copy), to `game`.
   - **What `tint` loses:** the glitch's red/blue shift and the lens blur's pulsing zoom.
 - **`off`** draws none of the three effects and no tint: a measuring aid.
 
 **Test harness.** `-mrb-berserk-test <s>` makes player 1 go Berserk through the game's own `LaunchInject` every s seconds (at least 20) and logs `MRB_BERSERK n= mode= before= berserk= after= fps_before= fps_berserk= length_s= fx=`.
-- `-mrb-berserk-test-modes a,b,...` cycles the modes, one per Berserk.
+- `-mrb-berserk-test-modes a,b,...` cycles the modes, one per Berserk (lower-cased; unknown names dropped).
+  - keep-rt sees the same set of effects in every mode (the game's flags stay on), so it learns only the first Berserk's textures. Put `game`, the mode with the most textures, first; otherwise that mode pays its texture stall each time.
 - `-mrb-berserk-hold <s>` freezes the moment 3 s in, once per mode, for same-moment pictures (`MRB_BERSERK hold`; Vita3K screenshots are taken from outside).
 
 **Look so far.**
@@ -1687,29 +1690,33 @@ The user's playtest (build `mrb-vita-20261129-1209-92c4836f`, master b85feb4) dr
   - `tint` keeps the red-brown grade: channel means (36.9, 31.8, 23.4) against `game`'s (36.6, 29.7, 22.0), with a mean difference of 4.8-6.2, against 7.5-10.1 without any effect.
   - What differs is the zoom pulse.
 - **Vita3K, the LOD route** (build `1720-53e4e107`): `tint` drew black (the game's lens-blur pass with no `_MainTex`), and `merged` and `lite` had no red grade.
-- **Vita3K, the passes in the game's SubShader** (build `2018-744877bf`, instance 35, two same-moment sets in 1-2; `docs/img/berserk/12-v3k-game-merged-lite-tint-off.jpg`, left to right and down: game, merged, lite, tint, off). Every mode now shows the grade:
+- **Vita3K, the passes, before the pass-0 pin** (build `2018-744877bf`): every mode showed the grade, but `game` itself drew three passes then, so that comparison was against a changed `game`.
+- **Vita3K, the passes with the game's blur pinned to pass 0** (build `2134-8c030d93`, head 6c22e41; instance 35, GAMMA set to 100 with `-mrb-gpu-gamma-test 3:100` so BrightnessContrastGamma is off; four same-moment sets in 1-2; `docs/img/berserk/12-v3k-game-merged-lite-tint-off.jpg`, left to right and down: game, merged, lite, tint, off):
 
-  | Mode | mean difference from `game` | channel means (set 2; `game` 27.3, 19.8, 13.1) |
+  | Mode | mean difference from `game` | channel means (set 2; `game` 39.1, 29.6, 20.0) |
   |---|--:|---|
-  | `merged` | 2.9-3.2 | 28.4, 21.3, 14.6 |
-  | `lite` | 4.1-6.8 | 28.4, 21.3, 14.7 |
-  | `tint` | 6.7-9.8 | 26.5, 20.5, 13.4 (no zoom, no glitch) |
-  | `off` | 9.1-12.6 | 26.7, 27.6, 17.4 |
+  | `merged` | 1.6-3.9 | 38.7, 29.3, 20.0 |
+  | `lite` | 1.5-6.2 | 38.8, 29.4, 20.1 |
+  | `tint` | 6.0-12.0 | 36.7, 29.7, 19.7 (no zoom, no glitch: every pixel shifts) |
+  | `off` | 8.8-14.8 | 36.8, 38.8, 24.9 |
 
-**Vita3K timings** (software rendering, relative only; instance 35's save has GAMMA off 100, so its camera renders into a texture anyway). Berserk in 1-2 ran at, in fps:
+  - With GAMMA off 100 (instance 35's own save, build `2107-d4c51136`), `merged`, `lite` and `off` kept the game's passes as intended and matched `game` to 0.1-0.3; `tint` was the only one drawn.
 
-| Mode | LOD route (`1720`) | passes (`2018`) |
-|---|--:|--:|
-| `game` | 40.9-45.3 | 33.1 |
-| `merged` | 53.7-55.7 | 57.2 |
-| `lite` | 56.7 | - |
-| `tint` | 59.8 | - |
+**Vita3K timings** (software rendering, relative only). Berserk in 1-2 ran at, in fps:
+
+| Mode | LOD route (`1720`; GAMMA off 100) | passes, game unpinned (`2018`; GAMMA off 100) | passes, game pinned (`2134`; GAMMA 100) |
+|---|--:|--:|--:|
+| `game` | 40.9-45.3 | 33.1 (three passes) | 43.5 |
+| `merged` | 53.7-55.7 (the game's blur) | 57.2 | 58.8 |
+| `lite` | 56.7 | - | 59.7 |
+| `tint` | 59.8 (black) | - | 59.9 |
+| `off` | - | - | 59.9 |
 
 **Pending (the console went down at 18:54-19:47 and needs a restart):**
 - Console screenshots of each mode at the same moment. The default stays `merged`, now the real merged pass; `tint` becomes the default only if the console shows it close to `game` and cheaper.
-- The A/B in 3-2 and 1-1. The fixed `merged` draws more than the old broken one (the ramp and glitch taps), so it needs its own numbers.
+- The A/B in 3-2 and 1-1. The fixed `merged` is 3 blur taps, 1 glitch tap and 3 ramp reads a pixel, against the game's 8-tap blur loop that master actually drew; it needs its own numbers either way.
 - A standing-still run in 3-2 for the playtest's low-fps stretch (below).
-- The session is ready: `work/healpc/scripts/console-bz.sh <vpk>`, one lock hold, with the VPK kept at `work/healpc/vpk/mrb-vita-20261129-2018-744877bf.vpk` (head 221521b).
+- The session is ready: `work/healpc/scripts/console-bz.sh <vpk>`, one lock hold, with the VPK kept at `work/healpc/vpk/mrb-vita-20261129-2134-8c030d93.vpk` (6c22e41: the review fixes; code-identical to the head apart from docs). Its modes run with `game` first (keep-rt).
 - Three earlier attempts failed on the console's side or because the VPK was pruned from `builds/`, never in a run.
 
 **The playtest's low-fps stretch** (the same session, Level 3-2, about t=413-495 s, the player standing still before the Berserk at 496 s):
