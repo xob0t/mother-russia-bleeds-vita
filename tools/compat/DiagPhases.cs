@@ -53,9 +53,17 @@ namespace MrbCompat
         static readonly int[] stackIds = new int[Depth];
         static readonly long[] stackStarts = new long[Depth], stackChild = new long[Depth];
         static int depth;
-        // Entries below staleBase were left by an exception (Thrown): a timed message entering at or above it is a
-        // top-level one for the frame's cuts (first, last), as at depth 0.
-        static int staleBase;
+        // The depths at which exceptions were logged (Thrown), innermost last: the entries below the top one may have
+        // been left by an exception, so a timed message entering at that depth is taken as top-level for the frame's
+        // cuts (first, last), as at depth 0. An Exit below a base pops it (that exception was caught: its caller ran
+        // on), down to the base below, which may still be stale; EndOfFrame clears them. See Thrown.
+        static readonly int[] staleBases = new int[8];
+        static int staleCount;
+
+        static int StaleBase
+        {
+            get { return staleCount > 0 ? staleBases[staleCount - 1] : 0; }
+        }
 
         static readonly long[] first = new long[Kinds], last = new long[Kinds];
         static long cameraFirst, cameraLast, previousEnd;
@@ -112,7 +120,7 @@ namespace MrbCompat
         {
             long now = Stopwatch.GetTimestamp();
             if ((uint)id >= (uint)kinds.Length) return;
-            if (depth <= staleBase)
+            if (depth <= StaleBase)
             {
                 int kind = kinds[id];
                 if (first[kind] == 0) first[kind] = now;
@@ -141,13 +149,13 @@ namespace MrbCompat
                 return;
             }
             depth = at;
-            // An Exit below staleBase is a caller that ran on after the exception (Unity caught it): nothing was stale.
-            if (at < staleBase) staleBase = 0;
+            // An Exit below a base is a caller that ran on after its exception (Unity caught it): that base wasn't stale.
+            while (staleCount > 0 && at < staleBases[staleCount - 1]) staleCount--;
             long elapsed = now - stackStarts[at];
             sums[id] += elapsed - stackChild[at];
             calls[id]++;
-            if (at > staleBase) stackChild[at - 1] += elapsed;
-            else last[kinds[id]] = now;
+            if (at > 0) stackChild[at - 1] += elapsed;  // to a stale caller too: harmless, it never Exits
+            if (at <= StaleBase) last[kinds[id]] = now;
         }
 
         // An exception that leaves a Unity message reaches the log with no stack in the PS Vita's IL2CPP player, and its
@@ -158,15 +166,22 @@ namespace MrbCompat
         // Debug.LogException), and that caller's Exit must still find its entry. A timed Unity message has no wrapped
         // caller, so the entries an uncaught one left stay until the frame's end (EndOfFrame), and a second exception
         // later in the same frame shows them before its own calls. So that the later messages of that frame still count
-        // as top-level for the frame's cuts, the depth here becomes staleBase (Enter and Exit test against it instead of
-        // 0); an Exit that drops below it (the exception was caught, its caller ran on) and EndOfFrame set it back to 0.
+        // as top-level for the frame's cuts, the depth here is pushed on staleBases (Enter and Exit cut at the top base
+        // instead of 0); an Exit below a base pops it, and EndOfFrame clears them. Limit: nothing here tells a caught
+        // exception from an uncaught one, so after a caught one a call nested in the caller at that depth also passes the
+        // top-level test. Its last cut is moved again when the caller exits, but a first cut of another kind (an Update
+        // calling a wrapped LateUpdate method) comes early.
         const int ThrownLines = 24;
         static readonly Dictionary<string, int> thrown = new Dictionary<string, int>();
 
         static void Thrown(string message, string stack, LogType type)
         {
             if (type != LogType.Exception) return;
-            staleBase = depth;
+            if (depth > StaleBase)
+            {
+                if (staleCount < staleBases.Length) staleCount++;
+                staleBases[staleCount - 1] = depth;
+            }
             var open = new StringBuilder();
             for (int i = 0; i < Math.Min(depth, Depth); i++)
             {
@@ -225,7 +240,7 @@ namespace MrbCompat
             for (int k = 0; k < Kinds; k++) first[k] = last[k] = 0;
             cameraFirst = cameraLast = 0;
             depth = 0;
-            staleBase = 0;
+            staleCount = 0;
         }
 
         static long Min(long a, long b)
