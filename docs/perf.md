@@ -1649,3 +1649,51 @@ Nothing here was profiled (no `-mrb-phases`). perf.txt's CPU samples are single 
 - Later holds, without a reinstall: `sw1129b-c` 13:26-13:59, `sw1129b-e1` 13:59-14:33, `sw1129b-d3` and `-d3b` 14:34-14:44.
 - Runs: `work/perf/runs/sw1129b-*`. Scripts (`hold1-3.sh`, `health.py`, `crowd.py`, `cpu.py`) and outputs: `work/perf/sw-1129b/`.
 - No crash. At the end the console has this build installed, the game closed and args.txt empty.
+
+## Crowds, round 3: idle Animators, wall casts and the enemy count (2026-11-29, console .151, hard difficulty)
+
+On hard, after the registry fix, the fight scenes are CPU-bound in big crowds: 5-5 38.0 fps (59 with no enemy near), Survival 6 39.1, 8-3 40.4, 4-4 45.0, 4-1 46.5, 2-2 48.8 (the sweep above).
+Code: `tools/compat/PerfCrowdWall.cs`, `PerfCrowdEnemies.cs`, `PerfPhysicsCrowd.cs` (BatchLate), `PerfCrowd.cs` (the flags), `PerfCrowdAnim.cs` (the wake), rewriter `PerfCrowdPasses.cs` (HookWallCasts, HookEnemyCount).
+
+**Where a crowd frame goes now** (`cc1-prof`, master b85feb4, `mrb-vita-20261129-1209-92c4836f.vpk`; the bot, god mode, uncapped, `-mrb-difficulty 3 -mrb-phases -mrb-threads 5 -mrb-cost 10 -mrb-fixed-profile`, 150 s each of 5-5, 8-3, 2-2 and 4-1, `-mrb-crowd-alt 8` with two knock-outs; ms a frame, the medians of the default windows; `work/perf/cc2/prof.py`):
+
+| Scene | fps | frame | fixed | Box2D's last step | update | anim | late | render | biggest scripts |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| 5-5 (35 characters) | 47.9 | 20.9 | 1.7 | 3.7 | 3.8 | 2.7 | 2.9 | 3.8 | Character.LateUpdate 2.1 (34 calls), Character.FixedUpdate 1.6 (23), Enemy.Update 1.4 (33) |
+| 8-3 (up to 32 enemies) | 32.5 | 30.7 | 5.2 | 4.0 | 5.6 | 2.6 | 2.8 | 4.2 | Character.FixedUpdate 3.5 (30), Enemy.Update 2.0 (16), Character.LateUpdate 1.6 (17), **SpawnCheckpoint.Update 1.1** (4) |
+| 2-2 opening | 52.9 | 18.9 | 2.1 | 2.1 | 4.3 | 1.4 | 2.0 | 3.8 | Character.FixedUpdate 1.7, Enemy.Update 1.2, Weapon.FixedUpdate 0.9 (27 weapons) |
+| 4-1 | 47.7 | 21.0 | 1.4 | 1.3 | 3.1 | 1.5 | 1.2 | 4.1 | prerender 7.0: the main thread waits for the GPU (not crowd-bound in this run) |
+
+- The main thread runs 95-97% of CPU 0 in 5-5's crowd (MRB_THREADS), so that crowd is CPU-bound, as the sweep said.
+- Knock-outs, the median of each window minus its neighbouring default windows (range):
+
+| Off | 5-5 | 8-3 | 2-2 | 4-1 |
+|---|--:|--:|--:|--:|
+| the characters' Animators (`-mrb-crowd-ko anims`) | **+9.5** (+9.4 to +10.5); anim 2.67 -> 0.52 ms | +2.2 (-16.2 to +15.1) | +0.2 (-1.5 to +6.4) | -0.3 |
+| fixed steps at 25 Hz (`-mrb-crowd-hz 25`) | +2.2 (+2.1 to +3.5) | +0.3 | +4.8 (-1.5 to +9.7) | -0.1 |
+
+- In 5-5 the Animators are the largest single cost, about 2 ms a frame for 35 characters, and 70-75% of them belong to idle spectators (MRB_PHYS: 24.8 of 35 LateUpdates a frame skipped by the idle gate).
+  The physics agent's `-mrb-anim-idle 4` stepped those by hand (`Animator.Update`) and saved nothing: a manual step costs what the engine's batched update costs.
+- The wall linecasts (the `linecast` and `walls` sections of `-mrb-fixed-profile`: Character.FixedUpdate's security casts and CheckWalls) cost 0.65-0.8 ms a frame in 5-5 and 8-3, and almost all of them find nothing.
+- SpawnCheckpoint.Update: each of 8-3's four checkpoints calls GameManager.ForceCheckEnemies every frame while it waits for the fight to thin out (two FindGameObjectsWithTag and a GetComponentInChildren per enemy), and all four ask the same question in the same frame.
+
+**The changes.** All are switchable live through perf.txt and in `-mrb-crowd-alt` variants; `game` restores the game's code.
+- `-mrb-anim-batch <n>|game` (PS Vita default 4; PerfPhysicsCrowd.BatchLate): an idle character's Animator (the late gate's idle set, MrbLateQuiet) is disabled n-1 frames in n and runs in the nth in the engine's own batched update. For that frame its speed is raised to (owed time + last frame's time) / last frame's time, so it catches up the frames it missed.
+  - The raised speed is set only in a frame whose LateUpdate the late gate skips (a full LateUpdate's Animate sets the speed back to 1), only for an Animator at speed 1, and only at time scale 1. It is put back to 1 in the next LateUpdate.
+  - The first frame the character isn't idle, its Animator is enabled again. A Play, SetTrigger or ResetTrigger by name on an Animator held disabled (each such call goes through PerfCrowdAnim) enables it first, and that frame is left to the game.
+  - What changes: an idle character's sprite changes up to n-1 frames late (an Idle clip changes sprite every 0.117 s); its Animator's time-based transitions and events come up to n-1 frames late; the catch-up uses the last frame's length, so a frame longer or shorter than that one moves the animation slightly less or more.
+- `-mrb-wall-cast on|check|game` (PS Vita default on; PerfCrowdWall.cs): the game's 30 `Physics2D.LinecastNonAlloc` calls (Character's security casts, CheckWalls and CheckBottom, Weapon's, ParticleCheck's, Player's, the bosses', ...) go to PerfCrowdWall.Linecast. A cast whose mask holds only WallTop, WallBottom and Destructible is answered 0 without casting when no collider on those layers has its box (Collider2D.bounds, grown by 0.05) near the line. For a BoxCollider2D its own turned rectangle is tested too: 5-5's diagonal walls are boxes turned 45 degrees, whose bounds cover much of the band.
+  - The colliders: every loaded Collider2D on those layers, inactive ones and those kept over loads included (PerfFind.SceneComponents), collected at each scene change and level start, plus those in what the game makes (PerfSpawn, taken as soon as PerfSpawn.Made moves). Their boxes are read again each frame, and each fixed step for one with a dynamic Rigidbody2D. One that was inactive or disabled at that read is tested again at every cast.
+  - No cast is skipped before a level's start (its objects arrive over several frames of the load), nor in a scene where PerfCrowdCast's scan finds a wall that can move (3-4, 8-1), nor outside levels.
+  - What it doesn't cover: a static wall moved, by a script that isn't above it, between the frame's read and a cast in the same frame. It is seen from the next frame on. The scan looks for scripts above every wall, and nothing else in the game moves them.
+  - `check` casts every skipped cast as well and counts each skipped one that found something (`MRB_CROWD wall-cast check` lines, `check_missed=` in the stats line).
+- `-mrb-enemy-count once|game` (PS Vita default once; PerfCrowdEnemies.cs): GameManager.ForceCheckEnemies starts with `if (PerfCrowdGate.EnemyCount && PerfCrowdEnemies.Fresh()) return;`. The second and later calls in a frame keep the lists the first one made, unless the game made something in between (PerfSpawn.Made). What differs: an enemy killed between two of those calls in one frame is still counted by the later ones in that frame, so a spawn wave the kill lets in starts one frame later.
+- New `MRB_CROWD` lines every 10 s: `wall-cast <scene>: per frame cast= skipped= colliders=`, `anim-batch <scene>: per frame held= run= taken= woken=`, `enemy-count <scene>: per frame counted= reused=`.
+
+**Gameplay.** Nothing near the player changes timing. wall-cast gives the same answers (checked below). anim-batch touches only idle characters (standing, nothing in progress, not hit, no weapon: the late gate's set) and gives a character its Animator back the frame it stops being idle or is told to Play. enemy-count can delay a spawn wave by one frame.
+
+**Vita3K** (instances 33 and 34, the builds retitled MRBZ00001 with `work/perf/cc2/retitle.py`; difficulty 3, the bot, god mode):
+- Build a6d4ee7 (`mrb-vita-20261129-1729-90f76504.vpk`): 5-5 for 150 s with `-mrb-wall-cast check`, and a sweep of 8-3, 2-2, 3-4 and 4-1. No exception, and no skipped cast that would have found something. In 3-4 cast reuse and wall-cast stay off (`cast-reuse off in Level_3-4: a wall can move`).
+- Build 34525b3 (`mrb-vita-20261129-1755-1ade86fe.vpk`, with the turned-box test): 5-5 for 200 s, and a sweep of 2-3, 6-2, Survival 6, 8-1 and 7-3, all with `-mrb-wall-cast check`. No skipped cast would have found something. wall-cast skips 90-100% of these casts in 8-3, 2-2, 2-3, 4-1, 6-2, 7-3 and Survival 6, about 55% in 5-5 (characters near the diagonal walls), and none in 8-1 (its Delirium walls can move).
+- anim-batch holds 19-25 of 5-5's spectators' Animators at a time, and 8-11 in 8-3's fight. The cramps stand in their line with their shadows (`/opt/vita3k/out/cc2-55a-end.png` on green).
+- One message-less NullReferenceException came at a sweep's Survival 6 -> Menu transition (`cc2-sw2`). It also comes with all three flags at `game` (`cc2-s6g`: three Survival 6 passes, one exception at the third transition), so these changes don't cause it.
