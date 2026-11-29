@@ -262,6 +262,48 @@ partial class MrbRewriter
         return site;
     }
 
+    // -mrb-wall-cast (PerfCrowdWall.cs): every Physics2D.LinecastNonAlloc(Vector2, Vector2, RaycastHit2D[], int) left in
+    // the game's code (after HookSecurityCasts, whose two calls PerfCrowdCast makes through the same helper) becomes
+    // PerfCrowdWall.Linecast with the same arguments.
+    static int HookWallCasts(ModuleDefinition module)
+    {
+        MethodReference helper = CompatMethod(module, "PerfCrowdWall", "Linecast");
+        int sites = 0;
+        var byType = new Dictionary<string, int>();
+        foreach (MethodDefinition method in Bodies(module).ToArray())
+            foreach (Instruction call in method.Body.Instructions.Where(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+                                                                              Calls(i, "UnityEngine.Physics2D", "LinecastNonAlloc")).ToArray())
+            {
+                if (!HasParameters((MethodReference)call.Operand, "UnityEngine.Vector2", "UnityEngine.Vector2", "UnityEngine.RaycastHit2D[]", "System.Int32")) continue;
+                if (call.Previous != null && call.Previous.OpCode.OpCodeType == OpCodeType.Prefix) continue;
+                call.OpCode = OpCodes.Call;
+                call.Operand = helper;
+                sites++;
+                string owner = OuterType(method.DeclaringType).Name;
+                int n;
+                byType.TryGetValue(owner, out n);
+                byType[owner] = n + 1;
+            }
+        if (sites < 25) throw new InvalidOperationException("wall-cast: " + sites + " LinecastNonAlloc calls with a layer mask, expected 30 or so");
+        Count("crowd wall-cast linecasts", sites);
+        report.Add("crowd wall-cast: " + sites + " linecasts (" + string.Join(", ", byType.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
+        return sites;
+    }
+
+    // -mrb-enemy-count (PerfCrowdEnemies.cs): GameManager.ForceCheckEnemies starts with
+    //   if (PerfCrowdGate.EnemyCount && PerfCrowdEnemies.Fresh()) return;
+    static int HookEnemyCount(ModuleDefinition module)
+    {
+        TypeDefinition manager = GameType(module, "GameManager");
+        if (manager == null) return 0;
+        MethodDefinition check = manager.Methods.Single(m => m.Name == "ForceCheckEnemies" && m.HasBody && m.Parameters.Count == 0);
+        ReturnAtStartIf(check, OpCodes.Brtrue,
+                        Instruction.Create(OpCodes.Ldsfld, CrowdGate(module, "EnemyCount")), Instruction.Create(OpCodes.Brfalse, check.Body.Instructions[0]),
+                        Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCrowdEnemies", "Fresh")));
+        Count("crowd enemy-count ForceCheckEnemies hook", 1);
+        return 1;
+    }
+
     // -mrb-crowd-shadows (PerfCrowdShadow.cs): ShadowMaker.Animate and ShadowMaker.MrbSprite (added by
     // HookCharacterLateUpdate) start with
     //   if (PerfCrowdGate.Shadow && PerfCrowdShadow.Animate|Sprite(this, sprite_renderer, reflection_renderer,

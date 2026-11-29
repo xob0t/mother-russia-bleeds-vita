@@ -123,7 +123,7 @@ namespace MrbCompat
             animEver |= animEvery > 1;
             updateEver |= updateEvery > 1;
             // Once on, the hooks keep running so paused Animators and owed time are given back.
-            PerfPhysicsGate.Late = lateEvery > 1 || animEver;
+            PerfPhysicsGate.Late = lateEvery > 1 || animEver || batchEver;
             PerfPhysicsGate.Update = updateEver;
         }
 
@@ -132,6 +132,7 @@ namespace MrbCompat
         public static bool SkipLate(bool quiet, ref int late, ref int animState, ref float animTime, Animator anim)
         {
             lateCalls++;
+            if (batchEvery > 1 || animState < 0 || (animState > 0 && animEvery <= 1)) return BatchLate(quiet, ref late, ref animState, ref animTime, anim);
             if (quiet && animEvery > 1 && anim != null)
             {
                 if (animState <= 0)
@@ -183,6 +184,115 @@ namespace MrbCompat
             }
             lateSkipped++;
             return true;
+        }
+
+        // -mrb-anim-batch <n>|game (PerfCrowd.cs): an idle character's Animator runs in the engine's own batched update one
+        // frame in n, and is disabled in the others. Its speed for that frame is raised so the frame advances it by the
+        // time of the frames it missed: the frames before it give their time (Time.deltaTime, the game's time) and the
+        // frame itself is estimated as the last one, so a frame shorter or longer than that one advances it a little less
+        // or more. Unlike -mrb-anim-idle's manual Animator.Update (as costly as the batched one, so it saved nothing),
+        // this leaves out the Animator's work in n-1 frames of n.
+        // mrb_anim: 0 the game's; k > 0 ours, disabled, k frames before its next frame; -1 enabled for that frame, its
+        // speed raised. mrb_anim_dt: the time it owes. A Play, SetTrigger or ResetTrigger by name on an Animator held
+        // disabled (PerfCrowdAnim) enables it first, and the character's next LateUpdate leaves it to the game for that
+        // frame. The raised speed is only set in a frame whose LateUpdate the late gate skips (a full LateUpdate's
+        // Animate sets the speed back to 1), and only for an Animator at speed 1 in a game at time scale 1.
+        static int batchEvery;
+        static bool batchEver;
+        static readonly HashSet<int> batchOwned = new HashSet<int>();
+        public static int BatchOwned { get { return batchOwned.Count; } }
+        public static int BatchEvery { get { return batchEvery; } }
+        public static int BatchTaken, BatchFrames, BatchWoken;
+
+        public static void ConfigureBatch(int n)
+        {
+            batchEvery = n > 1 ? n : 0;
+            batchEver |= batchEvery > 1;
+            PerfPhysicsGate.Late = lateEvery > 1 || animEver || batchEver;
+        }
+
+        public static void Wake(Animator anim)
+        {
+            if (anim == null || !batchOwned.Remove(anim.GetInstanceID())) return;
+            anim.enabled = true;
+            BatchWoken++;
+        }
+
+        static bool BatchLate(bool quiet, ref int late, ref int animState, ref float animTime, Animator anim)
+        {
+            // The late gate's decision first: the raised speed is only set in frames whose LateUpdate is skipped.
+            bool skip = false;
+            if (quiet && lateEvery > 1)
+            {
+                lateQuiet++;
+                if (late <= 0 || late > lateEvery) late = 1 + frameStagger++ % lateEvery;
+                if (--late == 0) late = lateEvery;
+                else
+                {
+                    lateSkipped++;
+                    skip = true;
+                }
+            }
+            else late = 0;
+            if (anim == null)
+            {
+                animState = 0;
+                return skip;
+            }
+            bool mine = animState != 0;
+            if (animState == -1)
+            {
+                // The frame it ran in: its speed back.
+                anim.speed = 1f;
+                animState = 0;
+                animTime = 0f;
+            }
+            else if (animState > 0 && anim.enabled)
+            {
+                // Woken by a Play or trigger (or enabled by someone): the game's for this frame.
+                animState = 0;
+                animTime = 0f;
+                batchOwned.Remove(anim.GetInstanceID());
+                return skip;
+            }
+            int n = batchEvery;
+            if (!quiet || n <= 1 || Time.timeScale != 1f)
+            {
+                if (animState > 0)
+                {
+                    anim.enabled = true;
+                    batchOwned.Remove(anim.GetInstanceID());
+                }
+                animState = 0;
+                animTime = 0f;
+                return skip;
+            }
+            if (animState == 0)
+            {
+                // It ran this frame (the game's, or our frame): disabled for the next n-1.
+                if (!anim.enabled || (!mine && anim.speed != 1f)) return skip;
+                anim.enabled = false;
+                if (batchOwned.Add(anim.GetInstanceID()) && !mine) BatchTaken++;
+                animState = mine ? n - 1 : 1 + frameStagger++ % (n - 1);
+                animTime = 0f;
+                return skip;
+            }
+            float dt = Time.deltaTime;
+            animTime += dt;
+            animSkipped++;
+            if (--animState > 0) return skip;
+            if (!skip || dt <= 0f)
+            {
+                animState = 1;  // the next frame
+                return skip;
+            }
+            anim.speed = (animTime + dt) / dt;
+            anim.enabled = true;
+            batchOwned.Remove(anim.GetInstanceID());
+            animState = -1;
+            animTime = 0f;
+            BatchFrames++;
+            return skip;
         }
 
         // Enemy.Update's gate. GameManager.delta is raised by the owed time for one call and put back by
@@ -301,6 +411,7 @@ namespace MrbCompat
 
         public static void SceneChanged()
         {
+            batchOwned.Clear();
             children.Clear();
             lastParent = lastFound = null;
         }

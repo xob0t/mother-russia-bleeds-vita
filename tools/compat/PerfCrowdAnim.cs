@@ -59,12 +59,14 @@ namespace MrbCompat
 
         public static void SetTrigger(Animator animator, string name, int site)
         {
+            if (PerfPhysicsCrowd.BatchOwned > 0) PerfPhysicsCrowd.Wake(animator);
             if (PerfCrowdGate.Anim && name != null) animator.SetTrigger(Hash(name, site));
             else animator.SetTrigger(name);
         }
 
         public static void ResetTrigger(Animator animator, string name, int site)
         {
+            if (PerfPhysicsCrowd.BatchOwned > 0) PerfPhysicsCrowd.Wake(animator);
             if (PerfCrowdGate.Anim && name != null) animator.ResetTrigger(Hash(name, site));
             else animator.ResetTrigger(name);
         }
@@ -88,18 +90,21 @@ namespace MrbCompat
         // float.NegativeInfinity), and Play(string, layer, time) Play(StringToHash(name), layer, time).
         public static void Play(Animator animator, string name, int site)
         {
+            if (PerfPhysicsCrowd.BatchOwned > 0) PerfPhysicsCrowd.Wake(animator);
             if (PerfCrowdGate.Anim && name != null) animator.Play(Hash(name, site), -1, float.NegativeInfinity);
             else animator.Play(name);
         }
 
         public static void PlayLayer(Animator animator, string name, int layer, int site)
         {
+            if (PerfPhysicsCrowd.BatchOwned > 0) PerfPhysicsCrowd.Wake(animator);
             if (PerfCrowdGate.Anim && name != null) animator.Play(Hash(name, site), layer, float.NegativeInfinity);
             else animator.Play(name, layer);
         }
 
         public static void PlayAt(Animator animator, string name, int layer, float normalizedTime, int site)
         {
+            if (PerfPhysicsCrowd.BatchOwned > 0) PerfPhysicsCrowd.Wake(animator);
             if (PerfCrowdGate.Anim && name != null) animator.Play(Hash(name, site), layer, normalizedTime);
             else animator.Play(name, layer, normalizedTime);
         }
