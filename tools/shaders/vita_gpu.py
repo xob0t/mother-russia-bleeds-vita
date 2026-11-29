@@ -102,7 +102,7 @@ BERSERK = f'''SubShader {{
 
 
 # -mrb-gpu-berserk tint (PerfGpuBerserk): no image effect at all. The camera draws straight to its target as without
-# Berserk, and after it one full-screen quad multiplies the frame by a colour (Blend DstColor Zero): the ramp's red grade
+# Berserk, and after it one full-screen quad multiplies the frame by a colour (Blend Zero SrcColor): the ramp's red grade
 # as a constant per channel (_MrbTint; fitted to the ramp over game frames: about 0.99, 0.76, 0.79). No render texture,
 # no copy, no texture read. A SubShader of the same shader at LOD 90, chosen with its maximumLOD for that draw only.
 TINT_LOD = 90  # PerfGpuBerserk.TintLod
@@ -115,7 +115,7 @@ TINT = f'''SubShader {{
   ZTest Always
   ZWrite Off
   Cull Off
-  Blend DstColor Zero
+  Blend Zero SrcColor
   CGPROGRAM
   #pragma vertex mrb_vert
   #pragma fragment mrb_frag

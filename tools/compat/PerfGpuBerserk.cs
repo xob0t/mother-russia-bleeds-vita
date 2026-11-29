@@ -21,7 +21,7 @@ using UnityEngine;
 // tint: none of the three is drawn, so the camera draws straight to its target as without Berserk (no render texture,
 // no copy); after it renders (Camera.onPostRender), one full-screen quad multiplies the frame by a constant colour
 // (-mrb-gpu-berserk-tint r,g,b; default 0.99,0.76,0.79, the ramp fitted over game frames): a SubShader at LOD 90 of the
-// same shader, Blend DstColor Zero. The glitch's red/blue shift and the lens blur's pulsing zoom are lost.
+// same shader, Blend Zero SrcColor (dst x colour). The glitch's red/blue shift and the lens blur's pulsing zoom are lost.
 // off: none of the three and no tint (a measuring aid: what Berserk's effects cost at all).
 // MRB_GPU berserk lines: each take-over start and end, with the pass's settings.
 namespace MrbCompat
