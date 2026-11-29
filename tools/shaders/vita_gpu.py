@@ -1,7 +1,11 @@
-"""The overdraw counting SubShader, and the merged Berserk pass and Berserk tint (docs/gpu.md, docs/perf.md), added to
-the game's translated Sprites/Default and Hidden/Colorful/LensDistortionBlur.
+"""The overdraw counting SubShader (Sprites/Default) and the Berserk passes (Hidden/Colorful/LensDistortionBlur), added to
+the game's translated shaders (docs/gpu.md, docs/perf.md).
 
-The game's own SubShader gets `LOD 300` and stays first, so by default nothing changes. After it, at LOD 100, one
+Berserk: two Passes appended to the game's own SubShader of LensDistortionBlur (add_pass_to_game), drawn by pass index:
+pass 1 the merged pass, pass 2 the tint. Not a SubShader of their own chosen with Shader.maximumLOD: on the PS Vita player
+Blit and SetPass took the game's SubShader then (docs/perf.md, "the merged pass that never drew").
+
+Overdraw: the game's own SubShader gets `LOD 300` and stays first, so by default nothing changes. After it, at LOD 100, one
 pass that draws every fragment additively with 8/255 in each channel, with no depth test and no culling, tagged
 "MrbOverdraw"="1". MrbCompat's PerfGpuOverdraw (-mrb-gpu-overdraw) lowers this shader's maximumLOD to 100 and gives
 every renderer a material of it, so a pixel's grey level / 8 counts the draws that covered it. Only the game's copy
@@ -44,11 +48,13 @@ COUNTING = f'''SubShader {{
 
 # Berserk's three camera effects as one pass (MrbCompat PerfGpuBerserk, -mrb-gpu-berserk merged|lite), a second Pass
 # (pass 1) appended to the game's own SubShader of Hidden/Colorful/LensDistortionBlur (the game uses pass 0), which
-# PerfGpuBerserk draws with Graphics.Blit(..., 1):
+# PerfGpuBerserk draws with Graphics.Blit(..., 1). The game's own LensDistortionBlur blitted without a pass index (every
+# pass); the rewriter (PerfGpuPasses.cs, PinLensBlurPass) gives that call pass 0, so the game's blur stays one pass:
 # - LensDistortionBlur: the game averages N taps (N = 8, Medium) at uv_k = lerp(0.5, uv, w_k), w_k = (1 + r^2 * k * (D/N
 #   + C/N * r)) * Scale, k = 0..N-1; here 3 taps at k = 0, (N-1)/2 and N-1 (MRB_BERSERK_LITE: the middle tap only);
 # - GlitchEffect: its displacement map is unset in every scene ("bump": no displacement), so what is left is red and
-#   blue from a tap shifted in x, times 1.2, while its filterRadius is positive (_MrbGlitch: x offset, gain, on);
+#   blue from a tap shifted by the same offset in u and v (GlitchShader: mad r0.xy, r0.x, c6.x, r1), times 1.2, while its
+#   filterRadius is positive (_MrbGlitch: offset, gain, on);
 # - ColorCorrectionRamp: each channel through the ramp texture (FxColorRamp), last, as one texture read per channel.
 # The game applies glitch, then ramp, then the blur; here the blur's average comes first, then the shift and the ramp.
 # (Until 2026-11-29 this was a SubShader of its own at LOD 100, chosen with Shader.maximumLOD. On the PS Vita player that
@@ -65,7 +71,7 @@ BERSERK = ''' Pass {
   ZWrite Off
   Cull Off
   CGPROGRAM
-  #pragma vertex vert_img
+  #pragma vertex mrb_vert
   #pragma fragment mrb_frag
   #pragma target 3.0
   #pragma multi_compile __ MRB_BERSERK_LITE
@@ -73,8 +79,21 @@ BERSERK = ''' Pass {
   sampler2D _MainTex;
   sampler2D _MrbRamp;
   float4 _Params;  // samples, distortion / samples, cubic / samples, scale (LensDistortionBlur's)
-  float4 _MrbGlitch;  // x offset, red and blue gain, on (0 or 1)
-  half4 mrb_frag(v2f_img i) : SV_Target
+  float4 _MrbGlitch;  // offset (added to u and v), red and blue gain, on (0 or 1)
+  // full-precision uv (vert_img's v2f_img is half2: taps up to about 0.23 px off)
+  struct mrb_v2f
+  {
+      float4 pos : SV_POSITION;
+      float2 uv : TEXCOORD0;
+  };
+  mrb_v2f mrb_vert(appdata_img v)
+  {
+      mrb_v2f o;
+      o.pos = mul(UNITY_MATRIX_MVP, v.vertex);
+      o.uv = v.texcoord.xy;
+      return o;
+  }
+  half4 mrb_frag(mrb_v2f i) : SV_Target
   {
       float2 d = i.uv - 0.5;
       float r2 = dot(d, d);
@@ -89,7 +108,7 @@ BERSERK = ''' Pass {
       float2 um = 0.5 + d * w.y;
       half4 c = (tex2D(_MainTex, 0.5 + d * w.x) + tex2D(_MainTex, um) + tex2D(_MainTex, 0.5 + d * w.z)) * (1.0 / 3.0);
   #endif
-      half4 s = tex2D(_MainTex, um + float2(_MrbGlitch.x, 0.0));
+      half4 s = tex2D(_MainTex, um + _MrbGlitch.xx);
       c.rb = lerp(c.rb, s.rb * _MrbGlitch.y, _MrbGlitch.z);
       c.r = tex2D(_MrbRamp, c.rr).r;
       c.g = tex2D(_MrbRamp, c.gg).g;

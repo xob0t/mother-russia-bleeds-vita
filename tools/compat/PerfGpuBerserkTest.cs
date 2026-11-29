@@ -11,7 +11,10 @@ using UnityEngine;
 //   MRB_BERSERK n= mode= scene= before=<frames/mean ms/max ms over the 2 s before> berserk=<the same while
 //   GameManager.berserk_playing> after=<the 2 s after> fps_before= fps_berserk= fx=<image effects on the main camera
 //   3 s in>
-//   -mrb-berserk-test-modes <a,b,...>   each Berserk in turn with -mrb-gpu-berserk a, b, ... (an A/B over the same stretch)
+//   -mrb-berserk-test-modes <a,b,...>   each Berserk in turn with -mrb-gpu-berserk a, b, ... (an A/B over the same stretch).
+//                                       keep-rt (PerfGpuKeepRt) sees one set of effects for every mode (the game's flags
+//                                       stay on), so it learns only the first Berserk's textures: put game (or the mode
+//                                       with the most passes) first, or that mode pays its texture stall each time
 //   -mrb-berserk-hold <s>               3 s into each Berserk, the moment held (time stopped) s seconds for each mode of the
 //                                       list (or the one in force), logging MRB_BERSERK hold <n>-<mode>, with a DiagShots
 //                                       shot (Vita3K: take its own screenshot during the hold)
@@ -47,7 +50,16 @@ namespace MrbCompat
             every = Mathf.Max(20f, DiagFlags.Number("-mrb-berserk-test", 30f));
             hold = DiagFlags.Number("-mrb-berserk-hold", 0f);
             string list = Platform.Value("-mrb-berserk-test-modes");
-            modes = list != null ? list.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries) : new string[0];
+            // lower case, and only the modes -mrb-gpu-berserk knows (others dropped with a line)
+            var known = new List<string>();
+            if (list != null)
+                foreach (string word in list.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string m = word.Trim().ToLowerInvariant();
+                    if (m == "game" || m == "merged" || m == "lite" || m == "tint" || m == "off") known.Add(m);
+                    else Debug.Log("MRB_BERSERK test: unknown mode " + word + " dropped");
+                }
+            modes = known.ToArray();
             foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
             {
                 Type manager = assembly.GetType("GameManager", false);

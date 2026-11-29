@@ -72,6 +72,7 @@ partial class MrbRewriter
         new Pass("perf", Game, HookCorpseRest),
         new Pass("gpu", Game, HookPerfGpuInstall),  // PerfGpuPasses.cs (docs/gpu.md)
         new Pass("gpu", Game, HookHealPulse),  // PerfGpuPasses.cs (PerfGpuHeal, docs/perf.md)
+        new Pass("gpu", Game, PinLensBlurPass),  // PerfGpuPasses.cs (PerfGpuBerserk: the game's lens blur draws pass 0 only)
         new Pass("perf", Any, HookLoad),  // PerfLoadPasses.cs (docs/loading.md)
         new Pass("physics", Game, HookPerfPhysicsInstall),  // PerfPhysicsPasses.cs (docs/physics.md)
         new Pass("physics", Game, HookCharacterFixedUpdate),
