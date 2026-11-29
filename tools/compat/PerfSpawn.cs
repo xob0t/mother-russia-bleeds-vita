@@ -143,7 +143,8 @@ namespace MrbCompat
         readonly PerfSpawn.Feed feed = PerfSpawn.Open();
         readonly List<Component> items = new List<Component>();
         readonly HashSet<int> ids = new HashSet<int>();
-        int signature = int.MinValue, epoch = -1, lastFrame = -10;
+        int signature = int.MinValue, epoch = -1, lastFrame = -10, failuresLogged;
+        float retryAt;
         public int Collects;
 
         public PerfFind(Type type)
@@ -205,12 +206,23 @@ namespace MrbCompat
             lastFrame = frame;
             feed.Want();
             int scenes = Scenes();
-            if (gap || scenes != signature || epoch != levelEpoch || feed.Overflowed())
+            if ((gap || scenes != signature || epoch != levelEpoch || feed.Overflowed()) && Time.realtimeSinceStartup >= retryAt)
             {
                 signature = scenes;
                 epoch = levelEpoch;
                 feed.Take();
-                Collect();
+                try
+                {
+                    Collect();
+                }
+                catch (Exception exception)
+                {
+                    // Not left empty for the rest of the scene: collected again in a second. Until then the registry
+                    // holds only what the game makes (Collect cleared it before it threw).
+                    signature = int.MinValue;
+                    retryAt = Time.realtimeSinceStartup + 1f;
+                    if (failuresLogged++ < 5) Debug.Log("MRB_SCANS collect " + type.Name + " failed, again in 1 s: " + exception);
+                }
                 return items;
             }
             List<Object> made = feed.Take();
@@ -265,30 +277,167 @@ namespace MrbCompat
         // `_Soundbank` after the first load, in Vita3K, `-mrb-scans check`), like an asset. Those come from
         // FindObjectsOfType instead (the active ones, which leaves out assets), and from the hierarchies under their
         // roots (their inactive children). The roots seen are kept for every type.
-        static readonly HashSet<Transform> keptRoots = new HashSet<Transform>();
+        // Destroyed roots must leave the set. Player1 and AllyOld (the ally GameManager carries into the next level) are
+        // kept roots after a level the game leaves for the next by itself (5-3 into 5-4, 3-1 into 3-2); the next load
+        // (the menu, a death's reload) destroys them, and on the PS Vita player their instance id then reads 0.
+        // UnityEngine.Object hashes by that id, so the HashSet<Transform> this was looked in the wrong bucket and never
+        // removed them (MonoPSP2's RemoveWhere calls Remove, which hashes again). Every later collect of every type
+        // called GetComponentsInChildren on them and threw a NullReferenceException (no message) for the rest of the
+        // session: the registries stayed empty (no HUD overlay, UI Animators running, the neutral
+        // BrightnessContrastGamma pass on, no lights for PerfLights), and the list8 levels, which collect again each
+        // frame, threw every frame (docs/perf.md, "Empty registries after a level change"). Now the set compares by
+        // reference, a root whose id is 0 is never touched natively, a root that throws anyway is dropped, an unreadable
+        // component is skipped, each is reported (MRB_SCANS), and a collect that fails anyway is tried again 1 s later.
+        // By reference: UnityEngine.Object hashes by its instance id, and a stale root's id has turned to 0 by the time
+        // it is dropped, so a HashSet with Unity's own equality looked in the wrong bucket and never removed it.
+        static readonly HashSet<Transform> keptRoots = new HashSet<Transform>(new ByReference());
+
+        sealed class ByReference : IEqualityComparer<Transform>
+        {
+            public bool Equals(Transform a, Transform b) { return ReferenceEquals(a, b); }
+            public int GetHashCode(Transform t) { return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(t); }
+        }
+
+        // A stale wrapper: its instance id (a managed field, never 0 for a live object) has turned to 0. Tested before any
+        // native call on it: `== null` only looks at the cached pointer, and the native object behind it may be gone.
+        static bool Stale(Transform t)
+        {
+            return t.GetInstanceID() == 0;
+        }
+        // Each root's name and id when it was kept, by reference: the stale one's id reads 0 by the time it is dropped.
+        static readonly List<KeyValuePair<Transform, string>> keptNames = new List<KeyValuePair<Transform, string>>();
+        static readonly List<Transform> staleRoots = new List<Transform>();
         static readonly List<Component> sceneComponents = new List<Component>();
         static readonly HashSet<int> sceneIds = new HashSet<int>();
+        public static int StaleRoots, Unreadable;
+        static int staleLogged, unreadableLogged;
+
+        // The component's scene, or false when it can't be read (a stale object).
+        static bool InScene(Component c, out bool readable)
+        {
+            readable = true;
+            try
+            {
+                GameObject go = c.gameObject;
+                if ((object)go != null) return go.scene.IsValid();
+            }
+            catch (Exception)
+            {
+            }
+            readable = false;
+            return false;
+        }
+
+        static void SkipUnreadable(Component c, string where)
+        {
+            Unreadable++;
+            if (unreadableLogged++ < 5)
+                Debug.Log("MRB_SCANS skipped a " + c.GetType().Name + " that can't be read (" + where + ", id " + c.GetInstanceID() + ")");
+        }
 
         public static List<Component> SceneComponents(Type type)
         {
             sceneComponents.Clear();
             sceneIds.Clear();
+            bool readable;
             foreach (Object o in Resources.FindObjectsOfTypeAll(type))
             {
                 Component c = o as Component;
-                if (c != null && c.gameObject.scene.IsValid() && sceneIds.Add(c.GetInstanceID())) sceneComponents.Add(c);
+                if (c == null) continue;
+                if (InScene(c, out readable))
+                {
+                    if (sceneIds.Add(c.GetInstanceID())) sceneComponents.Add(c);
+                }
+                else if (!readable) SkipUnreadable(c, "FindObjectsOfTypeAll");
             }
             foreach (Object o in Object.FindObjectsOfType(type))
             {
                 Component c = o as Component;
-                if (c == null || c.gameObject.scene.IsValid()) continue;
-                keptRoots.Add(c.transform.root);
+                if (c == null || InScene(c, out readable)) continue;
+                if (!readable)
+                {
+                    SkipUnreadable(c, "FindObjectsOfType");
+                    continue;
+                }
+                Transform root;
+                try { root = c.transform.root; }
+                catch (Exception)
+                {
+                    SkipUnreadable(c, "its root");
+                    continue;
+                }
+                string rootName;
+                try
+                {
+                    if (Stale(root)) throw new NullReferenceException();
+                    rootName = root.name + " (" + root.GetInstanceID() + ")";
+                }
+                catch (Exception)
+                {
+                    // Seen on the way out of a level: the root of an object kept over loads answers as a Transform
+                    // with instance id 0 that throws on every call. Not kept; named by the component that led to it.
+                    string via;
+                    try { via = c.GetType().Name + " on " + c.name; }
+                    catch (Exception) { via = c.GetType().Name + " " + c.GetInstanceID(); }
+                    SkipUnreadable(c, "its root, id " + root.GetInstanceID() + ", via " + via);
+                    continue;
+                }
+                if (keptRoots.Add(root))
+                {
+                    if (keptNames.Count > 256) keptNames.Clear();
+                    keptNames.Add(new KeyValuePair<Transform, string>(root, rootName));
+                }
             }
-            keptRoots.RemoveWhere(t => t == null);
+            // Destroyed roots go (by reference: Unity's hash is the instance id, which has turned to 0 by then, so the
+            // old id-hashed set never found them to remove them). One whose id turned to 0 is reported.
+            staleRoots.Clear();
             foreach (Transform root in keptRoots)
-                foreach (Component c in root.GetComponentsInChildren(type, true))
-                    if (sceneIds.Add(c.GetInstanceID())) sceneComponents.Add(c);
+                if (root == null) staleRoots.Add(root);
+            foreach (Transform root in staleRoots)
+            {
+                keptRoots.Remove(root);
+                if (Stale(root)) Report(root, "removed a destroyed kept root", type);
+            }
+            staleRoots.Clear();
+            foreach (Transform root in keptRoots)
+            {
+                Component[] parts;
+                if (Stale(root))
+                {
+                    staleRoots.Add(root);
+                    continue;
+                }
+                try { parts = root.GetComponentsInChildren(type, true); }
+                catch (Exception)
+                {
+                    staleRoots.Add(root);
+                    continue;
+                }
+                foreach (Component c in parts)
+                    if (c != null && sceneIds.Add(c.GetInstanceID())) sceneComponents.Add(c);
+            }
+            foreach (Transform root in staleRoots)
+            {
+                keptRoots.Remove(root);
+                StaleRoots++;
+                Report(root, "dropped a kept root that can no longer be read", type);
+            }
             return sceneComponents;
+        }
+
+        static void Report(Transform root, string what, Type type)
+        {
+            string name = "id " + root.GetInstanceID();
+            for (int i = keptNames.Count - 1; i >= 0; i--)
+                if (ReferenceEquals(keptNames[i].Key, root))
+                {
+                    name = keptNames[i].Value + ", id now " + root.GetInstanceID();
+                    keptNames.RemoveAt(i);
+                    break;
+                }
+            if (staleLogged++ < 20)
+                Debug.Log("MRB_SCANS " + what + ": " + name + " (collecting " + type.Name + " in " +
+                          UnityEngine.SceneManagement.SceneManager.GetActiveScene().name + "; " + keptRoots.Count + " kept roots left)");
         }
 
         void Keep(Component c)

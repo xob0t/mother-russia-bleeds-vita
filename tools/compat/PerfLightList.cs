@@ -124,6 +124,8 @@ namespace MrbCompat
         static int pendingCursor, lastTickFrame = -10, lastFind = -1;
         static float sliceCarry;
         static bool collected;
+        static float collectRetryAt;
+        static int collectFailures;
         static int levelEpoch = -1;
         static readonly PerfSpawn.Feed feed = PerfSpawn.Open();
         static double collectMaxMs, hooksMs, hooksMaxMs;
@@ -794,9 +796,22 @@ namespace MrbCompat
                 feed.Want();
                 if (!collected)
                 {
-                    feed.Take();  // Collect sees them
-                    Collect(litShaders, tileSize, tilesAround);
-                    collected = true;
+                    // A collect that throws is tried again a second later, not every frame (docs/perf.md, "Empty
+                    // registries after a level change": it threw every frame in 7-3 and 8-1).
+                    if (now >= collectRetryAt)
+                    {
+                        feed.Take();  // Collect sees them
+                        try
+                        {
+                            Collect(litShaders, tileSize, tilesAround);
+                            collected = true;
+                        }
+                        catch (System.Exception exception)
+                        {
+                            collectRetryAt = now + 1f;
+                            if (collectFailures++ < 5) Debug.Log("MRB_LIGHTS list collect failed, again in 1 s: " + exception);
+                        }
+                    }
                 }
                 else
                 {
