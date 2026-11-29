@@ -13,9 +13,10 @@ using UnityEngine;
 //        while its settings are neutral (Brightness 0, Contrast 0, Gamma 1: the GAMMA option at 100). Then its
 //        OnRenderImage is a plain copy, and having it on makes the camera draw into a render texture and copy that to
 //        the screen. Re-enabled within 0.25 s when the option moves off 100. The picture is the same.
-//   -mrb-gpu-berserk game|merged|lite             (PerfGpuBerserk.cs; PS Vita default merged)
+//   -mrb-gpu-berserk game|merged|lite|tint|off    (PerfGpuBerserk.cs; PS Vita default merged)
 //        Berserk's GlitchEffect + ColorCorrectionRamp + LensDistortionBlur as one pass: merged (3 blur taps), lite (no
-//        blur, one tap), game (the game's three passes)
+//        blur, one tap), game (the game's three passes); tint: none of them, one multiplying quad over the frame instead
+//        (-mrb-gpu-berserk-tint r,g,b, default 0.99,0.76,0.79); off: none (measuring)
 //   -mrb-gpu-heal game|light|shafts|lite|off   (PerfGpuHeal.cs; docs/perf.md, "The syringe's light and pulse"; PS Vita default lite)
 //        an injection's light reaches only -mrb-gpu-heal-layers (light; default Body), a player's pulse without its sun
 //        shafts (shafts), both (lite), or no light (off); game: the game's
@@ -64,6 +65,7 @@ namespace MrbCompat
         {
             public string bcg = "game", depth = "game";
             public string berserk = "game";  // PerfGpuBerserk.cs
+            public Color? berserkTint;  // -mrb-gpu-berserk-tint r,g,b
             public string heal = "game", healLayers;  // PerfGpuHeal.cs
             public string keepRt = "game";  // PerfGpuKeepRt.cs
             public float scale = 1f;
@@ -116,7 +118,15 @@ namespace MrbCompat
             if ((v = Value(words, "-mrb-gpu-bcg")) != null) s.bcg = v.ToLowerInvariant();
             if ((v = Value(words, "-mrb-gpu-depth")) != null) s.depth = v.ToLowerInvariant();
             if ((v = Value(words, "-mrb-gpu-berserk")) != null) s.berserk = v.ToLowerInvariant();
-            if (s.berserk != "game" && s.berserk != "merged" && s.berserk != "lite") s.berserk = "game";
+            if (s.berserk != "game" && s.berserk != "merged" && s.berserk != "lite" && s.berserk != "tint" && s.berserk != "off") s.berserk = "game";
+            if ((v = Value(words, "-mrb-gpu-berserk-tint")) != null)
+            {
+                string[] parts = v.Split(',');
+                float r, g, b;
+                if (parts.Length == 3 && float.TryParse(parts[0], NumberStyles.Float, Inv, out r) && float.TryParse(parts[1], NumberStyles.Float, Inv, out g) &&
+                    float.TryParse(parts[2], NumberStyles.Float, Inv, out b))
+                    s.berserkTint = new Color(r, g, b, 1f);
+            }
             if ((v = Value(words, "-mrb-gpu-heal")) != null) s.heal = PerfGpuHeal.Normal(v);
             if ((v = Value(words, "-mrb-gpu-heal-layers")) != null) s.healLayers = v;
             if ((v = Value(words, "-mrb-gpu-keep-rt")) != null) s.keepRt = v.ToLowerInvariant() == "on" ? "on" : "game";
@@ -209,6 +219,7 @@ namespace MrbCompat
                 DontDestroyOnLoad(holder);
                 instance = holder.AddComponent<PerfGpu>();
                 PerfGpuHeal.InstallTest();
+                PerfGpuBerserkTest.Install();
             }
             catch (Exception exception)
             {

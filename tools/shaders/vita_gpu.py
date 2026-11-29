@@ -1,5 +1,5 @@
-"""The overdraw counting SubShader and the merged Berserk pass (docs/gpu.md), added to the game's translated
-Sprites/Default and Hidden/Colorful/LensDistortionBlur.
+"""The overdraw counting SubShader and the merged Berserk pass and Berserk tint (docs/gpu.md, docs/perf.md), added to
+the game's translated Sprites/Default and Hidden/Colorful/LensDistortionBlur.
 
 The game's own SubShader gets `LOD 300` and stays first, so by default nothing changes. After it, at LOD 100, one
 pass that draws every fragment additively with 8/255 in each channel, with no depth test and no culling, tagged
@@ -52,7 +52,8 @@ COUNTING = f'''SubShader {{
 # The game applies glitch, then ramp, then the blur; here the blur's average comes first, then the shift and the ramp.
 BERSERK_NAME, BERSERK_ASSET = 'Hidden/Colorful/LensDistortionBlur', 'LensDistortionBlur'
 BERSERK_LOD = 100  # PerfGpuBerserk.MergedLod
-BERSERK_PROPERTIES = ' _MrbRamp ("", 2D) = "grayscaleRamp" { }' + chr(10) + ' _MrbGlitch ("", Vector) = (0,1,0,0)' + chr(10)
+BERSERK_PROPERTIES = (' _MrbRamp ("", 2D) = "grayscaleRamp" { }' + chr(10) + ' _MrbGlitch ("", Vector) = (0,1,0,0)' + chr(10) +
+                      ' _MrbTint ("", Color) = (1,1,1,1)' + chr(10))
 
 BERSERK = f'''SubShader {{
  LOD {BERSERK_LOD}
@@ -100,11 +101,46 @@ BERSERK = f'''SubShader {{
 '''
 
 
+# -mrb-gpu-berserk tint (PerfGpuBerserk): no image effect at all. The camera draws straight to its target as without
+# Berserk, and after it one full-screen quad multiplies the frame by a colour (Blend DstColor Zero): the ramp's red grade
+# as a constant per channel (_MrbTint; fitted to the ramp over game frames: about 0.99, 0.76, 0.79). No render texture,
+# no copy, no texture read. A SubShader of the same shader at LOD 90, chosen with its maximumLOD for that draw only.
+TINT_LOD = 90  # PerfGpuBerserk.TintLod
+
+TINT = f'''SubShader {{
+ LOD {TINT_LOD}
+ Tags {{ "MrbBerserkTint"="1" }}
+ Pass {{
+  Name "MRB_BERSERK_TINT"
+  ZTest Always
+  ZWrite Off
+  Cull Off
+  Blend DstColor Zero
+  CGPROGRAM
+  #pragma vertex mrb_vert
+  #pragma fragment mrb_frag
+  #pragma target 2.0
+  #include "UnityCG.cginc"
+  fixed4 _MrbTint;
+  float4 mrb_vert(float4 vertex : POSITION) : SV_POSITION
+  {{
+      return mul(UNITY_MATRIX_MVP, vertex);
+  }}
+  fixed4 mrb_frag() : SV_Target
+  {{
+      return _MrbTint;
+  }}
+  ENDCG
+ }}
+}}
+'''
+
+
 def add_subshaders(name, asset, source):
     """source with the counting SubShader (the game's Sprites/Default) or the Berserk SubShader (LensDistortionBlur);
     otherwise source unchanged."""
     if name == BERSERK_NAME and asset == BERSERK_ASSET:
-        return add_after_game(name, source, BERSERK, properties=BERSERK_PROPERTIES)
+        return add_after_game(name, source, BERSERK + TINT, properties=BERSERK_PROPERTIES)
     if name != NAME or asset != ASSET:
         return source
     return add_after_game(name, source, COUNTING)

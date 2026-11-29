@@ -3,7 +3,8 @@ using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
 
-// -mrb-gpu-berserk game|merged|lite (docs/gpu.md): Berserk's camera effects in one pass.
+// -mrb-gpu-berserk game|merged|lite|tint|off (docs/gpu.md; docs/perf.md, "Berserk"): Berserk's camera effects in one
+// pass, or none.
 // CameraZoom.ActiveBerserk turns on three image effects on the main camera, each a full-screen pass with its own render
 // texture: GlitchEffect (a flickering red/blue shift), ColorCorrectionRamp (the colour ramp FxColorRamp) and Colorful's
 // LensDistortionBlur (a radial zoom blur of 8 taps, its Distortion swinging between 0 and -0.2). merged (the PS Vita's
@@ -17,12 +18,18 @@ using UnityEngine;
 // (tools/shaders/vita_gpu.py), chosen with Shader.maximumLOD for that render only. GlitchEffect's per-frame random
 // parameters are computed here as its OnRenderImage would (it doesn't run). Nothing is released: the material is made
 // once and kept, the ramp is the game's texture, and the render textures are Unity's image-effect chain.
+// tint: none of the three is drawn, so the camera draws straight to its target as without Berserk (no render texture,
+// no copy); after it renders (Camera.onPostRender), one full-screen quad multiplies the frame by a constant colour
+// (-mrb-gpu-berserk-tint r,g,b; default 0.99,0.76,0.79, the ramp fitted over game frames): a SubShader at LOD 90 of the
+// same shader, Blend DstColor Zero. The glitch's red/blue shift and the lens blur's pulsing zoom are lost.
+// off: none of the three and no tint (a measuring aid: what Berserk's effects cost at all).
 // MRB_GPU berserk lines: each take-over start and end, with the pass's settings.
 namespace MrbCompat
 {
     public class PerfGpuBerserk : MonoBehaviour
     {
-        public const int MergedLod = 100;
+        public const int MergedLod = 100, TintLod = 90;
+        static Color tint = new Color(0.99f, 0.76f, 0.79f, 1f);
         static bool registered;
         static string mode = "game";
         static bool depthAuto;
@@ -37,6 +44,7 @@ namespace MrbCompat
             public Behaviour glitch, ramp, lens;
             public bool glitchOn, active;
             public PerfGpuBerserk pass;
+            public bool tint;  // this render: draw the tint after it
         }
 
         static readonly Dictionary<int, Taken> cameras = new Dictionary<int, Taken>();
@@ -44,11 +52,14 @@ namespace MrbCompat
 
         internal static void Apply(PerfGpu.Settings settings)
         {
-            mode = settings != null ? settings.berserk : "game";
+            settingsMode = settings != null ? settings.berserk : "game";
+            mode = testMode ?? settingsMode;
+            if (settings != null && settings.berserkTint != null) tint = settings.berserkTint.Value;
             depthAuto = settings != null && settings.depth == "auto";
             if (registered) return;
             registered = true;
             Camera.onPreCull += PreCull;
+            Camera.onPostRender += PostRender;
         }
 
         static void LookUp()
@@ -140,7 +151,18 @@ namespace MrbCompat
                     t.pass.hideFlags = HideFlags.HideAndDontSave;
                 }
                 t.glitchOn = t.glitch != null && t.glitch.enabled;
-                if (!t.pass.Prepare(t, shader))
+                t.tint = false;
+                if (mode == "tint")
+                {
+                    // none of the three; the quad after the render (PostRender)
+                    t.tint = t.pass.PrepareTint(shader);
+                    if (!t.tint)
+                    {
+                        Debug.LogWarning("MRB_GPU berserk: " + shader.name + " has no tint SubShader (LOD " + TintLod + "); merged");
+                        mode = "merged";
+                    }
+                }
+                if ((mode == "merged" || mode == "lite") && !t.pass.Prepare(t, shader))
                 {
                     // A build whose LensDistortionBlur lacks the merged SubShader: the game's passes.
                     Debug.LogWarning("MRB_GPU berserk: " + shader.name + " has no merged SubShader (LOD " + MergedLod + "); game");
@@ -150,13 +172,13 @@ namespace MrbCompat
                 t.ramp.enabled = false;
                 t.lens.enabled = false;
                 if (t.glitch != null) t.glitch.enabled = false;
-                t.pass.enabled = true;
+                t.pass.enabled = mode == "merged" || mode == "lite";
                 if (!t.active) t.pass.StartCoroutine(t.pass.RestoreAtEnd(t));
                 t.active = true;
                 if (!wasActive)
                 {
                     wasActive = true;
-                    Debug.Log("MRB_GPU berserk " + mode + " on " + camera.name + " (glitch " + t.glitchOn + ")");
+                    Debug.Log("MRB_GPU berserk " + mode + " on " + camera.name + " (glitch " + t.glitchOn + (mode == "tint" ? ", tint " + tint : "") + ")");
                 }
             }
             catch (Exception exception)
@@ -166,11 +188,40 @@ namespace MrbCompat
             }
         }
 
+        // tint: after the camera rendered its scene (and its own canvases), one quad over its whole target.
+        static void PostRender(Camera camera)
+        {
+            if (mode != "tint") return;
+            Taken t;
+            if (!cameras.TryGetValue(camera.GetInstanceID(), out t) || !t.active || !t.tint || t.pass == null) return;
+            try
+            {
+                t.pass.DrawTint();
+            }
+            catch (Exception exception)
+            {
+                Debug.LogError("MRB_GPU berserk tint failed: " + exception);
+                mode = "merged";
+            }
+        }
+
+        // -mrb-berserk-test (PerfGpuBerserkTest): a mode for one Berserk over the settings' (null: the settings' again).
+        static string testMode, settingsMode = "game";
+
+        internal static string Mode { get { return mode; } }
+
+        internal static void Test(string m)
+        {
+            testMode = m;
+            mode = m ?? settingsMode;
+        }
+
         // The game's flags back, as they were before the take-over, once every camera has rendered.
         System.Collections.IEnumerator RestoreAtEnd(Taken t)
         {
             yield return new WaitForEndOfFrame();
             t.active = false;
+            t.tint = false;
             if (t.ramp != null) t.ramp.enabled = true;
             if (t.lens != null) t.lens.enabled = true;
             if (t.glitch != null) t.glitch.enabled = t.glitchOn;
@@ -263,6 +314,47 @@ namespace MrbCompat
             }
             else material.SetVector("_MrbGlitch", new Vector4(0f, 1f, 0f, 0f));
             return true;
+        }
+
+        Material tintMaterial;
+
+        bool PrepareTint(Shader shader)
+        {
+            if (tintMaterial == null || tintMaterial.shader != shader)
+            {
+                tintMaterial = new Material(shader);
+                tintMaterial.hideFlags = HideFlags.HideAndDontSave;
+            }
+            int before = shader.maximumLOD;
+            shader.maximumLOD = TintLod;
+            bool has = tintMaterial.GetTag("MrbBerserkTint", false) == "1";
+            shader.maximumLOD = before;
+            tintMaterial.SetColor("_MrbTint", tint);
+            return has;
+        }
+
+        void DrawTint()
+        {
+            Shader shader = tintMaterial.shader;
+            int before = shader.maximumLOD;
+            shader.maximumLOD = TintLod;
+            try
+            {
+                GL.PushMatrix();
+                GL.LoadOrtho();
+                tintMaterial.SetPass(0);
+                GL.Begin(GL.QUADS);
+                GL.Vertex3(0f, 0f, 0f);
+                GL.Vertex3(0f, 1f, 0f);
+                GL.Vertex3(1f, 1f, 0f);
+                GL.Vertex3(1f, 0f, 0f);
+                GL.End();
+                GL.PopMatrix();
+            }
+            finally
+            {
+                shader.maximumLOD = before;
+            }
         }
 
         void Restore()
