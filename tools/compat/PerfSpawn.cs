@@ -285,7 +285,8 @@ namespace MrbCompat
         // registries after a level change"). Such a root is skipped or dropped and reported (MRB_SCANS), a component that
         // can't be read is skipped, and a collect that fails anyway is tried again a second later.
         static readonly HashSet<Transform> keptRoots = new HashSet<Transform>();
-        static readonly Dictionary<int, string> keptNames = new Dictionary<int, string>();  // at the time each root was kept
+        // Each root's name and id when it was kept, by reference: the stale one's id reads 0 by the time it is dropped.
+        static readonly List<KeyValuePair<Transform, string>> keptNames = new List<KeyValuePair<Transform, string>>();
         static readonly List<Transform> staleRoots = new List<Transform>();
         static readonly List<Component> sceneComponents = new List<Component>();
         static readonly HashSet<int> sceneIds = new HashSet<int>();
@@ -361,7 +362,7 @@ namespace MrbCompat
                 if (keptRoots.Add(root))
                 {
                     if (keptNames.Count > 256) keptNames.Clear();
-                    keptNames[root.GetInstanceID()] = rootName;
+                    keptNames.Add(new KeyValuePair<Transform, string>(root, rootName));
                 }
             }
             keptRoots.RemoveWhere(t => t == null);
@@ -384,8 +385,14 @@ namespace MrbCompat
                 foreach (Transform root in staleRoots)
                 {
                     StaleRoots++;
-                    string name;
-                    if (!keptNames.TryGetValue(root.GetInstanceID(), out name)) name = "id " + root.GetInstanceID();
+                    string name = "id " + root.GetInstanceID();
+                    for (int i = keptNames.Count - 1; i >= 0; i--)
+                        if (ReferenceEquals(keptNames[i].Key, root))
+                        {
+                            name = keptNames[i].Value + ", id now " + root.GetInstanceID();
+                            keptNames.RemoveAt(i);
+                            break;
+                        }
                     if (staleLogged++ < 10)
                         Debug.Log("MRB_SCANS dropped a kept root that can no longer be read: " + name + " (collecting " + type.Name + " in " +
                                   UnityEngine.SceneManagement.SceneManager.GetActiveScene().name + ")");
