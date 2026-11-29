@@ -143,7 +143,8 @@ namespace MrbCompat
         readonly PerfSpawn.Feed feed = PerfSpawn.Open();
         readonly List<Component> items = new List<Component>();
         readonly HashSet<int> ids = new HashSet<int>();
-        int signature = int.MinValue, epoch = -1, lastFrame = -10;
+        int signature = int.MinValue, epoch = -1, lastFrame = -10, failuresLogged;
+        float retryAt;
         public int Collects;
 
         public PerfFind(Type type)
@@ -205,12 +206,22 @@ namespace MrbCompat
             lastFrame = frame;
             feed.Want();
             int scenes = Scenes();
-            if (gap || scenes != signature || epoch != levelEpoch || feed.Overflowed())
+            if ((gap || scenes != signature || epoch != levelEpoch || feed.Overflowed()) && Time.realtimeSinceStartup >= retryAt)
             {
                 signature = scenes;
                 epoch = levelEpoch;
                 feed.Take();
-                Collect();
+                try
+                {
+                    Collect();
+                }
+                catch (Exception exception)
+                {
+                    // Not left empty for the rest of the scene: collected again in a second (what was kept so far stays).
+                    signature = int.MinValue;
+                    retryAt = Time.realtimeSinceStartup + 1f;
+                    if (failuresLogged++ < 5) Debug.Log("MRB_SCANS collect " + type.Name + " failed, again in 1 s: " + exception);
+                }
                 return items;
             }
             List<Object> made = feed.Take();
@@ -265,29 +276,111 @@ namespace MrbCompat
         // `_Soundbank` after the first load, in Vita3K, `-mrb-scans check`), like an asset. Those come from
         // FindObjectsOfType instead (the active ones, which leaves out assets), and from the hierarchies under their
         // roots (their inactive children). The roots seen are kept for every type.
+        // A kept root can go stale: on the console (never in Vita3K) one stopped answering after a death's reload or a
+        // load after a level-to-level change, while `root == null` stayed false. Every call on it threw a
+        // NullReferenceException without a message, so every collect of every type stopped there for the rest of the
+        // session: the registries stayed empty (no HUD overlay, UI Animators running, the neutral
+        // BrightnessContrastGamma pass on, no lights for PerfLights), and the list8 levels, which collect again each
+        // frame until one succeeds, threw every frame (docs/perf.md, "A death's reload left the registries empty").
+        // Such a root is dropped and reported once (MRB_SCANS), and a component that can't be read is skipped.
         static readonly HashSet<Transform> keptRoots = new HashSet<Transform>();
+        static readonly Dictionary<int, string> keptNames = new Dictionary<int, string>();  // at the time each root was kept
+        static readonly List<Transform> staleRoots = new List<Transform>();
         static readonly List<Component> sceneComponents = new List<Component>();
         static readonly HashSet<int> sceneIds = new HashSet<int>();
+        public static int StaleRoots, Unreadable;
+        static int staleLogged, unreadableLogged;
+
+        // The component's scene, or false when it can't be read (a stale object).
+        static bool InScene(Component c, out bool readable)
+        {
+            readable = true;
+            try
+            {
+                GameObject go = c.gameObject;
+                if ((object)go != null) return go.scene.IsValid();
+            }
+            catch (Exception)
+            {
+            }
+            readable = false;
+            return false;
+        }
+
+        static void SkipUnreadable(Component c, string where)
+        {
+            Unreadable++;
+            if (unreadableLogged++ < 5)
+                Debug.Log("MRB_SCANS skipped a " + c.GetType().Name + " that can't be read (" + where + ", id " + c.GetInstanceID() + ")");
+        }
 
         public static List<Component> SceneComponents(Type type)
         {
             sceneComponents.Clear();
             sceneIds.Clear();
+            bool readable;
             foreach (Object o in Resources.FindObjectsOfTypeAll(type))
             {
                 Component c = o as Component;
-                if (c != null && c.gameObject.scene.IsValid() && sceneIds.Add(c.GetInstanceID())) sceneComponents.Add(c);
+                if (c == null) continue;
+                if (InScene(c, out readable))
+                {
+                    if (sceneIds.Add(c.GetInstanceID())) sceneComponents.Add(c);
+                }
+                else if (!readable) SkipUnreadable(c, "FindObjectsOfTypeAll");
             }
             foreach (Object o in Object.FindObjectsOfType(type))
             {
                 Component c = o as Component;
-                if (c == null || c.gameObject.scene.IsValid()) continue;
-                keptRoots.Add(c.transform.root);
+                if (c == null || InScene(c, out readable)) continue;
+                if (!readable)
+                {
+                    SkipUnreadable(c, "FindObjectsOfType");
+                    continue;
+                }
+                Transform root;
+                try { root = c.transform.root; }
+                catch (Exception)
+                {
+                    SkipUnreadable(c, "its root");
+                    continue;
+                }
+                if (keptRoots.Add(root))
+                {
+                    string name;
+                    try { name = root.name + " (" + root.GetInstanceID() + ")"; }
+                    catch (Exception) { name = "id " + root.GetInstanceID(); }
+                    if (keptNames.Count > 256) keptNames.Clear();
+                    keptNames[root.GetInstanceID()] = name;
+                }
             }
             keptRoots.RemoveWhere(t => t == null);
+            staleRoots.Clear();
             foreach (Transform root in keptRoots)
-                foreach (Component c in root.GetComponentsInChildren(type, true))
-                    if (sceneIds.Add(c.GetInstanceID())) sceneComponents.Add(c);
+            {
+                Component[] parts;
+                try { parts = root.GetComponentsInChildren(type, true); }
+                catch (Exception)
+                {
+                    staleRoots.Add(root);
+                    continue;
+                }
+                foreach (Component c in parts)
+                    if (c != null && sceneIds.Add(c.GetInstanceID())) sceneComponents.Add(c);
+            }
+            if (staleRoots.Count > 0)
+            {
+                keptRoots.RemoveWhere(t => staleRoots.Exists(s => ReferenceEquals(s, t)));
+                foreach (Transform root in staleRoots)
+                {
+                    StaleRoots++;
+                    string name;
+                    if (!keptNames.TryGetValue(root.GetInstanceID(), out name)) name = "id " + root.GetInstanceID();
+                    if (staleLogged++ < 10)
+                        Debug.Log("MRB_SCANS dropped a kept root that can no longer be read: " + name + " (collecting " + type.Name + " in " +
+                                  UnityEngine.SceneManagement.SceneManager.GetActiveScene().name + ")");
+                }
+            }
             return sceneComponents;
         }
 
