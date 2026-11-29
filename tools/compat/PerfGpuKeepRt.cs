@@ -22,7 +22,8 @@ using UnityEngine;
 // every frame, costs two reads, and each later set (a pulse on top of them) is learned at its first burst. Reading
 // stops once MaxKept descriptors are kept, or after MaxSets sets. The first burst of each set still creates its
 // textures; the ones after don't. A change of the camera's render size (-mrb-gpu-res, the screen) forgets everything
-// and learns again (the pool then frees the old ones). MRB_GPU keep-rt lines: each read (ms, textures found), each
+// and learns again; the descriptors let go aren't learned again until the next forget (the pool still holds them for
+// a few frames, then frees them). MRB_GPU keep-rt lines: each read (ms, textures found), each
 // learned descriptor with the bytes kept (by format: 4 bytes a pixel for ARGB32, 4 more for a 24-bit depth buffer),
 // each forget.
 // The memory stays taken from the first burst on, through level loads: at most MaxKept descriptors and MaxBytes.
@@ -77,6 +78,8 @@ namespace MrbCompat
         }
 
         static readonly List<Desc> kept = new List<Desc>();
+        // The descriptors let go at the last forget: still in the pool for a few frames, so not learned again.
+        static readonly HashSet<string> stale = new HashSet<string>();
         static readonly List<RenderTexture> taken = new List<RenderTexture>();
 
         internal static void Apply(PerfGpu.Settings settings)
@@ -134,6 +137,8 @@ namespace MrbCompat
         {
             Debug.Log("MRB_GPU keep-rt forget: render size now " + main.pixelWidth + "x" + main.pixelHeight + " (screen " + Screen.width + "x" + Screen.height +
                       "), " + kept.Count + " descriptors, " + (bytes >> 10) + " KB let go");
+            stale.Clear();
+            foreach (Desc d in kept) stale.Add(d.Text());
             kept.Clear();
             learnedSets.Clear();
             bytes = 0;
@@ -174,6 +179,7 @@ namespace MrbCompat
                         readWrite = rt.sRGB ? RenderTextureReadWrite.sRGB : RenderTextureReadWrite.Linear
                     };
                     string key = d.Text();
+                    if (stale.Contains(key)) continue;
                     KeyValuePair<Desc, int> seen;
                     now[key] = now.TryGetValue(key, out seen) ? new KeyValuePair<Desc, int>(d, seen.Value + 1) : new KeyValuePair<Desc, int>(d, 1);
                 }
