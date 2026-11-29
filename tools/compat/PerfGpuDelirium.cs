@@ -322,7 +322,7 @@ namespace MrbCompat
             GL.PushMatrix();
             GL.LoadOrtho();
             bool passed = material.SetPass(0);
-            Strips(testShader != null);
+            Strips();
             GL.PopMatrix();
             shader.maximumLOD = before;
             if (!loggedPass)
@@ -334,9 +334,10 @@ namespace MrbCompat
             }
         }
 
-        // The grid, a triangle strip per row. The pass takes uv from the position (as Blit's quad, both 0..1), so a
-        // vertex is one call; a test shader (-mrb-gpu-delirium-test-shader) gets texture coordinates too.
-        static void Strips(bool texcoords)
+        // The grid, a triangle strip per row, with Blit's texture coordinates (the position, 0..1). Taking the uv from
+        // the position in the shader instead read a constant on the PS Vita (Vita3K): its immediate mode hands the
+        // vertex program other coordinates.
+        static void Strips()
         {
             int columns = Mathf.Max(1, gridColumns), rows = Rows(columns);
             for (int y = 0; y < rows; y++)
@@ -346,9 +347,9 @@ namespace MrbCompat
                 for (int x = 0; x <= columns; x++)
                 {
                     float u = (float)x / columns;
-                    if (texcoords) GL.TexCoord2(u, v1);
+                    GL.TexCoord2(u, v1);
                     GL.Vertex3(u, v1, 0f);
-                    if (texcoords) GL.TexCoord2(u, v0);
+                    GL.TexCoord2(u, v0);
                     GL.Vertex3(u, v0, 0f);
                 }
                 GL.End();
