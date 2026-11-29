@@ -240,6 +240,7 @@ namespace MrbCompat
             {
                 yield return end;
                 DiagPhases.EndOfFrame();
+                DiagThrown.EndOfFrame();
                 DiagCorpses.EndOfFrame();
             }
         }

@@ -174,7 +174,9 @@ Each guard does what the exception did and counts it (`MrbCompat.Guards`: `MRB_G
   On the PC that threw 271 times in a minute of level 6-2; a trace of the PC copy pinned it to that instruction (IL_13a0).
   The exception ended the AI step there, and the guard returns at the same point.
 - `Player.DetectTarget` (the bot's look ahead, twice) and `Character.Punch`'s coroutine (twice) read `collider.transform.parent.GetComponentInChildren<T>()` of a hit collider, and some hit colliders have no parent. Punch's own enemy path tests `transform.parent == null` first; these four don't.
-  On the console that was an IL2CPP exception every frame for 3 s in Level 4-1 (the bot's lead to the camera lock) and a few in 0-1 (docs/perf.md, "The null checks in 4-1 and 0-1"). `Guards.InParent` answers null for no parent, which the code after each read already skips, and logs the object once (`MRB_GUARD parentless <site>: <name> tag= layer= ...`).
+  On the console that was an IL2CPP exception every frame for 3 s in Level 4-1 (the bot's lead to the camera lock) and a few in 0-1 (docs/perf.md, "The null checks in 4-1 and 0-1").
+  - `DetectTarget`'s two and Punch's weapon touch go through `Guards.InParent`: null for no parent, which those callers skip (a null `Enemy`/`Player` continues, `CheckWeaponTouched` returns), and the object is logged once (`MRB_GUARD parentless <site>: <name> tag= layer= ...`).
+  - Punch's `char_script` read stays as it is: a null there goes on to `HurtReal`. Its gun path branched past the parent test; that branch now goes to the test, so a parentless hit continues there too.
 
 In a full PC sweep (all 45 scenes, 20 s each, autoplay) with the guards in, the player logged no exception at all (the mortar, Boss8 and BossWall ones under "Not patched" depend on timing and didn't come up).
 The guards fired about once per level load for the tips, plus the two dialogs.

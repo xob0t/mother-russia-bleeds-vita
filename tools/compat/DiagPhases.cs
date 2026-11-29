@@ -148,8 +148,11 @@ namespace MrbCompat
         // An exception that leaves a Unity message reaches the log with no stack in the PS Vita's IL2CPP player, and its
         // wrapped calls never Exit: the calls still open when Unity logs it are where it was thrown (innermost last).
         // MRB_PHASES thrown in <calls> (or "outside every timed message": a coroutine, a trigger, an event), the first
-        // ThrownLines distinct ones, each with its count every heartbeat it repeats in. The open calls are dropped, as no
-        // call is running when Unity logs an uncaught exception.
+        // ThrownLines distinct ones, each with its count every heartbeat it repeats in. The stack is left as it is: Unity
+        // also logs exceptions it catches while the caller runs on (a coroutine's first step, a SendMessage receiver,
+        // Debug.LogException), and that caller's Exit must still find its entry. A call left by an exception is dropped when
+        // its caller Exits (Exit's drop down) or at the frame's end (EndOfFrame), so a second exception later in the same
+        // frame can show the first one's calls before its own.
         const int ThrownLines = 24;
         static readonly Dictionary<string, int> thrown = new Dictionary<string, int>();
 
@@ -163,7 +166,6 @@ namespace MrbCompat
                 open.Append(i == 0 ? "" : " > ").Append((uint)id < (uint)names.Length && names[id] != null ? names[id] : "#" + id);
             }
             string key = (open.Length > 0 ? open.ToString() : "outside every timed message") + ": " + message;
-            depth = 0;
             int count;
             if (thrown.TryGetValue(key, out count))
             {

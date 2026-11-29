@@ -106,8 +106,11 @@ namespace MrbCompat
         static void Received(string message, string trace, LogType type)
         {
             if (type != LogType.Exception) return;
+            // The stack is left as it is: Unity also logs exceptions it catches while the caller runs on (a coroutine's first
+            // step, a SendMessage receiver, Debug.LogException), and that caller's Exit must still find its entry. The calls
+            // an uncaught exception left are dropped by their caller's Exit or at the frame's end (EndOfFrame), so a second
+            // exception later in the same frame can show the first one's calls before its own.
             int open = depth;
-            depth = 0;  // no game call is running when Unity logs an uncaught exception
             DiagThrownGate.On = false;  // nothing below is traced into the stack being read
             try
             {
@@ -138,6 +141,12 @@ namespace MrbCompat
             {
                 DiagThrownGate.On = true;
             }
+        }
+
+        // WaitForEndOfFrame (DiagHeartbeat): no game call is open between coroutines, so what is left is from exceptions.
+        internal static void EndOfFrame()
+        {
+            depth = 0;
         }
 
         // Unity 5.3 drops a Debug.Log made inside its log callback: the lines wait for the harness's next frame
