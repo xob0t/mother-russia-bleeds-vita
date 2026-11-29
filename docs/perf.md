@@ -1340,14 +1340,17 @@ Fix: `-mrb-gpu-keep-rt` (PerfGpuKeepRt.cs) removes the stall, and `-mrb-gpu-heal
   - **Learning.** Every frame it checks which image effects the main camera has enabled.
     - When that set changes to one not learned yet, it reads the temporary textures on the set's next two frames, from `Resources.FindObjectsOfTypeAll<RenderTexture>()` (names `ImageEffects Temp` and `TempBuffer`). Then the set counts as learned.
     - A set that is always on costs those two reads once: BrightnessContrastGamma with GAMMA off 100, or AnalogTV with the CRT option. The pulse on top of it is a set of its own, learned at its first burst.
-    - Reading stops at 6 descriptors or 32 sets. Each read logs its time: 0.4-13 ms on the PC and in Vita3K.
+    - Reading stops at 6 descriptors or 32 sets. Each read logs its time: 0.4-13 ms on the PC and in Vita3K, 9-25 ms on the console (two reads per new set, so two to six a run).
     - The first burst of each new set still creates its textures.
   - **Resolution changes.** When the camera's render size changes (`-mrb-gpu-res`, live or not), it lets go of everything and learns again. It doesn't relearn the descriptors it just let go, which the pool still holds for a few frames.
     - Checked in Vita3K: native, then 0.75 (720x405 learned), then native (960x540 learned, no stale 720x405).
+  - **Loads.** A level load empties Unity's pool, and `GetTemporary` then hands back textures with no memory until they are first drawn into, which would be the next burst.
+    - So each kept texture whose memory is gone is made again (`RenderTexture.Create`) in the first frame after the load: on the console that is in the Loading scene, 0.7 ms for four (`MRB_GPU keep-rt made`).
+    - Before that (build `0950-5d5cff62`), the first heal after a load still stalled: 211 ms in 8-1 reached from 1-1 (`heal-m-on`).
   - **Memory.** At most 6 descriptors and 12 MB by its own count: the format's bytes per pixel (4 for ARGB32), plus 4 for a 24-bit depth buffer.
-    - The textures stay taken from the first burst on, through level loads.
     - The console learns five: 960x540 with depth 24, 960x540 twice, 480x270 (the sun shafts, under `game`) and 240x135 (Blur). That counts 8.5 MB; under `lite` it is four, 8.0 MB.
-    - Free main memory during play reads 151 MB with it against 154 MB without (`heal-k1`/`k2`). The load peaks are below.
+    - **The console's render targets take more than that count.** Once they are learned, free main memory reads about 15 MB lower and free CDRAM 2 MB lower: in 1-1 165 MB with it against 179 MB without, in 8-1 140 against 155 (`heal-m-on`/`heal-m-off`).
+    - They stay taken from the first burst on, and through every later load. At the end of the 8-1 load, the lowest point of that sweep, free main memory reads 140 MB with it against 155 MB without (`heal-m-on2` against `heal-m-off`). Free CDRAM is 0 either way.
 - `-mrb-gpu-heal game|light|shafts|lite|off` (PS Vita default `lite`).
   - `light`: the light reaches only `-mrb-gpu-heal-layers` (default `Body`; `!Background` means every layer but Background). It is set on each player's light as its culling mask, and the game's own mask comes back with `game`.
   - `shafts`: a player's pulse runs without its player, like the game's own pulse for explosions: no sun shafts and no depth texture after it. Zoom, blur, fisheye and palette stay.
@@ -1357,7 +1360,8 @@ Fix: `-mrb-gpu-keep-rt` (PerfGpuKeepRt.cs) removes the stall, and `-mrb-gpu-heal
   - `lite`: both. `off`: no light at all, for measuring.
   - Under `game` the hook costs one static read per pulse.
 
-**On the console** (build `mrb-vita-20261129-0754-706c3493`, installed 07:59-08:12; each heal's pulse frames, the first heal of each run left out):
+**On the console**, first round (build `mrb-vita-20261129-0754-706c3493`, installed 07:59-08:12; each heal's pulse frames, the first heal of each run left out).
+In this build keep-rt read the textures in every frame with an effect on, and the heal test listed them at the pulse's peak; both searches fell inside the measured pulse frames:
 
 | Level | setting | mean ms | worst ms |
 |---|---|--:|--:|
@@ -1370,10 +1374,22 @@ Fix: `-mrb-gpu-keep-rt` (PerfGpuKeepRt.cs) removes the stall, and `-mrb-gpu-heal
 | 1-2 | `game` heal, keep-rt on | 55 | 61-63 |
 | 1-2 | **`lite`, keep-rt on** | **45** | **43-54** |
 
-- A heal now costs 5-6 frames of 36-45 ms, against a frame of 240-300 ms.
-- The first heal after boot still has one of 204-234 ms, while keep-rt learns.
-- What is left is the effects' own passes (Blur, Fisheye and the camera's copy).
-- No exception and no new crash dump in `heal-ab1`-`4`, `heal-fx-*` or `heal-k1`-`4`.
+**On the console, after the review** (master with #23; keep-rt learning per set, two reads; the textures made again after loads; levels loaded from the menu):
+
+| Level | setting | build | mean ms | worst ms |
+|---|---|---|--:|--:|
+| 1-1 | **`lite`, keep-rt on (default)** | `0950-5d5cff62` (`heal-s1`) | **18.9** | **29-36** |
+| 1-1 | **`lite`, keep-rt on (default)** | `1029-96b994ae` (`heal-s3`) | **18.7** | **25-37** |
+| 1-1 | `game` heal, keep-rt on | `0950` / `1029` | 49 / 44 | 40-71 / 40-50 |
+| 7-3 | **`lite`, keep-rt on** | `0950` (`heal-s2`) | 33 | 37-56 |
+| 7-3 | `game` heal, keep-rt on | `0950` | 63 | 92-119 |
+| 8-1, the first heal after the load from 1-1 | `lite`, keep-rt on | `0950` / **`1029`** | 56 / **24.5** | 211 / **36** |
+| 1-1 | `lite`, keep-rt off (`-mrb-gpu-keep-rt game`) | `0950` (`heal-m-off`) | 35 | 213-229 |
+
+- **A heal now costs 10-12 frames of about 19 ms in 1-1,** against one frame of 240-300 ms. In 7-3, whose frames are already about 26-30 ms, it is 8 frames of about 33 ms.
+- **What is left** is the effects' own passes (Blur, Fisheye and the camera's copy) and, under `game`, the sun shafts.
+- **Learning still costs one stall per set.** The first burst after boot is still 204-234 ms while keep-rt learns, and so is the first burst of each new set of effects (`game`'s pulse with sun shafts: 113-134 ms).
+- **No problems.** No exception and no new crash dump in `heal-ab1`-`4`, `heal-fx-*`, `heal-k1`-`4`, `heal-s1`-`3` or `heal-m-*`.
 
 **Look.** Same-moment pairs in Vita3K: left `game`, right `lite`.
 - `docs/img/heal/12-light-game-vs-lite.jpg`: the green glow at the syringe stays on the characters. A faint halo on the floor behind is lost; 0.04-0.29% of the pixels differ by more than 16 levels.
@@ -1383,7 +1399,8 @@ Fix: `-mrb-gpu-keep-rt` (PerfGpuKeepRt.cs) removes the stall, and `-mrb-gpu-heal
 **Tools.**
 - `-mrb-heal-test <s>` (`-mrb-heal-test-b <mode>` for every second heal, `-mrb-heal-hold <s>` for same-moment pictures) logs `MRB_HEAL n= mode= before= light= pulse= after= pulse_at_s= light_on_s= reach= reach_fill= new_fill= fx= rts= depth=`.
 - In Vita3K the holds are photographed from outside (`work/healpc/scripts/v3k-holds.sh`; a retitled VPK, MRBE00001, so other sessions' MRBV00001 install stays).
-- **Runs.** `work/perf/runs/heal-ab1`-`4`, `heal-fx-none`, `heal-fx-noblur`, `heal-fx-nofish`, `heal-k1`-`4`; installs logged in `work/healpc/console*.log`.
+- **Runs.** `work/perf/runs/heal-ab1`-`4`, `heal-fx-none`, `heal-fx-noblur`, `heal-fx-nofish`, `heal-k1`-`4`, `heal-s1`-`3`, `heal-m-on`, `heal-m-off`, `heal-m-on2`; installs logged in `work/healpc/console*.log`.
+- **Vita3K** (MRBE00001, instance 35): `heal-r4`/`heal-r5` (`-mrb-gpu-res 0.75` and back, live), `heal-sw7` (a sweep 1-1 -> 1-2: made again in the Loading scene, heals at 16.7 ms after the load).
 
 ## Empty registries after a level change (2026-11-29, console .151)
 
