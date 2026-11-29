@@ -220,6 +220,7 @@ namespace MrbCompat
                 }
                 else if (wall.Dynamic)
                 {
+                    if (wall.Collider == null) continue;  // destroyed earlier in this frame (a Destructible's StartDestroy)
                     // One that can move is read again at the cast when its last box, grown by Reach (more than a body
                     // moves between two reads), is near the line.
                     if (x1 < wall.MinX - Reach || x0 > wall.MaxX + Reach || y1 < wall.MinY - Reach || y0 > wall.MaxY + Reach) continue;

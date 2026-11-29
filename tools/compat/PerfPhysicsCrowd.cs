@@ -211,7 +211,8 @@ namespace MrbCompat
         // The frame of the last Play, SetTrigger or ResetTrigger by name on each Animator (PerfCrowdAnim, while anim-batch is
         // on): one touched this frame isn't taken, so a Play from an animation event in this frame's Animator update
         // (Enemy.GiveOrder -> ReceiveOrder's Play) is evaluated before anything is held.
-        static readonly Dictionary<int, int> touched = new Dictionary<int, int>();
+        static readonly HashSet<int> touched = new HashSet<int>();
+        static int touchedFrame = -1;
         static readonly int idleHash = Animator.StringToHash("Idle"), walkHash = Animator.StringToHash("Walk");
         static int traceState, traced;
         static readonly Dictionary<int, float> traceTime = new Dictionary<int, float>();
@@ -235,8 +236,13 @@ namespace MrbCompat
             int id = anim.GetInstanceID();
             if (batchEvery > 1)
             {
-                if (touched.Count > 4096) touched.Clear();
-                touched[id] = Time.frameCount;
+                int frame = Time.frameCount;
+                if (frame != touchedFrame)
+                {
+                    touched.Clear();
+                    touchedFrame = frame;
+                }
+                touched.Add(id);
             }
             if (batchRaised.Remove(id))
             {
@@ -316,8 +322,7 @@ namespace MrbCompat
                 if (!anim.enabled || (!mine && anim.speed != 1f)) return skip;
                 AnimatorStateInfo info = anim.GetCurrentAnimatorStateInfo(0);
                 if ((info.shortNameHash != idleHash && info.shortNameHash != walkHash) || anim.IsInTransition(0)) return skip;
-                int when;
-                if (touched.TryGetValue(anim.GetInstanceID(), out when) && when == Time.frameCount) return skip;
+                if (touchedFrame == Time.frameCount && touched.Contains(anim.GetInstanceID())) return skip;
                 if (Tracing) Trace(anim, "taken", info.normalizedTime, animTime);
                 anim.enabled = false;
                 int taken = anim.GetInstanceID();
