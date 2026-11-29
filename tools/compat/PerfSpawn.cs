@@ -385,7 +385,16 @@ namespace MrbCompat
                     keptNames.Add(new KeyValuePair<Transform, string>(root, rootName));
                 }
             }
-            keptRoots.RemoveWhere(t => t == null);
+            // Destroyed roots go (by reference: Unity's hash is the instance id, which has turned to 0 by then, so the
+            // old id-hashed set never found them to remove them). One whose id turned to 0 is reported.
+            staleRoots.Clear();
+            foreach (Transform root in keptRoots)
+                if (root == null) staleRoots.Add(root);
+            foreach (Transform root in staleRoots)
+            {
+                keptRoots.Remove(root);
+                if (Stale(root)) Report(root, "removed a destroyed kept root", type);
+            }
             staleRoots.Clear();
             foreach (Transform root in keptRoots)
             {
@@ -404,26 +413,28 @@ namespace MrbCompat
                 foreach (Component c in parts)
                     if (c != null && sceneIds.Add(c.GetInstanceID())) sceneComponents.Add(c);
             }
-            if (staleRoots.Count > 0)
+            foreach (Transform root in staleRoots)
             {
-                foreach (Transform root in staleRoots) keptRoots.Remove(root);  // (by reference, above)
-                foreach (Transform root in staleRoots)
-                {
-                    StaleRoots++;
-                    string name = "id " + root.GetInstanceID();
-                    for (int i = keptNames.Count - 1; i >= 0; i--)
-                        if (ReferenceEquals(keptNames[i].Key, root))
-                        {
-                            name = keptNames[i].Value + ", id now " + root.GetInstanceID();
-                            keptNames.RemoveAt(i);
-                            break;
-                        }
-                    if (staleLogged++ < 10)
-                        Debug.Log("MRB_SCANS dropped a kept root that can no longer be read: " + name + " (collecting " + type.Name + " in " +
-                                  UnityEngine.SceneManagement.SceneManager.GetActiveScene().name + "; " + keptRoots.Count + " kept roots left)");
-                }
+                keptRoots.Remove(root);
+                StaleRoots++;
+                Report(root, "dropped a kept root that can no longer be read", type);
             }
             return sceneComponents;
+        }
+
+        static void Report(Transform root, string what, Type type)
+        {
+            string name = "id " + root.GetInstanceID();
+            for (int i = keptNames.Count - 1; i >= 0; i--)
+                if (ReferenceEquals(keptNames[i].Key, root))
+                {
+                    name = keptNames[i].Value + ", id now " + root.GetInstanceID();
+                    keptNames.RemoveAt(i);
+                    break;
+                }
+            if (staleLogged++ < 20)
+                Debug.Log("MRB_SCANS " + what + ": " + name + " (collecting " + type.Name + " in " +
+                          UnityEngine.SceneManagement.SceneManager.GetActiveScene().name + "; " + keptRoots.Count + " kept roots left)");
         }
 
         void Keep(Component c)
