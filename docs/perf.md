@@ -1320,6 +1320,7 @@ The same fault made the 11-29 sweep's NullReferenceException storms in 7-3 and 8
 **Why.**
 - `PerfFind.SceneComponents` keeps the roots of the objects kept over loads, so that their inactive children are found too.
 - On a load after a level that the game left for the next one by itself, `transform.root` of such an object gave a Transform with instance id 0. It isn't `== null`, but it throws a NullReferenceException with no message on every call.
+- The roots are the game's own objects kept over loads. Build `mrb-vita-20261129-0812-f45aa43e.vpk` names them in Vita3K at the 5-4 → menu load: `MRB_SCANS dropped a kept root that can no longer be read: Player1 (-15944), id now 0` and `AllyOld (24572), id now 0`. They are the player and the ally that GameManager carries into the next level (renamed AllyOld, DontDestroyOnLoad), both destroyed by then. Their Transforms' instance ids had turned to 0, and the managed `== null` still said they were alive.
 - Kept, it made every collect of every type throw from then on.
 - PerfFind sets its scene signature before it collects, so a registry that threw stayed empty until the next scene change, where it threw again.
 - Every consumer lost its objects: PerfUi's Animators and Canvases, PerfScriptUi's CanvasGroups, PerfGpu's BrightnessContrastGamma and Renderers, and PerfLights' Lights.
