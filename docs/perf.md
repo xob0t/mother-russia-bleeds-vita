@@ -1649,3 +1649,62 @@ Nothing here was profiled (no `-mrb-phases`). perf.txt's CPU samples are single 
 - Later holds, without a reinstall: `sw1129b-c` 13:26-13:59, `sw1129b-e1` 13:59-14:33, `sw1129b-d3` and `-d3b` 14:34-14:44.
 - Runs: `work/perf/runs/sw1129b-*`. Scripts (`hold1-3.sh`, `health.py`, `crowd.py`, `cpu.py`) and outputs: `work/perf/sw-1129b/`.
 - No crash. At the end the console has this build installed, the game closed and args.txt empty.
+
+## Berserk at about 25 fps (2026-11-29; console numbers pending)
+
+The user's playtest (build `mrb-vita-20261129-1209-92c4836f`, master b85feb4) dropped to about 25 fps in Berserk, in Levels 3-1 and 3-2. The log shows `MRB_GPU berserk merged on` for each of the two Berserks there (t=219.6 s and t=496.3 s, 10 s each).
+
+**What Berserk turns on** (`GameManager.ActiveBerserk`, `CameraZoom.ActiveBerserk`, `Player.ActivateBerserk`):
+- **Three camera effects:** GlitchEffect, ColorCorrectionRamp (the FxColorRamp grade) and LensDistortionBlur, whose Distortion swings between 0 and -0.2.
+  - The PS Vita default `-mrb-gpu-berserk merged` (PerfGpuBerserk.cs, docs/gpu.md) already draws them as one pass of about 37 cycles a pixel.
+  - Even so, the camera renders into a texture, and that pass covers every pixel in every frame: about 5-7 ms of GPU by docs/gpu.md's estimate.
+  - In 3-1 and 3-2, whose frames already take 25-33 ms, that is the step to about 25 fps.
+- **Smaller costs:**
+  - three afterimage sprites per player (`TrailEffect`, a coroutine a frame);
+  - the audio low-pass filter (`Toolbox.ActiveBerserk`) and the mixer snapshot;
+  - the characters' animation speed and tint.
+- No lights, particles or change of time scale.
+
+**The new modes** (`-mrb-gpu-berserk game|merged|lite|tint|off`, PerfGpuBerserk.cs; **the PS Vita default stays `merged`** until `tint` is checked on the console):
+- **`tint`** draws none of the three effects, so the camera keeps drawing straight to the screen (no render texture, no copy).
+  - After the camera renders (`Camera.onPostRender`), one full-screen quad multiplies the frame by a constant colour.
+  - The colour is `-mrb-gpu-berserk-tint r,g,b`, default 0.99,0.76,0.79: the ramp fitted by least squares over ten game frames, within 3-4 levels a channel on average (8 for green without it).
+  - The quad's shader is a SubShader at LOD 90 of the game's `Hidden/Colorful/LensDistortionBlur` (`tools/shaders/vita_gpu.py`), with `Blend Zero SrcColor` and the colour taken from the vertices. It is chosen with that shader's `maximumLOD` for the draw only. Where the SubShader is missing, it falls back to `merged`.
+  - **What `tint` loses:** the glitch's red/blue shift and the lens blur's pulsing zoom.
+- **`off`** draws none of the three effects and no tint: a measuring aid.
+
+**Test harness.** `-mrb-berserk-test <s>` makes player 1 go Berserk through the game's own `LaunchInject` every s seconds (at least 20) and logs `MRB_BERSERK n= mode= before= berserk= after= fps_before= fps_berserk= length_s= fx=`.
+- `-mrb-berserk-test-modes a,b,...` cycles the modes, one per Berserk.
+- `-mrb-berserk-hold <s>` freezes the moment 3 s in, once per mode, for same-moment pictures (`MRB_BERSERK hold`; Vita3K screenshots are taken from outside).
+
+**Look so far.**
+- **PC copy** (the `game` frame against `tint` through Unity's `Hidden/Internal-Colored` with the same multiply; `work/healpc/cmp/pc-berserk-game-tint-off.png`):
+  - `tint` keeps the red-brown grade: channel means (36.9, 31.8, 23.4) against `game`'s (36.6, 29.7, 22.0), with a mean difference of 4.8-6.2, against 7.5-10.1 without any effect.
+  - What differs is the zoom pulse.
+- **Vita3K** (instance 35) draws `tint` black, and `merged` and `lite` without the red grade: their channel means match no effect at all. Vita3K is known to draw some shaders differently, so this needs the console.
+  - Neither the `merged` pass's look nor `tint`'s has been checked on the console yet: docs/gpu.md notes that the merged pass's Vita3K shots were never reviewed.
+
+**Vita3K timings** (software rendering, relative only; instance 35's save has GAMMA off 100, so its camera renders into a texture anyway). Berserk in 1-2 ran at:
+
+| Mode | fps |
+|---|--:|
+| `game` | 40.9-45.3 |
+| `merged` | 53.7-55.7 |
+| `lite` | 56.7 |
+| `tint` | 59.8 |
+
+**Pending (the console went down at 18:54-19:47 and needs a restart):**
+- Console screenshots of each mode at the same moment.
+- The A/B in 3-2 and 1-1.
+- A standing-still run in 3-2 for the playtest's low-fps stretch (below).
+- The session is ready: `work/healpc/scripts/console-bz.sh <vpk>`, one lock hold, with the VPK kept at `work/healpc/vpk/mrb-vita-20261129-1854-fe3fd8f4.vpk`.
+- Three earlier attempts failed on the console's side or because the VPK was pruned from `builds/`, never in a run.
+
+**The playtest's low-fps stretch** (the same session, Level 3-2, about t=413-495 s, the player standing still before the Berserk at 496 s):
+- **The log can't show it.** The playtest ran with empty args, so there are no heartbeats or phases.
+- **Nothing else is logged in that window** apart from the 10-second crowd and script reports:
+  - no exception or guard line, no GC (held), no load, no clock change;
+  - no keep-rt read or remake;
+  - BCG off and the UI animator counts normal, so not the empty-registry state of #23.
+- **3-2's timed elements** are 4 RotatingSpotlights and the snow (4 systems as 28 tiles); it has no `Storm` (only 8-1 and 8-2 do).
+- **The guess, unproven:** 3-2's own GPU load, 32.8 fps on hard in the 11-29 sweep. The pending `lf-32` run (`-mrb-level 3-2 -mrb-god -mrb-heartbeat 1 -mrb-gpu-probe 10`, standing still) gives the per-second fps and the probe's fill to check it.
