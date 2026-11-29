@@ -43,7 +43,7 @@ namespace MrbCompat
         {
             sceneOff = false;
             Recheck = false;
-            if (every <= 1 && !PerfCrowdGate.Weapon) return;
+            if (every <= 1 && !PerfCrowdGate.Weapon && !PerfCrowdWall.On) return;
             int top = LayerMask.NameToLayer("WallTop"), bottom = LayerMask.NameToLayer("WallBottom");
             string mover = null;
             // Inactive ones too (Level 8-1's Delirium walls show later): every loaded collider, the prefabs' left out.
@@ -67,7 +67,7 @@ namespace MrbCompat
 
         public static void Frame()
         {
-            if (every <= 1 && !PerfCrowdGate.Weapon) return;
+            if (every <= 1 && !PerfCrowdGate.Weapon && !PerfCrowdWall.On) return;
             if (feed == null) feed = PerfSpawn.Open();
             bool gap = !feed.Continuous;
             feed.Want();
@@ -118,7 +118,7 @@ namespace MrbCompat
                 }
                 left = 0;
             }
-            int found = Physics2D.LinecastNonAlloc(start, end, results, layerMask);
+            int found = PerfCrowdWall.Linecast(start, end, results, layerMask);
             Cast++;
             if (found == 0 && every > 1)
             {

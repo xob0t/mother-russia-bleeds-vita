@@ -85,6 +85,8 @@ partial class MrbRewriter
         new Pass("crowd", Game, HookWeaponRest),  // after HookCharacterLateUpdate (ShadowMaker.MrbSprite)
         new Pass("crowd", Game, HookSameTransformWrites),
         new Pass("crowd", Game, HookSecurityCasts),
+        new Pass("crowd", Game, HookWallCasts),  // after HookSecurityCasts (it looks for the Physics2D calls)
+        new Pass("crowd", Game, HookEnemyCount),
         new Pass("crowd", Game, HookShadows),  // after HookCharacterLateUpdate (ShadowMaker.MrbSprite) and HookSameTransformWrites
         new Pass("crowd", Game, ProfileCrowdCalls),  // after the other perf passes, so their calls are timed too
         // The test harness (DiagPasses.cs, docs/diag.md); TimeUpdateRoots last, so its timing is outermost.
