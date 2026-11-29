@@ -1337,12 +1337,23 @@ Fix: `-mrb-gpu-keep-rt` (PerfGpuKeepRt.cs) removes the stall, and `-mrb-gpu-heal
 **The switches** (`-mrb-gpu-*`, live through lights.txt like the others):
 - `-mrb-gpu-keep-rt on|game` (PS Vita default on).
   - Every frame, each render texture descriptor seen in use is taken from Unity's pool and given back. That counts as a use, so the textures stay; nothing is drawn.
-  - It learns the descriptors while an effect is on, at most 240 frames a run, from `Resources.FindObjectsOfTypeAll<RenderTexture>()` (names `ImageEffects Temp` and `TempBuffer`).
-  - On the console it learns five: 960x540 with depth 24, 960x540 twice, 480x270 (sun shafts) and 240x135 (Blur), 8.7 MB. Free main memory reads 151 MB against 154 MB without it.
-  - The first burst after boot still creates them.
+  - **Learning.** Every frame it checks which image effects the main camera has enabled.
+    - When that set changes to one not learned yet, it reads the temporary textures on the set's next two frames, from `Resources.FindObjectsOfTypeAll<RenderTexture>()` (names `ImageEffects Temp` and `TempBuffer`). Then the set counts as learned.
+    - A set that is always on costs those two reads once: BrightnessContrastGamma with GAMMA off 100, or AnalogTV with the CRT option. The pulse on top of it is a set of its own, learned at its first burst.
+    - Reading stops at 6 descriptors or 32 sets. Each read logs its time: 0.4-13 ms on the PC and in Vita3K.
+    - The first burst of each new set still creates its textures.
+  - **Resolution changes.** When the camera's render size changes (`-mrb-gpu-res`, live or not), it lets go of everything and learns again. It doesn't relearn the descriptors it just let go, which the pool still holds for a few frames.
+    - Checked in Vita3K: native, then 0.75 (720x405 learned), then native (960x540 learned, no stale 720x405).
+  - **Memory.** At most 6 descriptors and 12 MB by its own count: the format's bytes per pixel (4 for ARGB32), plus 4 for a 24-bit depth buffer.
+    - The textures stay taken from the first burst on, through level loads.
+    - The console learns five: 960x540 with depth 24, 960x540 twice, 480x270 (the sun shafts, under `game`) and 240x135 (Blur). That counts 8.5 MB; under `lite` it is four, 8.0 MB.
+    - Free main memory during play reads 151 MB with it against 154 MB without (`heal-k1`/`k2`). The load peaks are below.
 - `-mrb-gpu-heal game|light|shafts|lite|off` (PS Vita default `lite`).
   - `light`: the light reaches only `-mrb-gpu-heal-layers` (default `Body`; `!Background` means every layer but Background). It is set on each player's light as its culling mask, and the game's own mask comes back with `game`.
   - `shafts`: a player's pulse runs without its player, like the game's own pulse for explosions: no sun shafts and no depth texture after it. Zoom, blur, fisheye and palette stay.
+    - This takes in the Moscow Mule fatality (`Character.Fatality`: `Pulse(player, hard: true)` with that syringe), the game's biggest sun-shaft moment. It loses its rays too.
+    - Keeping them there would bring back the depth texture for the rest of the level. Turning it off again after that pulse is what `-mrb-gpu-depth auto` does, which is still unchecked on the console after a suspected use-after-free (docs/loading.md, "Texture lifetimes"). So `lite` drops them there as well.
+    - Nekro's ending (8-5/8-6) turns its sun shafts on without `Pulse` and keeps them.
   - `lite`: both. `off`: no light at all, for measuring.
   - Under `game` the hook costs one static read per pulse.
 
