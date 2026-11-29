@@ -1303,6 +1303,117 @@ A scene marked "into" is one the game leaves for the next by itself within the 7
   - ~~Find where the NullReferenceExceptions come from.~~ Done: "Empty registries after a level change" below. **Most of this sweep ran with empty registries**: in `sw1129-a` from Level 0-1 on (the Tutorial leads into it), in `sw1129-b` from 5-4 on (5-3 leads into it), in `sw1129-c` from Survival 0 on (8-6 leads into the menu). Only the Tutorial, 4-3 to 5-3 and 8-2 to 8-6 ran healthy. The other rows are low by the fault, so they don't show what hard difficulty costs. The sweep needs a rerun on the fixed build.
 - **Runs.** `work/perf/runs/sw1129-a`, `-b`, `-c`; scripts in `work/perf/sw-1129/`. No crash. Afterwards the console got the playtest build (master ede51ff), with args.txt empty and the game closed.
 
+## The syringe's light and pulse (2026-11-29, console .151)
+
+The user's playtest (build `mrb-vita-20261129-0319-a5c57f70`, master ede51ff) found that healing drops the frame rate a lot.
+**The cause: a stall of a quarter of a second at each heal.** The visible effects cost little.
+Fix: `-mrb-gpu-keep-rt` (PerfGpuKeepRt.cs) removes the stall, and `-mrb-gpu-heal` (PerfGpuHeal.cs, rewriter `HookHealPulse`) trims what is left. Both are on by default on the PS Vita.
+
+**What a heal does** (Player.LaunchInject to EndInject, about 0.55 s for Serguei's heal; a sampling does the same for as long as it drains):
+- **The light.** The player's `ActionPoint/Light` is switched on, tinted by the syringe: a point light of intensity 8, range 1, culling mask everything.
+  - Under onepass, a lit sprite with a point light among its first four draws the per-pixel lighting over its whole area: 39 cycles a pixel against about 5.
+  - Measured with `-mrb-heal-test`'s `reach`: the light's sphere touches 1.0-1.6 screens of background sprites in Level 1-2 that no other light reaches. In 2-2, 5-2, 7-3 and 8-1 other lights already reach them (`new_fill` 0-0.15).
+- **The pulse.** `CameraZoom.Pulse(player)` at the injection: a zoom with SunshaftEffect (5 passes at half size), Blur, FisheyeEffect and, where a scene has it, LoFiPalette, for about 0.22 s.
+  - The sun shafts turn on the camera's depth texture, and nothing turns it off (`-mrb-gpu-depth game`). So every frame after the first heal of a scene renders one.
+- **Nothing else.** No particles, no change of time scale, no shader swap.
+
+**Where the time went** (build `mrb-vita-20261129-0638-aed6cdf0`; `-mrb-heal-test 8`: every 8 s player 1 heals by the game's own LaunchInject, logging the frames of each phase; median per heal, bot, uncapped):
+
+| Level 1-1, the pulse's frames | frames | mean ms | worst ms |
+|---|--:|--:|--:|
+| the game's pulse (`-mrb-gpu-heal game`) | 5 | 90 | 282 |
+| without sun shafts (`lite`) | 10 | 39 | 237 |
+| `lite`, Blur kept off (`-mrb-disable-fx Blur`) | 10 | 28 | 154 |
+| `lite`, Fisheye kept off | 10 | 30 | 158 |
+| `lite`, both kept off | 13 | 16.8 | 21 |
+
+- **The stall.** The light's phase runs at 16.7 ms in 1-1 either way. The stall is the image effects' render textures.
+  - With `-mrb-gpu-bcg auto` (the default), the camera has no image effect between bursts and draws straight to the screen.
+  - A burst makes it render into a temporary texture, and each effect after the first needs one more. Unity's pool frees them a few frames after the burst.
+  - So every burst created them again, which costs about 150 ms for the first and 80 ms for the next on the console (CDRAM is full: 0-2 MB free).
+  - The same goes for every other burst: explosions and mortars (`Pulse(null)`), each fatality's Blur, a death's Grayscale, Berserk.
+- **The light** costs little on the console: in 1-2, `lite` against `shafts` (the light on every layer) gives 17.0 against 21.4 ms during the light (`heal-ab2`).
+
+**The switches** (`-mrb-gpu-*`, live through lights.txt like the others):
+- `-mrb-gpu-keep-rt on|game` (PS Vita default on).
+  - Every frame, each render texture descriptor seen in use is taken from Unity's pool and given back. That counts as a use, so the textures stay; nothing is drawn.
+  - **Learning.** Every frame it checks which image effects the main camera has enabled.
+    - When that set changes to one not learned yet, it reads the temporary textures on the set's next two frames, from `Resources.FindObjectsOfTypeAll<RenderTexture>()` (names `ImageEffects Temp` and `TempBuffer`). The set counts as learned at the first read, so a set that lasts one frame is read only once.
+    - A set that is always on costs those two reads once: BrightnessContrastGamma with GAMMA off 100, or AnalogTV with the CRT option. The pulse on top of it is a set of its own, learned at its first burst.
+    - Reading stops at 6 descriptors or 32 sets. Each read logs its time: 0.4-13 ms on the PC and in Vita3K, 9-25 ms on the console (two reads per new set, so two to six a run).
+    - The first burst of each new set still creates its textures.
+  - **Resolution changes.** When the camera's render size changes (`-mrb-gpu-res`, live or not), it lets go of everything and learns again. It doesn't relearn the descriptors it just let go, which the pool still holds for a few frames.
+    - Checked in Vita3K: native, then 0.75 (720x405 learned), then native (960x540 learned, no stale 720x405).
+  - **Only in a running level.** It takes and gives back the textures only from 1 s after a level's play began (`PerfFind.LevelEpoch`, at `GameManager.InitStart`), while that scene stays active. A checkpoint restart in the same scene keeps them.
+    - In the Menu and during loads it lets go (`MRB_GPU keep-rt let go`), so the pool frees them.
+  - **Loads.** A level load empties Unity's pool anyway, and `GetTemporary` then hands back textures with no memory until they are first drawn into, which would be the next burst.
+    - So when holding starts in the next level, each kept texture whose memory is gone is made again (`RenderTexture.Create`): 0.3-0.8 ms for two to four (`MRB_GPU keep-rt made`).
+    - Without that (build `0950-5d5cff62`), the first heal after a load still stalled: 211 ms in 8-1 reached from 1-1 (`heal-m-on`).
+    - Build `1029-96b994ae` made them again in the Loading scene, which held about 15 MB through the load's low point and the Menu. Build `1125-f1360bdf` waits for the level.
+  - **Memory.** At most 6 descriptors and 12 MB by its own count: the format's bytes per pixel (4 for ARGB32), plus 4 for a 24-bit depth buffer.
+    - The console learns five: 960x540 with depth 24, 960x540 twice, 480x270 (the sun shafts, under `game`) and 240x135 (Blur). That counts 8.5 MB; under `lite` it is four, 8.0 MB.
+    - **The console's render targets take more than that count.** Once they are learned, free main memory reads about 15 MB lower and free CDRAM 2 MB lower: in 1-1 165 MB with it against 179 MB without, in 8-1 140 against 155 (`heal-m-on`/`heal-m-off`).
+    - **They are held only while a level runs.** Loads and the Menu get the memory back. Build `1125-f1360bdf`, the same hold, keep-rt on against off (`heal-m-on3`/`heal-m-off3`):
+      - the end of the 8-1 load, its low point: 156.0 against 156.0 MB free main, CDRAM 0 both;
+      - the Menu's: 178 against 179 MB;
+      - in 8-1's play, the lowest heartbeat: 140 against 140 MB (without it, each burst takes the memory for its frames).
+    - Build `1029-96b994ae`, which held them through loads, read 140 against 155 MB at the end of the same load.
+- `-mrb-gpu-heal game|light|shafts|lite|off` (PS Vita default `lite`).
+  - `light`: the light reaches only `-mrb-gpu-heal-layers` (default `Body`; `!Background` means every layer but Background). It is set on each player's light as its culling mask, and the game's own mask comes back with `game`.
+  - `shafts`: a player's pulse runs without its player, like the game's own pulse for explosions: no sun shafts and no depth texture after it. Zoom, blur, fisheye and palette stay.
+    - This takes in the Moscow Mule fatality (`Character.Fatality`: `Pulse(player, hard: true)` with that syringe), the game's biggest sun-shaft moment. It loses its rays too.
+    - Keeping them there would bring back the depth texture for the rest of the level. Turning it off again after that pulse is what `-mrb-gpu-depth auto` does, which is still unchecked on the console after a suspected use-after-free (docs/loading.md, "Texture lifetimes"). So `lite` drops them there as well.
+    - Nekro's ending (8-5/8-6) turns its sun shafts on without `Pulse` and keeps them.
+  - `lite`: both. `off`: no light at all, for measuring.
+  - Under `game` the hook costs one static read per pulse.
+
+**On the console**, first round (build `mrb-vita-20261129-0754-706c3493`, installed 07:59-08:12; each heal's pulse frames, the first heal of each run left out).
+In this build keep-rt read the textures in every frame with an effect on, and the heal test listed them at the pulse's peak; both searches fell inside the measured pulse frames:
+
+| Level | setting | mean ms | worst ms |
+|---|---|--:|--:|
+| 1-1 | `game` heal, keep-rt off (as the playtest build) | 90 | 285 |
+| 1-1 | `lite`, keep-rt off | 40 | 239 |
+| 1-1 | `game` heal, keep-rt on | 41 | 45-51 |
+| 1-1 | **`lite`, keep-rt on (default)** | **36** | **36-45** |
+| 7-3 | `game` heal, keep-rt on | 66 | 88-122 |
+| 7-3 | **`lite`, keep-rt on** | **45** | **41-57** |
+| 1-2 | `game` heal, keep-rt on | 55 | 61-63 |
+| 1-2 | **`lite`, keep-rt on** | **45** | **43-54** |
+
+**On the console, after the review** (master with #23; keep-rt learning per set, two reads; the textures made again after loads; levels loaded from the menu):
+
+| Level | setting | build | mean ms | worst ms |
+|---|---|---|--:|--:|
+| 1-1 | **`lite`, keep-rt on (default)** | `0950-5d5cff62` (`heal-s1`) | **18.9** | **29-36** |
+| 1-1 | **`lite`, keep-rt on (default)** | `1029-96b994ae` (`heal-s3`) | **18.7** | **25-37** |
+| 1-1 | `game` heal, keep-rt on | `0950` / `1029` | 49 / 44 | 40-71 / 40-50 |
+| 7-3 | **`lite`, keep-rt on** | `0950` (`heal-s2`) | 33 | 37-56 |
+| 7-3 | `game` heal, keep-rt on | `0950` | 63 | 92-119 |
+| 8-1, the first heal after the load from 1-1 | `lite`, keep-rt on | `0950` / `1029` / **`1125`** | 56 / 24.5 / **29.0** | 211 / 36 / **35** |
+| 8-1, the first heal after the load from 1-1 | `lite`, keep-rt off | `1125` (`heal-m-off3`) | 62.3 | 275 |
+| 8-1, the heals after | **`lite`, keep-rt on** | `1125` | **29** | **36-39** |
+| 1-1 | `lite`, keep-rt off (`-mrb-gpu-keep-rt game`) | `0950` (`heal-m-off`) | 35 | 213-229 |
+
+- **A heal now costs 10-12 frames of about 19 ms in 1-1,** against one frame of 240-300 ms. In 7-3, whose frames are already about 26-30 ms, it is 8 frames of about 33 ms.
+- **What is left** is the effects' own passes (Blur, Fisheye and the camera's copy) and, under `game`, the sun shafts.
+- **Learning still costs one stall per set.** The first burst after boot is still 204-234 ms while keep-rt learns, and so is the first burst of each new set of effects (`game`'s pulse with sun shafts: 113-134 ms).
+- **No problems.** No exception and no new crash dump in `heal-ab1`-`4`, `heal-fx-*`, `heal-k1`-`4`, `heal-s1`-`3` or `heal-m-*`.
+
+**Look.** Same-moment pairs in Vita3K: left `game`, right `lite`.
+- `docs/img/heal/12-light-game-vs-lite.jpg`: the green glow at the syringe stays on the characters. A faint halo on the floor behind is lost; 0.04-0.29% of the pixels differ by more than 16 levels.
+- `docs/img/heal/12-pulse-game-vs-lite.jpg`: the sun shafts' soft glow around the hand is gone; 0.8-1.1% of the pixels differ.
+- The PC copy gives the same: 0.04-0.12% during the light, 0.2-1.9% at the pulse's peak (`work/healpc/cmp/`).
+
+**Tools.**
+- `-mrb-heal-test <s>` (`-mrb-heal-test-b <mode>` for every second heal, `-mrb-heal-hold <s>` for same-moment pictures) logs `MRB_HEAL n= mode= before= light= pulse= after= pulse_at_s= light_on_s= reach= reach_fill= new_fill= fx= rts= depth=`.
+- In Vita3K the holds are photographed from outside (`work/healpc/scripts/v3k-holds.sh`; a retitled VPK, MRBE00001, so other sessions' MRBV00001 install stays).
+- **Runs.** `work/perf/runs/heal-ab1`-`4`, `heal-fx-none`, `heal-fx-noblur`, `heal-fx-nofish`, `heal-k1`-`4`, `heal-s1`-`3`, `heal-m-on`, `heal-m-off`, `heal-m-on2`, `heal-m-on3`, `heal-m-off3`; installs logged in `work/healpc/console*.log`.
+- **Vita3K** (MRBE00001, instance 35):
+  - `heal-r4`/`heal-r5`: `-mrb-gpu-res 0.75` and back, live.
+  - `heal-sw7`: a sweep 1-1 -> 1-2 on `1029`, the textures made again in the Loading scene.
+  - `heal-sw8`: the same on `1125`. They are let go when the Loading scene starts and made again 1 s after 1-2's start; heals there run at 16.6-19.7 ms.
+
 ## Empty registries after a level change (2026-11-29, console .151)
 
 The user's playtest (build `mrb-vita-20261129-0319-a5c57f70.vpk`, master ede51ff) dropped from 60 to about 48 fps after a death and stayed there.

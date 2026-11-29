@@ -40,6 +40,11 @@ namespace MrbCompat
             }
         }
 
+        internal static bool IsEffect(Type type)
+        {
+            return IsImageEffect(type);
+        }
+
         static bool IsImageEffect(Type type)
         {
             bool yes;

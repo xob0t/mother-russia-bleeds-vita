@@ -16,6 +16,11 @@ using UnityEngine;
 //   -mrb-gpu-berserk game|merged|lite             (PerfGpuBerserk.cs; PS Vita default merged)
 //        Berserk's GlitchEffect + ColorCorrectionRamp + LensDistortionBlur as one pass: merged (3 blur taps), lite (no
 //        blur, one tap), game (the game's three passes)
+//   -mrb-gpu-heal game|light|shafts|lite|off   (PerfGpuHeal.cs; docs/perf.md, "The syringe's light and pulse"; PS Vita default lite)
+//        an injection's light reaches only -mrb-gpu-heal-layers (light; default Body), a player's pulse without its sun
+//        shafts (shafts), both (lite), or no light (off); game: the game's
+//   -mrb-gpu-keep-rt on|game                   (PerfGpuKeepRt.cs; PS Vita default on) the image effects' temporary render textures kept in
+//        Unity's pool between bursts (each burst created them again: 150-235 ms frames on the PS Vita)
 //   -mrb-gpu-depth game|auto
 //        auto: SunshaftEffect sets the camera's depthTextureMode to Depth when it first runs (a
 //        Moscow Mule fatality, Nekro's ending) and nothing clears it, so from then on every frame renders a depth
@@ -59,6 +64,8 @@ namespace MrbCompat
         {
             public string bcg = "game", depth = "game";
             public string berserk = "game";  // PerfGpuBerserk.cs
+            public string heal = "game", healLayers;  // PerfGpuHeal.cs
+            public string keepRt = "game";  // PerfGpuKeepRt.cs
             public float scale = 1f;
             public int width, height;  // explicit render size, or 0 for scale
             public bool pixel;  // scale from the camera's default size
@@ -77,7 +84,7 @@ namespace MrbCompat
 
             public string Describe()
             {
-                return "bcg=" + bcg + " depth=" + depth + " berserk=" + berserk + " res=" + (pixel ? "pixel" : width > 0 ? width + "x" + height : scale < 0.999f ? scale.ToString(Inv) : "native") +
+                return "bcg=" + bcg + " depth=" + depth + " berserk=" + berserk + " heal=" + heal + (healLayers != null ? " heal_layers=" + healLayers : "") + " keep_rt=" + keepRt + " res=" + (pixel ? "pixel" : width > 0 ? width + "x" + height : scale < 0.999f ? scale.ToString(Inv) : "native") +
                        (Scaled ? " filter=" + filter : "") + " particles=" + particles.ToString(Inv) +
                        (particleNames != null ? " particle_names=" + string.Join(",", particleNames) : "") +
                        (hide != null ? " hide=" + string.Join(",", hide) : "") +
@@ -95,6 +102,11 @@ namespace MrbCompat
                 s.bcg = "auto";
                 // Berserk's three camera effects as one pass (PerfGpuBerserk.cs, docs/gpu.md).
                 s.berserk = "merged";
+                // An injection's or a sampling's light on the characters only, and a player's pulse without sun shafts
+                // (PerfGpuHeal.cs; docs/perf.md, "The syringe's light and pulse").
+                s.heal = "lite";
+                // The image effects' render textures kept between bursts: each burst made them again (150-235 ms).
+                s.keepRt = "on";
                 // depth stays the game's: suspected use-after-free (docs/loading.md, "Texture lifetimes"). Clearing
                 // Depth releases the camera's depth texture; when the game enables SunshaftEffect again, its
                 // OnRenderImage sets Depth only after that frame's camera has rendered, and its composite samples
@@ -105,6 +117,9 @@ namespace MrbCompat
             if ((v = Value(words, "-mrb-gpu-depth")) != null) s.depth = v.ToLowerInvariant();
             if ((v = Value(words, "-mrb-gpu-berserk")) != null) s.berserk = v.ToLowerInvariant();
             if (s.berserk != "game" && s.berserk != "merged" && s.berserk != "lite") s.berserk = "game";
+            if ((v = Value(words, "-mrb-gpu-heal")) != null) s.heal = PerfGpuHeal.Normal(v);
+            if ((v = Value(words, "-mrb-gpu-heal-layers")) != null) s.healLayers = v;
+            if ((v = Value(words, "-mrb-gpu-keep-rt")) != null) s.keepRt = v.ToLowerInvariant() == "on" ? "on" : "game";
             if ((v = Value(words, "-mrb-gpu-res")) != null)
             {
                 v = v.ToLowerInvariant();
@@ -193,6 +208,7 @@ namespace MrbCompat
                 holder.hideFlags = HideFlags.HideAndDontSave;
                 DontDestroyOnLoad(holder);
                 instance = holder.AddComponent<PerfGpu>();
+                PerfGpuHeal.InstallTest();
             }
             catch (Exception exception)
             {
@@ -380,6 +396,8 @@ namespace MrbCompat
             }
             PerfGpuRes.Update(settings);
             PerfGpuBerserk.FrameEnd();
+            PerfGpuHeal.Tick(now);
+            PerfGpuKeepRt.Tick(now);
             PerfGpuOverdraw.Update(this, settings);
             if (settings.probe > 0f && now >= nextProbe)
             {
@@ -429,6 +447,8 @@ namespace MrbCompat
             ScaleParticles();
             Hide();
             PerfGpuBerserk.Apply(settings);
+            PerfGpuHeal.Apply(settings);
+            PerfGpuKeepRt.Apply(settings);
             Log(why);
         }
 
