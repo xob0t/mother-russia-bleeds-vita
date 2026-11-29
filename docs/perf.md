@@ -1330,8 +1330,9 @@ The same fault made the 11-29 sweep's NullReferenceException storms in 7-3 and 8
 - The 11-29 sweep's "not in Vita3K" only meant that its Vita3K check loaded 7-3 and 8-1 from the menu. In Vita3K, `-mrb-sweep 200 -mrb-sweep-list 5-3,1-1 -mrb-autoplay -mrb-god` breaks the playtest build every time at the 5-4 → menu load.
 
 **The fix** (PerfSpawn.cs):
-- A root whose name can't be read is not kept. The log names the component that led to it.
-- A kept root whose `GetComponentsInChildren` throws is dropped.
+- A root is stale when its instance id reads 0. That is a managed field, never 0 for a live object, so it can be read without a native call.
+- A stale or unreadable root is not kept. The log names the component that led to it.
+- A kept root that turns stale, or whose `GetComponentsInChildren` throws, is dropped. The set compares roots by reference: Unity hashes an Object by its id, and a stale root's id has changed since it went in.
 - A component whose GameObject can't be read is skipped.
 - Each of these logs an `MRB_SCANS` line.
 - A collect that throws anyway is tried again a second later, instead of leaving the registry empty for the scene.
@@ -1359,7 +1360,7 @@ The same fault made the 11-29 sweep's NullReferenceException storms in 7-3 and 8
 | 3-2 | 30.1 (20.3) | **59.9** (56.3) | 32.8 |
 | exceptions in the run | 290 | **0** | thousands |
 
-- The fixed run logged `MRB_SCANS dropped a kept root that can no longer be read: id 0` five times at the 5-4 → menu load (one per registry), then nothing.
+- In the fixed run (build 7f963154) the registries recovered, but the stale root wasn't really removed: the set hashed it by its id, which had changed to 0. `dropped a kept root ... id 0` repeats at the next five collects of the 5-4 → menu load (`rs3-fix-sweep/pull/log.txt`). The lines stop with the log cap (10) not reached, so by then the wrapper read as null and the null test removed it. Each of those collects called `GetComponentsInChildren` on the dead wrapper and caught the throw. That could have crashed once the memory was reused. Fixed after review (reference comparer, the id-0 test first; Vita3K check below).
 - 7-3 and 8-1 are back where the registries work had left them (43.3 and 46.4 in `s4-sweep`, 2026-11-28). 3-2 holds 60.
 - The playtest's 3-2 after the death (44-48 fps standing still, broken) and the reload test on the same build (59.9, healthy) agree with this.
 - The bot's fights differ between runs, so the rows compare like for like only roughly. The scale of the difference (+25 fps in 7-3 and 8-1) is far outside that.

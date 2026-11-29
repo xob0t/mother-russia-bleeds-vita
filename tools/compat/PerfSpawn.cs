@@ -217,7 +217,8 @@ namespace MrbCompat
                 }
                 catch (Exception exception)
                 {
-                    // Not left empty for the rest of the scene: collected again in a second (what was kept so far stays).
+                    // Not left empty for the rest of the scene: collected again in a second. Until then the registry
+                    // holds only what the game makes (Collect cleared it before it threw).
                     signature = int.MinValue;
                     retryAt = Time.realtimeSinceStartup + 1f;
                     if (failuresLogged++ < 5) Debug.Log("MRB_SCANS collect " + type.Name + " failed, again in 1 s: " + exception);
@@ -284,7 +285,22 @@ namespace MrbCompat
         // list8 levels, which collect again each frame until one succeeds, threw every frame (docs/perf.md, "Empty
         // registries after a level change"). Such a root is skipped or dropped and reported (MRB_SCANS), a component that
         // can't be read is skipped, and a collect that fails anyway is tried again a second later.
-        static readonly HashSet<Transform> keptRoots = new HashSet<Transform>();
+        // By reference: UnityEngine.Object hashes by its instance id, and a stale root's id has turned to 0 by the time
+        // it is dropped, so a HashSet with Unity's own equality looked in the wrong bucket and never removed it.
+        static readonly HashSet<Transform> keptRoots = new HashSet<Transform>(new ByReference());
+
+        sealed class ByReference : IEqualityComparer<Transform>
+        {
+            public bool Equals(Transform a, Transform b) { return ReferenceEquals(a, b); }
+            public int GetHashCode(Transform t) { return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(t); }
+        }
+
+        // A stale wrapper: its instance id (a managed field, never 0 for a live object) has turned to 0. Tested before any
+        // native call on it: `== null` only looks at the cached pointer, and the native object behind it may be gone.
+        static bool Stale(Transform t)
+        {
+            return t.GetInstanceID() == 0;
+        }
         // Each root's name and id when it was kept, by reference: the stale one's id reads 0 by the time it is dropped.
         static readonly List<KeyValuePair<Transform, string>> keptNames = new List<KeyValuePair<Transform, string>>();
         static readonly List<Transform> staleRoots = new List<Transform>();
@@ -348,7 +364,11 @@ namespace MrbCompat
                     continue;
                 }
                 string rootName;
-                try { rootName = root.name + " (" + root.GetInstanceID() + ")"; }
+                try
+                {
+                    if (Stale(root)) throw new NullReferenceException();
+                    rootName = root.name + " (" + root.GetInstanceID() + ")";
+                }
                 catch (Exception)
                 {
                     // Seen on the way out of a level: the root of an object kept over loads answers as a Transform
@@ -370,6 +390,11 @@ namespace MrbCompat
             foreach (Transform root in keptRoots)
             {
                 Component[] parts;
+                if (Stale(root))
+                {
+                    staleRoots.Add(root);
+                    continue;
+                }
                 try { parts = root.GetComponentsInChildren(type, true); }
                 catch (Exception)
                 {
@@ -381,7 +406,7 @@ namespace MrbCompat
             }
             if (staleRoots.Count > 0)
             {
-                keptRoots.RemoveWhere(t => staleRoots.Exists(s => ReferenceEquals(s, t)));
+                foreach (Transform root in staleRoots) keptRoots.Remove(root);  // (by reference, above)
                 foreach (Transform root in staleRoots)
                 {
                     StaleRoots++;
