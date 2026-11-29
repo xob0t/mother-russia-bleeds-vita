@@ -19,8 +19,8 @@ using UnityEngine;
 //                               answered 0 without casting when no such collider's box is near the line
 //                               (PerfCrowdWall.cs). Same answers. PS Vita default on.
 //   -mrb-anim-batch <n>|game    an idle character's Animator runs in the engine's batched update one frame in n, its
-//                               speed raised for that frame by the time it missed (PerfPhysicsCrowd.BatchLate). PS Vita
-//                               default 4.
+//                               speed raised for that frame by the time it missed (PerfPhysicsCrowd.BatchLate). Default
+//                               game everywhere: on the console it cost 2-4 fps in 5-5 (docs/perf.md, Crowds round 3).
 //   -mrb-enemy-count cache|game GameManager's enemy count finds each character's Enemy once, not with a walk of its
 //                               hierarchy at every count (PerfCrowdEnemies.cs). Same answers. PS Vita default cache.
 //   -mrb-crowd-sleep <s>        measurement: every s seconds MRB_CROWD sleep, the 2D rigidbodies asleep by owner
@@ -136,7 +136,7 @@ namespace MrbCompat
             if (shadows != null) s.Shadows = shadows;
             string wall = Value(words, "-mrb-wall-cast") ?? (start ? (vita ? "on" : "game") : null);
             if (wall != null) s.WallCast = wall == "on" || wall == "check" ? wall : "game";
-            string batch = Value(words, "-mrb-anim-batch") ?? (start ? (vita ? "4" : "game") : null);
+            string batch = Value(words, "-mrb-anim-batch") ?? (start ? "game" : null);
             if (batch != null) s.AnimBatch = int.TryParse(batch, out n) && n > 1 ? n : 0;
             string count = Value(words, "-mrb-enemy-count") ?? (start ? (vita ? "cache" : "game") : null);
             if (count != null) s.EnemyCount = count == "cache" ? "cache" : "game";
