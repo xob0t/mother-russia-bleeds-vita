@@ -276,13 +276,14 @@ namespace MrbCompat
         // `_Soundbank` after the first load, in Vita3K, `-mrb-scans check`), like an asset. Those come from
         // FindObjectsOfType instead (the active ones, which leaves out assets), and from the hierarchies under their
         // roots (their inactive children). The roots seen are kept for every type.
-        // A kept root can go stale: on the console (never in Vita3K) one stopped answering after a death's reload or a
-        // load after a level-to-level change, while `root == null` stayed false. Every call on it threw a
-        // NullReferenceException without a message, so every collect of every type stopped there for the rest of the
-        // session: the registries stayed empty (no HUD overlay, UI Animators running, the neutral
-        // BrightnessContrastGamma pass on, no lights for PerfLights), and the list8 levels, which collect again each
-        // frame until one succeeds, threw every frame (docs/perf.md, "A death's reload left the registries empty").
-        // Such a root is dropped and reported once (MRB_SCANS), and a component that can't be read is skipped.
+        // A kept root can be unreadable: on a load after a level the game left for the next by itself (5-3 into 5-4, then
+        // the menu; 3-1 into 3-2, then a death's reload), `transform.root` of an object kept over loads gave a Transform
+        // with instance id 0 that isn't == null but throws a NullReferenceException (no message) on every call. Kept, it
+        // made every collect of every type throw for the rest of the session: the registries stayed empty (no HUD
+        // overlay, UI Animators running, the neutral BrightnessContrastGamma pass on, no lights for PerfLights), and the
+        // list8 levels, which collect again each frame until one succeeds, threw every frame (docs/perf.md, "Empty
+        // registries after a level change"). Such a root is skipped or dropped and reported (MRB_SCANS), a component that
+        // can't be read is skipped, and a collect that fails anyway is tried again a second later.
         static readonly HashSet<Transform> keptRoots = new HashSet<Transform>();
         static readonly Dictionary<int, string> keptNames = new Dictionary<int, string>();  // at the time each root was kept
         static readonly List<Transform> staleRoots = new List<Transform>();
@@ -345,13 +346,22 @@ namespace MrbCompat
                     SkipUnreadable(c, "its root");
                     continue;
                 }
+                string rootName;
+                try { rootName = root.name + " (" + root.GetInstanceID() + ")"; }
+                catch (Exception)
+                {
+                    // Seen on the way out of a level: the root of an object kept over loads answers as a Transform
+                    // with instance id 0 that throws on every call. Not kept; named by the component that led to it.
+                    string via;
+                    try { via = c.GetType().Name + " on " + c.name; }
+                    catch (Exception) { via = c.GetType().Name + " " + c.GetInstanceID(); }
+                    SkipUnreadable(c, "its root, id " + root.GetInstanceID() + ", via " + via);
+                    continue;
+                }
                 if (keptRoots.Add(root))
                 {
-                    string name;
-                    try { name = root.name + " (" + root.GetInstanceID() + ")"; }
-                    catch (Exception) { name = "id " + root.GetInstanceID(); }
                     if (keptNames.Count > 256) keptNames.Clear();
-                    keptNames[root.GetInstanceID()] = name;
+                    keptNames[root.GetInstanceID()] = rootName;
                 }
             }
             keptRoots.RemoveWhere(t => t == null);
