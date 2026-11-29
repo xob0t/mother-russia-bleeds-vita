@@ -26,7 +26,12 @@ using UnityEngine;
 // a few frames, then frees them). MRB_GPU keep-rt lines: each read (ms, textures found), each
 // learned descriptor with the bytes kept (by format: 4 bytes a pixel for ARGB32, 4 more for a 24-bit depth buffer),
 // each forget.
-// The memory stays taken from the first burst on, through level loads: at most MaxKept descriptors and MaxBytes.
+// A level load empties Unity's pool; GetTemporary then hands back textures without memory (made at first use, which
+// would be the next burst's stall), so each one is made again (RenderTexture.Create) in the first frame after the
+// load emptied the pool: MRB_GPU keep-rt made <n> textures again in <ms> (scene, free memory).
+// The memory stays taken from the first burst on, and through level loads from that point: at most MaxKept
+// descriptors and MaxBytes by the count above; the console's render targets take more than their pixels (about 15 MB
+// of main memory and 2 MB of CDRAM for the 8.5 MB counted, docs/perf.md).
 // game: the game's (the pool frees them). Off the PS Vita nothing runs unless asked.
 namespace MrbCompat
 {
@@ -117,13 +122,23 @@ namespace MrbCompat
                 }
             }
             if (kept.Count == 0) return;
+            int created = 0;
+            long start = 0;
             try
             {
                 // All taken before any is given back, so two of one descriptor stay two.
                 for (int i = 0; i < kept.Count; i++)
                 {
                     Desc d = kept[i];
-                    taken.Add(RenderTexture.GetTemporary(d.width, d.height, d.depth, d.format, d.readWrite, d.aa));
+                    RenderTexture rt = RenderTexture.GetTemporary(d.width, d.height, d.depth, d.format, d.readWrite, d.aa);
+                    taken.Add(rt);
+                    // A level load empties the pool, and GetTemporary gives a texture without its memory until it is
+                    // first drawn into: the next burst would make it then. So it is made here, in the load.
+                    if (!rt.IsCreated())
+                    {
+                        if (created++ == 0) start = System.Diagnostics.Stopwatch.GetTimestamp();
+                        rt.Create();
+                    }
                 }
             }
             finally
@@ -131,6 +146,10 @@ namespace MrbCompat
                 foreach (RenderTexture rt in taken) RenderTexture.ReleaseTemporary(rt);
                 taken.Clear();
             }
+            if (created > 0)
+                Debug.Log("MRB_GPU keep-rt made " + created + " textures again in " +
+                          ((System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("F1", CultureInfo.InvariantCulture) +
+                          " ms (scene " + PerfGpu.SceneName() + ", free main " + DiagHeartbeat.Mb(DiagHeartbeat.Free(0)) + " MB, CDRAM " + DiagHeartbeat.Mb(DiagHeartbeat.Free(1)) + " MB)");
         }
 
         static void Forget(Camera main)
