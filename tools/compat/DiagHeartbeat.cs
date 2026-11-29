@@ -113,6 +113,7 @@ namespace MrbCompat
                 Application.targetFrameRate = fps;
             }
             Guard("phases", DiagPhases.Install);
+            Guard("exc-trace", DiagThrown.Install);
             Guard("levels", DiagLevels.Install);
             Guard("shots", DiagShots.Install);
             Guard("scene", DiagScene.Install);
@@ -221,6 +222,7 @@ namespace MrbCompat
             DiagLevels.Update();
             DiagShots.Update();
             DiagAutoplay.Update();
+            DiagThrown.Flush();
             DiagScene.Update();
             DiagPivot.Update();
             if (quitAfter > 0f && t - started >= quitAfter)

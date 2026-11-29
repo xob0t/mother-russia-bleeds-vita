@@ -401,7 +401,40 @@ partial class MrbRewriter
                              Instruction.Create(OpCodes.Ldstr, "Enemy.ManageAI no player_target_script"),
                              Instruction.Create(OpCodes.Call, CompatMethod(module, "Guards", "Hit")), Instruction.Create(OpCodes.Ret), carryOn);
         Count("guards Enemy.ManageAI", 1);
-        return 2;
+
+        // collider.transform.parent.GetComponentInChildren<T>() of a hit collider with no parent (Guards.InParent): in
+        // Player.DetectTarget (the bot's look ahead, every frame it has no target) and Character.Punch's coroutine.
+        TypeDefinition player = GameType(module, "Player"), character = GameType(module, "Character");
+        if (player == null || character == null) return 0;
+        MethodDefinition inParent = compat["MrbCompat.Guards"].Methods.Single(m => m.Name == "InParent");
+        var parentSites = new List<KeyValuePair<string, MethodDefinition>>
+        {
+            new KeyValuePair<string, MethodDefinition>("Player.DetectTarget", player.Methods.Single(m => m.Name == "DetectTarget" && m.Parameters.Count == 0)),
+        };
+        foreach (TypeDefinition nested in character.NestedTypes.Where(t => t.Name.StartsWith("<Punch>c__Iterator")))
+            parentSites.Add(new KeyValuePair<string, MethodDefinition>("Character.Punch", nested.Methods.Single(m => m.Name == "MoveNext")));
+        if (parentSites.Count != 2) throw new InvalidOperationException("Character.Punch: " + (parentSites.Count - 1) + " coroutines, not 1");
+        foreach (KeyValuePair<string, MethodDefinition> site in parentSites)
+        {
+            int n = 0;
+            foreach (Instruction call in site.Value.Body.Instructions.ToArray())
+            {
+                var generic = call.Operand as GenericInstanceMethod;
+                if (generic == null || generic.Name != "GetComponentInChildren" || generic.Parameters.Count != 0 || generic.DeclaringType.FullName != "UnityEngine.Component" ||
+                    !Calls(call.Previous, "UnityEngine.Transform", "get_parent"))
+                    continue;
+                var guarded = new GenericInstanceMethod(module.ImportReference(inParent));
+                guarded.GenericArguments.Add(generic.GenericArguments[0]);
+                call.Previous.OpCode = OpCodes.Ldstr;  // in place: a branch to the get_parent call still lands here
+                call.Previous.Operand = site.Key;
+                call.OpCode = OpCodes.Call;
+                call.Operand = guarded;
+                n++;
+            }
+            if (n != 2) throw new InvalidOperationException(site.Key + ": " + n + " transform.parent.GetComponentInChildren calls, not 2");
+            Count("guards " + site.Key + " parentless hits", n);
+        }
+        return 4;
     }
 
     // ---- characters on demand ------------------------------------------------------------------------------

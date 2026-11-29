@@ -171,6 +171,52 @@ partial class MrbRewriter
         return lines.Count;
     }
 
+    // -mrb-exc-trace (DiagThrown): in a measurement build only (MRB_EXC_TRACE=1 in the rewriter's environment), every
+    // method with a body of the game's own types, property accessors and static constructors left out, becomes
+    //   if (DiagThrownGate.On) DiagThrown.Enter(id); ...  and before each ret  if (DiagThrownGate.On) DiagThrown.Exit(id);
+    // with ids unique across the assemblies; each assembly gets a class MrbDiagTraceNames whose static Names() lists
+    // "id Type.Method". After TimeUpdateRoots, so it is outermost.
+    static int nextTraceId;
+
+    static int TraceGameCalls(ModuleDefinition module)
+    {
+        if (Environment.GetEnvironmentVariable("MRB_EXC_TRACE") != "1")
+        {
+            Count("exc trace: not added (MRB_EXC_TRACE unset)", 1);
+            if (module.Assembly.Name.Name == Game) report.Add("exc trace: not added (set MRB_EXC_TRACE=1 for a measurement build)");
+            return 1;
+        }
+        if (module.GetType("MrbDiagTraceNames") != null) throw new InvalidOperationException("MrbDiagTraceNames is already there");
+        TypeDefinition gateType;
+        if (!compat.TryGetValue("MrbCompat.DiagThrownGate", out gateType)) throw new InvalidOperationException("MrbCompat has no DiagThrownGate");
+        if (gateType.Methods.Any(m => m.IsConstructor && m.IsStatic)) throw new InvalidOperationException("DiagThrownGate has a static constructor");
+        FieldReference gate = module.ImportReference(gateType.Fields.Single(f => f.Name == "On"));
+        MethodReference enter = CompatMethod(module, "DiagThrown", "Enter"), exit = CompatMethod(module, "DiagThrown", "Exit");
+        var lines = new List<string>();
+        foreach (TypeDefinition type in AllTypes(module.Types).Where(t => !t.Name.StartsWith("Mrb") && t.Name != "<Module>").ToArray())
+            foreach (MethodDefinition method in type.Methods.Where(m => m.HasBody && !m.IsGetter && !m.IsSetter && !(m.IsConstructor && m.IsStatic)).ToArray())
+            {
+                int id = nextTraceId++;
+                lines.Add(id + " " + type.FullName.Replace('/', '+') + "." + method.Name);
+                Instruction first = method.Body.Instructions[0];
+                Prepend(method, Instruction.Create(OpCodes.Ldsfld, gate), Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ldc_I4, id), Instruction.Create(OpCodes.Call, enter));
+                foreach (Instruction ret in method.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToArray())
+                    InsertBeforeRetarget(method, ret, Instruction.Create(OpCodes.Ldsfld, gate), Instruction.Create(OpCodes.Brfalse, ret),
+                                         Instruction.Create(OpCodes.Ldc_I4, id), Instruction.Create(OpCodes.Call, exit));
+            }
+        var holder = new TypeDefinition("", "MrbDiagTraceNames", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.Class,
+                                         module.TypeSystem.Object);
+        var names = new MethodDefinition("Names", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, module.TypeSystem.String);
+        ILProcessor il = names.Body.GetILProcessor();
+        il.Emit(OpCodes.Ldstr, string.Join("\n", lines.ToArray()));
+        il.Emit(OpCodes.Ret);
+        holder.Methods.Add(names);
+        module.Types.Add(holder);
+        report.Add("exc trace: " + lines.Count + " methods traced in " + module.Assembly.Name.Name);
+        return lines.Count;
+    }
+
     static bool IsBehaviour(TypeDefinition type)
     {
         try
