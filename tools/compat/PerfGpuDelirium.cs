@@ -7,7 +7,7 @@ using UnityEngine;
 // Delirium (Levels 5-3 and 8-2) turns on two of Colorful's image effects on the main camera for its whole sequence:
 // Grayscale (Amount 0.5) and Wiggle (Complex mode, Frequency 12). Wiggle's Complex pass costs 142 cycles a pixel on the
 // PS Vita: eight sines and cosines per pixel before a dependent texture read, about 20 ms of GPU at 960x540, which
-// kept 5-3 at a flat 30 fps. merged (the PS Vita's default) draws both as one pass over a grid of 48 x 27 cells: the
+// kept 5-3 at a flat 30 fps. merged (the PS Vita's default) draws both as one pass over a grid of 40 x 22 cells: the
 // wave's offset is computed at the grid's vertices and interpolated, so each pixel does one plain texture read and the
 // grayscale mix. pixel: the same single pass, with the offset per pixel as the game computes it (for comparing).
 // game: the game's two passes.
@@ -19,17 +19,19 @@ using UnityEngine;
 // Fisheye, Berserk): the merged pass runs last, so it could not keep their order. Then the game's passes run, and an
 // MRB_GPU delirium line names the effect, once per type.
 // The pass is a SubShader at LOD 100 of the game's Hidden/Colorful/Wiggle (tools/shaders/vita_gpu.py, tag
-// MrbDelirium), chosen with Shader.maximumLOD for that one draw. Nothing is released: the material and the grid are
-// made once and kept.
+// MrbDelirium), chosen with Shader.maximumLOD for that one draw. Nothing is released: the material is made once and
+// kept; the grid is drawn as triangle strips in GL's immediate mode, as Blit draws its quad.
 namespace MrbCompat
 {
     public class PerfGpuDelirium : MonoBehaviour
     {
         public const int MergedLod = 100;
-        public const int DefaultGrid = 48;
+        public const int DefaultGrid = 40;
         static bool registered;
         static string mode = "game";
         static int gridColumns = DefaultGrid;
+        static string testShader;  // -mrb-gpu-delirium-test-shader <name>: test aid, another shader's pass 0 over the grid
+        static bool loggedPass;
         static Type wiggleType, grayType;
         static FieldInfo wiggleShader, wiggleMode, wiggleTimer, wiggleFrequency, wiggleAmplitude;
         static FieldInfo grayRed, grayGreen, grayBlue, grayAmount;
@@ -53,13 +55,9 @@ namespace MrbCompat
         internal static void Apply(PerfGpu.Settings settings)
         {
             mode = settings != null ? settings.delirium : "game";
+            testShader = settings != null ? settings.deliriumTestShader : null;
             int columns = settings != null ? settings.deliriumGrid : DefaultGrid;
-            if (columns != gridColumns)
-            {
-                gridColumns = columns;
-                foreach (Taken t in cameras.Values)
-                    if (t.pass != null) t.pass.grid = null;
-            }
+            gridColumns = columns;
             if (registered) return;
             registered = true;
             Camera.onPreCull += PreCull;
@@ -164,7 +162,7 @@ namespace MrbCompat
                         Debug.Log("MRB_GPU delirium: " + after.GetType().Name + " is on after Wiggle on " + camera.name + "; the game's passes while it is");
                     return;
                 }
-                Shader shader = wiggleShader.GetValue(t.wiggle) as Shader;
+                Shader shader = testShader != null ? Shader.Find(testShader) : wiggleShader.GetValue(t.wiggle) as Shader;
                 if (shader == null) return;
                 if (t.pass == null)
                 {
@@ -233,7 +231,6 @@ namespace MrbCompat
 
         Material material;
         Shader shader;
-        Mesh grid;
         Taken taken;
 
         bool Prepare(Taken t, Shader s)
@@ -245,45 +242,12 @@ namespace MrbCompat
                 material.hideFlags = HideFlags.HideAndDontSave;
             }
             shader = s;
+            if (testShader != null) return true;
             int before = s.maximumLOD;
             s.maximumLOD = MergedLod;
             bool ours = material.GetTag("MrbDelirium", false) == "1";
             s.maximumLOD = before;
             return ours;
-        }
-
-        Mesh Grid()
-        {
-            if (grid != null) return grid;
-            int columns = Mathf.Max(1, gridColumns), rows = Rows(columns);
-            var vertices = new Vector3[(columns + 1) * (rows + 1)];
-            var uvs = new Vector2[vertices.Length];
-            for (int y = 0, i = 0; y <= rows; y++)
-                for (int x = 0; x <= columns; x++, i++)
-                {
-                    float u = (float)x / columns, v = (float)y / rows;
-                    vertices[i] = new Vector3(u, v, 0f);
-                    uvs[i] = new Vector2(u, v);
-                }
-            var triangles = new int[columns * rows * 6];
-            for (int y = 0, k = 0; y < rows; y++)
-                for (int x = 0; x < columns; x++)
-                {
-                    int a = y * (columns + 1) + x, b = a + 1, c = a + columns + 1, d = c + 1;
-                    triangles[k++] = a;
-                    triangles[k++] = c;
-                    triangles[k++] = b;
-                    triangles[k++] = b;
-                    triangles[k++] = c;
-                    triangles[k++] = d;
-                }
-            grid = new Mesh { name = "MrbDeliriumGrid", hideFlags = HideFlags.HideAndDontSave };
-            grid.vertices = vertices;
-            grid.uv = uvs;
-            grid.triangles = triangles;
-            grid.bounds = new Bounds(new Vector3(0.5f, 0.5f, 0f), new Vector3(2f, 2f, 2f));
-            Debug.Log("MRB_GPU delirium grid " + columns + "x" + rows + ": " + vertices.Length + " vertices");
-            return grid;
         }
 
         void OnRenderImage(RenderTexture source, RenderTexture destination)
@@ -312,18 +276,47 @@ namespace MrbCompat
             if (mode == "pixel") material.EnableKeyword("MRB_DELIRIUM_PIXEL");
             else material.DisableKeyword("MRB_DELIRIUM_PIXEL");
             material.SetTexture("_MainTex", source);
-            Mesh mesh = Grid();
 
             int before = shader.maximumLOD;
-            shader.maximumLOD = MergedLod;
+            if (testShader == null) shader.maximumLOD = MergedLod;
+            // As Graphics.Blit draws its quad, in GL's immediate mode: Graphics.DrawMeshNow ignores GL.LoadOrtho and
+            // draws with the camera's matrices (nothing on the screen, on the PC copy and in Vita3K).
             RenderTexture.active = destination;
             if (destination == null && t.camera != null) GL.Viewport(t.camera.pixelRect);
             GL.PushMatrix();
             GL.LoadOrtho();
-            material.SetPass(0);
-            Graphics.DrawMeshNow(mesh, Matrix4x4.identity);
+            bool passed = material.SetPass(0);
+            Strips(testShader != null);
             GL.PopMatrix();
             shader.maximumLOD = before;
+            if (!loggedPass)
+            {
+                loggedPass = true;
+                Debug.Log("MRB_GPU delirium pass: SetPass " + passed + ", grid " + gridColumns + "x" + Rows(gridColumns) + ", source " + source.width + "x" + source.height + " " + source.format +
+                          ", destination " + (destination == null ? "screen" : destination.width + "x" + destination.height) +
+                          (t.camera != null ? ", camera " + t.camera.pixelRect : "") + ", shader " + shader.name);
+            }
+        }
+
+        // The grid, a triangle strip per row. The pass takes uv from the position (as Blit's quad, both 0..1), so a
+        // vertex is one call; a test shader (-mrb-gpu-delirium-test-shader) gets texture coordinates too.
+        static void Strips(bool texcoords)
+        {
+            int columns = Mathf.Max(1, gridColumns), rows = Rows(columns);
+            for (int y = 0; y < rows; y++)
+            {
+                float v0 = (float)y / rows, v1 = (float)(y + 1) / rows;
+                GL.Begin(GL.TRIANGLE_STRIP);
+                for (int x = 0; x <= columns; x++)
+                {
+                    float u = (float)x / columns;
+                    if (texcoords) GL.TexCoord2(u, v1);
+                    GL.Vertex3(u, v1, 0f);
+                    if (texcoords) GL.TexCoord2(u, v0);
+                    GL.Vertex3(u, v0, 0f);
+                }
+                GL.End();
+            }
         }
     }
 }

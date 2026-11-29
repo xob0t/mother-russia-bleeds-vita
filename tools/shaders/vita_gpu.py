@@ -154,14 +154,15 @@ DELIRIUM = f'''SubShader {{
       return uv + a * (w1 - w2);
   #endif
   }}
-  mrb_v2f mrb_vert(appdata_img v)
+  // PerfGpuDelirium draws the grid in GL.LoadOrtho's space, where a vertex's position is its uv (as Blit's quad).
+  mrb_v2f mrb_vert(float4 vertex : POSITION)
   {{
       mrb_v2f o;
-      o.pos = mul(UNITY_MATRIX_MVP, v.vertex);
+      o.pos = mul(UNITY_MATRIX_MVP, vertex);
   #if defined(MRB_DELIRIUM_PIXEL)
-      o.uv = v.texcoord.xy;
+      o.uv = vertex.xy;
   #else
-      o.uv = mrb_wiggle(v.texcoord.xy);
+      o.uv = mrb_wiggle(vertex.xy);
   #endif
       return o;
   }}

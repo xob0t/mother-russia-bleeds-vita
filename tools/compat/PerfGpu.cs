@@ -18,7 +18,7 @@ using UnityEngine;
 //        blur, one tap), game (the game's three passes)
 //   -mrb-gpu-delirium game|merged|pixel        (PerfGpuDelirium.cs; PS Vita default merged)
 //        Delirium's Grayscale + Wiggle (Levels 5-3 and 8-2) as one pass: merged (the wave's offset per vertex of a
-//        grid, -mrb-gpu-delirium-grid <columns>, default 48), pixel (per pixel, as the game), game (the game's two)
+//        grid, -mrb-gpu-delirium-grid <columns>, default 40), pixel (per pixel, as the game), game (the game's two)
 //   -mrb-gpu-heal game|light|shafts|lite|off   (PerfGpuHeal.cs; docs/perf.md, "The syringe's light and pulse"; PS Vita default lite)
 //        an injection's light reaches only -mrb-gpu-heal-layers (light; default Body), a player's pulse without its sun
 //        shafts (shafts), both (lite), or no light (off); game: the game's
@@ -69,6 +69,7 @@ namespace MrbCompat
             public string berserk = "game";  // PerfGpuBerserk.cs
             public string delirium = "game";  // PerfGpuDelirium.cs
             public int deliriumGrid = PerfGpuDelirium.DefaultGrid;
+            public string deliriumTestShader;  // test aid: another shader's pass 0 draws the grid (the PC copy)
             public string heal = "game", healLayers;  // PerfGpuHeal.cs
             public string keepRt = "game";  // PerfGpuKeepRt.cs
             public float scale = 1f;
@@ -131,6 +132,7 @@ namespace MrbCompat
             int grid;
             if ((v = Value(words, "-mrb-gpu-delirium-grid")) != null && int.TryParse(v, NumberStyles.Integer, Inv, out grid) && grid >= 1 && grid <= 256)
                 s.deliriumGrid = grid;
+            s.deliriumTestShader = Value(words, "-mrb-gpu-delirium-test-shader");
             if ((v = Value(words, "-mrb-gpu-heal")) != null) s.heal = PerfGpuHeal.Normal(v);
             if ((v = Value(words, "-mrb-gpu-heal-layers")) != null) s.healLayers = v;
             if ((v = Value(words, "-mrb-gpu-keep-rt")) != null) s.keepRt = v.ToLowerInvariant() == "on" ? "on" : "game";
