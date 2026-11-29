@@ -1684,9 +1684,9 @@ Only an AI player runs `DetectTarget` (`InitAI`, `UpdateAI`, `ManageAI`): the te
 
 **Runs and installs.**
 - Trace build `mrb-vita-20261129-1712-1f32424d.vpk` (a486df6 + the trace, `MRB_EXC_TRACE=1`), installed on .151 in the hold of `exc41-t1` (17:1x-17:31).
-- Fix build `mrb-vita-20261129-1747-42fdc99c.vpk` (608927c, no trace).
+- Fix build `mrb-vita-20261129-2009-f526a728.vpk` (5cfb074, no trace; a copy in `work/exc41/`). The first fix build, `1747-42fdc99c` (608927c), guarded Punch's `char_script` read too and was never installed.
 - Vita3K: the re-sweep's build (`92c4836f`) as MRBZ00001, instance 37 (runs `out/exc41-v1..v3.log` on green).
 - PC copy: `work/exc41/pc` (hard links of `work/pcgame/mrb`, with its own Managed, globalgamemanagers and save).
 - Scripts and logs: `work/exc41/`.
 
-**Confirmation on the console: not run yet.** The fix build's install and run (`exc41-f1`: Tutorial into 0-1, 4-1, Survival 7, the re-sweep's flags) got the device lock three times from 18:05 to 18:46, and each time the install stopped at connect: vitacompanion answered neither FTP (1337) nor commands (1338). From 18:49 to 19:41 `vita.py status` gave `FTP 1337 answers; commands 1338: no answer` every 4 minutes. Nothing was installed, so the console still has the trace build `1f32424d`, the game closed, and args.txt empty (written in `exc41-t1`'s hold). The after-counts and the `MRB_GUARD parentless` lines need that run, once vitacompanion is restarted on the console.
+**Confirmation on the console: not run yet.** The first fix build's install and run (`exc41-f1`: Tutorial into 0-1, 4-1, Survival 7, the re-sweep's flags) got the device lock three times from 18:05 to 18:46, and each time the install stopped at connect: vitacompanion answered neither FTP (1337) nor commands (1338). From 18:49 to 19:41 `vita.py status` gave `FTP 1337 answers; commands 1338: no answer` every 4 minutes. Nothing was installed, so the console still has the trace build `1f32424d`, the game closed, and args.txt empty (written in `exc41-t1`'s hold). At 20:1x it still answered no commands. The after-counts and the `MRB_GUARD parentless` lines need that run (`work/exc41/scripts/hold2.sh`, now with build `2009-f526a728`), once vitacompanion is restarted on the console.
