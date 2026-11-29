@@ -320,6 +320,25 @@ namespace MrbCompat
 
         bool PrepareTint(Shader shader)
         {
+            if (!Platform.Vita)
+            {
+                // The PC copy (a check of the drawing and a picture to compare): Unity's own Hidden/Internal-Colored,
+                // which multiplies by the vertex colour and takes its blend from properties, in place of the LOD 90 SubShader
+                // that only the PS Vita's translated shader has.
+                if (tintMaterial == null)
+                {
+                    Shader colored = Shader.Find("Hidden/Internal-Colored");
+                    if (colored == null) return false;
+                    tintMaterial = new Material(colored);
+                    tintMaterial.hideFlags = HideFlags.HideAndDontSave;
+                    tintMaterial.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.Zero);
+                    tintMaterial.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.SrcColor);
+                    tintMaterial.SetInt("_Cull", (int)UnityEngine.Rendering.CullMode.Off);
+                    tintMaterial.SetInt("_ZWrite", 0);
+                    tintMaterial.SetInt("_ZTest", (int)UnityEngine.Rendering.CompareFunction.Always);
+                }
+                return true;
+            }
             if (tintMaterial == null || tintMaterial.shader != shader)
             {
                 tintMaterial = new Material(shader);
