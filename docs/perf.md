@@ -1778,13 +1778,14 @@ The fix, `-mrb-gpu-delirium merged` (PerfGpuDelirium.cs, on by default on the PS
 - `docs/img/delirium/53-v3k-wave-crop.jpg`: the background at 2x, game left, merged right.
 - `docs/img/delirium/53-v3k-gamma70-game-vs-merged.jpg`: game and merged at GAMMA 70 (BrightnessContrastGamma on). Mean colour (R, G, B), game (7-10, 7-10, 15-18) against merged (5-14, 6-10, 13-17).
 - `docs/img/delirium/53-pc-vs-v3k-merged.jpg`: the PC game (the reference, `tools/run_player.py`) and the merged pass in Vita3K.
-- The final build, `mrb-vita-20261129-2036-bc4e8220` (0eb997d, after the review: fallback, settings cache, full-precision texcoords), was checked again in Vita3K (`s53-t7`). Merged, game and `pixel` alternate with the same saturation (merged 23.4-27.8, game 24.1-26.2, pixel 22.5-25.3).
+- Build `mrb-vita-20261129-2036-bc4e8220` (0eb997d, after the review: fallback, settings cache, full-precision texcoords) was checked again in Vita3K (`s53-t7`). Merged, game and `pixel` alternate with the same saturation (merged 23.4-27.8, game 24.1-26.2, pixel 22.5-25.3).
   - At GAMMA 70, merged with BrightnessContrastGamma in the pass reads 14.6-14.8, game 12.1-15.0.
   - No exception, no `delirium failed` line.
+- The final build, `mrb-vita-20261129-2116-8bd5e9cf` (e713b57: Amplitude read every frame, the pass component disabled until a take-over, master's #25 merged in), was checked in Vita3K too (`s53-t8`). Merged reads 23.5-27.4 and game 22.3-24.3, with no exception.
 
 **On the console: pending.** The console stopped answering at 19:17, before the final build could be installed. vitacompanion and FTP time out, and it needs a restart by hand.
 - **What to expect.** The merged pass costs less than Grayscale's own pass: 4 cycles against 7, with one render target either way. With Wiggle off and Grayscale on, the frame is 16.7 ms (`s53-g1`, 59.9 fps). So 5-3 should hold about 60 fps through Delirium.
-- **The session is ready as one lock hold:** `bash work/scene53/console/run-hold2.sh`. It installs `work/scene53/vpk/mrb-vita-20261129-2036-bc4e8220.vpk`, then runs:
+- **The session is ready as one lock hold:** `bash work/scene53/console/run-hold2.sh`. It installs `work/scene53/vpk/mrb-vita-20261129-2116-8bd5e9cf.vpk`, then runs:
   - merged, profiled and plain;
   - the game's passes;
   - `pixel`;
