@@ -26,12 +26,14 @@ using UnityEngine;
 // a few frames, then frees them). MRB_GPU keep-rt lines: each read (ms, textures found), each
 // learned descriptor with the bytes kept (by format: 4 bytes a pixel for ARGB32, 4 more for a 24-bit depth buffer),
 // each forget.
-// A level load empties Unity's pool; GetTemporary then hands back textures without memory (made at first use, which
-// would be the next burst's stall), so each one is made again (RenderTexture.Create) in the first frame after the
-// load emptied the pool: MRB_GPU keep-rt made <n> textures again in <ms> (scene, free memory).
-// The memory stays taken from the first burst on, and through level loads from that point: at most MaxKept
-// descriptors and MaxBytes by the count above; the console's render targets take more than their pixels (about 15 MB
-// of main memory and 2 MB of CDRAM for the 8.5 MB counted, docs/perf.md).
+// Holding: the textures are taken and given back only in a level, from 1 s after its play began (PerfFind.LevelEpoch:
+// GameManager.InitStart; a checkpoint restart in the same scene keeps holding) while that scene stays active; never in
+// the Menu or a load, so the pool frees them there and a load's low point doesn't carry them (MRB_GPU keep-rt let go).
+// A load empties Unity's pool anyway; GetTemporary then hands back textures without memory (made at first use, which would be the next burst's
+// stall), so each one is made again (RenderTexture.Create) when holding starts in the next level: MRB_GPU keep-rt made
+// <n> textures again in <ms> (scene, free memory).
+// While held: at most MaxKept descriptors and MaxBytes by the count above; the console's render targets take more than
+// their pixels (about 15 MB of main memory and 2 MB of CDRAM for the 8.5 MB counted, docs/perf.md).
 // game: the game's (the pool frees them). Off the PS Vita nothing runs unless asked.
 namespace MrbCompat
 {
@@ -43,7 +45,13 @@ namespace MrbCompat
         static readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>();
         static readonly HashSet<int> learnedSets = new HashSet<int>();
         static long bytes;
-        static int signature, setFrames, viewKey;
+        static int signature, setFrames, viewKey, readFirst;
+        // Holding: only in a level, from HoldAfter seconds after its play began (PerfFind.LevelEpoch: GameManager.InitStart,
+        // checkpoint restarts too) and while that scene stays active; never in the Menu or a load.
+        const float HoldAfter = 1f;
+        static int heldEpoch = -1, heldScene = -1;
+        static float epochAt;
+        static bool levelScene, holding;
 
         struct Desc
         {
@@ -115,13 +123,21 @@ namespace MrbCompat
                     setFrames = 0;
                 }
                 else if (setFrames < 1000) setFrames++;
-                if (set != 0 && (setFrames == 1 || setFrames == 2) && kept.Count < MaxKept && learnedSets.Count < MaxSets && !learnedSets.Contains(set))
+                // A new set is read on its first frame and counts as learned at once (a set that lasts one frame is read
+                // once, not at each return), and read again on its second frame.
+                if (set != 0 && kept.Count < MaxKept &&
+                    ((setFrames == 1 && learnedSets.Count < MaxSets && !learnedSets.Contains(set)) || (setFrames == 2 && readFirst == set)))
                 {
+                    if (setFrames == 1)
+                    {
+                        learnedSets.Add(set);
+                        readFirst = set;
+                    }
+                    else readFirst = 0;
                     Learn(set);
-                    if (setFrames == 2) learnedSets.Add(set);
                 }
             }
-            if (kept.Count == 0) return;
+            if (kept.Count == 0 || !Holding(now)) return;
             int created = 0;
             long start = 0;
             try
@@ -133,7 +149,7 @@ namespace MrbCompat
                     RenderTexture rt = RenderTexture.GetTemporary(d.width, d.height, d.depth, d.format, d.readWrite, d.aa);
                     taken.Add(rt);
                     // A level load empties the pool, and GetTemporary gives a texture without its memory until it is
-                    // first drawn into: the next burst would make it then. So it is made here, in the load.
+                    // first drawn into: the next burst would make it then. So it is made here, once the level runs.
                     if (!rt.IsCreated())
                     {
                         if (created++ == 0) start = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -150,6 +166,32 @@ namespace MrbCompat
                 Debug.Log("MRB_GPU keep-rt made " + created + " textures again in " +
                           ((System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("F1", CultureInfo.InvariantCulture) +
                           " ms (scene " + PerfGpu.SceneName() + ", free main " + DiagHeartbeat.Mb(DiagHeartbeat.Free(0)) + " MB, CDRAM " + DiagHeartbeat.Mb(DiagHeartbeat.Free(1)) + " MB)");
+        }
+
+        // In a level that has played HoldAfter seconds since its start or restart, in the scene it started in.
+        static bool Holding(float now)
+        {
+            int epoch = PerfFind.LevelEpoch;
+            int scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().buildIndex;  // no string a frame
+            if (epoch != heldEpoch)
+            {
+                heldEpoch = epoch;
+                // A checkpoint restart in the scene already held keeps holding; a new scene waits HoldAfter.
+                if (!(holding && scene == heldScene))
+                {
+                    heldScene = scene;
+                    epochAt = now;
+                    string name = PerfGpu.SceneName();  // once a level start
+                    levelScene = name != "Menu" && name != "Loading";
+                }
+            }
+            bool next = levelScene && scene == heldScene && now - epochAt >= HoldAfter;
+            if (next != holding)
+            {
+                holding = next;
+                if (!holding) Debug.Log("MRB_GPU keep-rt let go (" + PerfGpu.SceneName() + "): the pool frees " + kept.Count + " textures");
+            }
+            return holding;
         }
 
         static void Forget(Camera main)

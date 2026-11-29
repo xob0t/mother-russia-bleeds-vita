@@ -312,7 +312,7 @@ namespace MrbCompat
             {
                 // A heal whose coroutine was cut off (an exception in it or in a hold, a scene change while it ran) is
                 // ended here: its hold undone, its mode back.
-                if (now - runStart > 30f + 2f * hold || PerfFind.LevelEpoch != runEpoch || !Level(scene)) Abandon(scene);
+                if (now - runStart > 30f + 4f * hold || PerfFind.LevelEpoch != runEpoch || !Level(scene)) Abandon(scene);
                 return;
             }
             if (!Level(scene)) return;
