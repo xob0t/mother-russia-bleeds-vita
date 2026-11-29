@@ -1649,3 +1649,101 @@ Nothing here was profiled (no `-mrb-phases`). perf.txt's CPU samples are single 
 - Later holds, without a reinstall: `sw1129b-c` 13:26-13:59, `sw1129b-e1` 13:59-14:33, `sw1129b-d3` and `-d3b` 14:34-14:44.
 - Runs: `work/perf/runs/sw1129b-*`. Scripts (`hold1-3.sh`, `health.py`, `crowd.py`, `cpu.py`) and outputs: `work/perf/sw-1129b/`.
 - No crash. At the end the console has this build installed, the game closed and args.txt empty.
+
+## Level 5-3's Delirium (2026-11-29 evening, console .151 and Vita3K)
+
+5-3 was the 11-29 sweep's slowest scene. It held a flat 33 ms frame (30.0 fps) through the whole Delirium sequence, with or without a fight, on hard and on easy.
+**The cause: Colorful's Wiggle effect in its Complex mode, a full-screen pass of 142 GPU cycles a pixel.**
+The fix, `-mrb-gpu-delirium merged` (PerfGpuDelirium.cs, on by default on the PS Vita), draws Delirium's effects as one pass of 4 cycles a pixel.
+
+**What Delirium draws.** `Delirium` (the game's script) turns on two image effects on the main camera for the whole sequence.
+- **Grayscale** at Amount 0.5: 7 cycles a pixel.
+- **Wiggle**, Complex mode, Frequency 12, Amplitude 0.01: each pixel reads the frame at uv plus a wave offset.
+  - psp2shaderperf: 142 cycles a pixel. The offset takes eight sines and cosines, and the texture read depends on it.
+  - At about 0.15 ms per cycle a pixel over the screen (docs/gpu.md), that is about 20 ms of GPU a frame for this one pass.
+- Delirium also fades in four full-screen "FrigoCrise" backgrounds over the level's own (`-mrb-gpu-probe`: fill 1.4 → 2.6 screens).
+- The same script runs Level 8-2's Delirium.
+
+**Where the time goes.**
+- Console .151, build `mrb-vita-20261129-1703-470c819f` with `-mrb-gpu-delirium game` (master's behaviour).
+- Flags: `-mrb-level 5-3 -mrb-autoplay -mrb-god -mrb-heartbeat 1 -mrb-fps-lock off -mrb-difficulty 3 -mrb-phases`.
+- Beats from 6 s after the start to the end of the fight: 25-44 s a run (`work/scene53/delirium.py`).
+
+| Run | setting | fps median (p10) | frame ms | prerender ms | render ms |
+|---|---|--:|--:|--:|--:|
+| `s53-g0` | the game's (with `-mrb-threads 5 -mrb-gpu-probe 10`) | **30.0** (29.5) | 33.4 | 19.2 | 3.9 |
+| `s53-gN` | the game's, no profiling | 30.0 (29.5) | | | |
+| `s53-g1` | Wiggle kept off (`-mrb-disable-fx Wiggle`) | **59.9** (59.9) | 16.7 | 5.6 | 3.3 |
+| `s53-g2` | Grayscale kept off | 31.4 (30.4) | 31.8 | 15.2 | 7.0 |
+| `s53-g3` | both kept off | 59.9 (59.9) | 16.7 | 5.7 | 3.1 |
+| `s53-g4` | ARM 333 instead of 444 (`-mrb-cpu-mhz 333`) | 29.6 (29.4) | 33.8 | 15.1 | 6.7 |
+| `s53-g5` | GPU 166 instead of 222 (`-mrb-gpu-mhz 166`) | 22.7 (22.1) | 44.1 | 27.5 | 4.6 |
+| `s53-g6` | the FrigoCrise backgrounds hidden (`-mrb-gpu-hide FrigoCrise`) | 31.9 (31.2) | 31.4 | 15.1 | 5.5 |
+
+- **GPU-bound.** The main thread waits 15-19 ms of each frame in prerender for the render thread.
+  - Slowing the ARM by a quarter changes nothing.
+  - Slowing the GPU by a quarter stretches the frame by a third (33 → 44 ms), as the clocks predict.
+- **No vsync cliff.** At GPU 166 the frame is 44 ms, so at 222 the GPU needs about 33 ms. The flat 30 fps is the GPU's real time, not a frame just over 16.7 ms rounded up.
+- **All of it is Wiggle.**
+  - Without Wiggle the frame is 16.7 ms, with Grayscale still on.
+  - Without Grayscale it stays at 30 fps.
+  - The second background costs little: 31.9 fps with it hidden.
+
+**The change: `-mrb-gpu-delirium game|merged|pixel`.**
+- PerfGpuDelirium.cs. PerfGpu.cs reads the flag, also live from lights.txt. The PS Vita default is `merged`.
+- **One pass.** Just before the main camera culls, while the game has Wiggle enabled, PerfGpuDelirium disables Wiggle and Grayscale for that render. It then draws one pass from their current settings.
+  - At the end of the frame their enabled flags are put back, so Delirium's script and Wiggle's own timer see the game's state. PerfGpuBerserk works the same way.
+- **The wave at a grid's vertices.** The offset is a smooth function of uv, about two waves across the screen. So the pass draws a 40 x 22 grid over the screen and computes the game's offset at its vertices.
+  - Each pixel then does one plain texture read and the grayscale mix.
+  - Cost: 4 cycles a pixel, against 7 + 142 for the game's two passes, and one render target less.
+  - Accuracy: the interpolated wave is off by at most 0.6 px against the game's per-pixel one. Computed over the screen at 9 moments, it is 0.57 px at most per axis, 0.62 px p99 for both axes together.
+  - A 32-column grid would be off by 0.8 px and a 48-column one by 0.4 px. `-mrb-gpu-delirium-grid <columns>` sets it.
+  - `pixel` computes the wave per pixel in the same single pass (136 cycles), for comparing.
+- **BrightnessContrastGamma.** With the GAMMA option off 100 that effect is on too, after Wiggle on every camera. The pass applies it last, as the game does (20 cycles a pixel with it).
+- **Other effects.** The merged pass runs after every other effect on the camera.
+  - While another effect after Wiggle is on (a pulse's Blur or Fisheye, Berserk's), the pass leaves that frame to the game's passes, so their order stays the game's.
+  - `MRB_GPU delirium: <type> is on after Wiggle ...` logs it once per type.
+- **The shader.** The pass is a third Pass in the game's own SubShader of `Hidden/Colorful/Wiggle` (`tools/shaders/vita_gpu.py`). The game's two passes are untouched.
+  - It is drawn with `SetPass(2)` in GL's immediate mode, as Blit draws its quad.
+  - Nothing is released: one material, kept.
+- **What didn't work.**
+  - Each was seen in Vita3K; the first two also on the PC copy.
+  - The PC checks used `-mrb-gpu-delirium-test-shader`, a test aid that draws the grid with another shader's pass 0.
+  - `Graphics.DrawMeshNow` of a grid mesh drew nothing on the screen: it ignores `GL.LoadOrtho` and uses the camera's matrices.
+  - Taking the uv from the vertex position in the shader gave a screen of one colour: the PS Vita's immediate mode hands the vertex program other coordinates. The grid now carries texture coordinates.
+  - The pass as a SubShader of its own at LOD 100, chosen with `Shader.maximumLOD` as PerfGpuBerserk does, drew a plain copy: no wave, no grayscale. Keeping the LOD lowered from the take-over to the end of the frame didn't change that.
+  - Computing the wave on the CPU and passing every setting as vertex attributes drew the wave and the grayscale. But with BrightnessContrastGamma on, the screen was white. It was dropped once the material route worked.
+
+**Look.**
+- The game's two passes against the merged pass, in Vita3K.
+  - Build `mrb-vita-20261129-1902-8c159ad3`, which has the final build's shader.
+  - Screenshots are taken from outside, a few seconds apart.
+- `docs/img/delirium/53-v3k-game-vs-merged.jpg` and `-2.jpg`: the same colours and the same ripple.
+  - Mean saturation over the play area: game 22-27, merged 21-26, `pixel` 22-23.
+  - The broken versions above, which drew no grayscale, read 45-54.
+- `docs/img/delirium/53-v3k-wave-crop.jpg`: the background at 2x, game left, merged right.
+- `docs/img/delirium/53-v3k-gamma70-game-vs-merged.jpg`: game and merged at GAMMA 70 (BrightnessContrastGamma on). Mean colour (R, G, B), game (7-10, 7-10, 15-18) against merged (5-14, 6-10, 13-17).
+- `docs/img/delirium/53-pc-vs-v3k-merged.jpg`: the PC game (the reference, `tools/run_player.py`) and the merged pass in Vita3K.
+- The final build, `mrb-vita-20261129-1931-fbad0fad` (e4dfb9c), was checked again in Vita3K. Merged and game alternate with the same saturation (24.9-27.6 against 25.5-26.6), with no exception.
+
+**On the console: pending.** The console stopped answering at 19:17, before the final build could be installed. vitacompanion and FTP time out, and it needs a restart by hand.
+- **What to expect.** The merged pass costs less than Grayscale's own pass: 4 cycles against 7, with one render target either way. With Wiggle off and Grayscale on, the frame is 16.7 ms (`s53-g1`, 59.9 fps). So 5-3 should hold about 60 fps through Delirium.
+- **The session is ready as one lock hold:** `bash work/scene53/console/run-hold2.sh`. It installs `work/scene53/vpk/mrb-vita-20261129-1931-fbad0fad.vpk`, then runs:
+  - merged, profiled and plain;
+  - the game's passes;
+  - `pixel`;
+  - merged at GPU 166;
+  - merged and game at GAMMA 90, set back to 100 before the 5-3 → 5-4 unlock saves the option.
+  - It then prints the table (`work/scene53/delirium.py`).
+
+**Runs and installs.**
+- **Install on .151:** `mrb-vita-20261129-1703-470c819f.vpk` (da3886e), 17:31:40-17:44:19.
+  - This is an early version whose merged pass drew nothing, so every run used `-mrb-gpu-delirium game`.
+  - `s53-g0`-`g6` and `gN` ran in the same lock hold, to 18:03:45.
+  - At the end the game was closed and args.txt empty.
+- **Attempted install** of `mrb-vita-20261129-1902-8c159ad3.vpk` at 19:17:10: the console didn't answer, and nothing was sent.
+- **The console's save is unchanged.** Every run passed `-mrb-difficulty 3`, and no run changed GAMMA.
+- **Files.**
+  - Runs: `work/perf/runs/s53-*`.
+  - Scripts and pictures: `work/scene53/`. That is `console/hold1.sh`, `hold2.sh` and `run-hold2.sh`, `delirium.py`, `v3k-live.sh` for the live Vita3K A/Bs, and the folders `v3k/` and `pcruns/`.
+- **Vita3K:** instance 31, with the builds retitled MRBY00001 (`work/scene53/retitle.py`). Runs are in `/opt/vita3k/out/s53-*` on green.
