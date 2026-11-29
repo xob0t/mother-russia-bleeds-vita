@@ -1714,8 +1714,11 @@ The fix, `-mrb-gpu-delirium merged` (PerfGpuDelirium.cs, on by default on the PS
 - **The shader.** The pass is a third Pass in the game's own SubShader of `Hidden/Colorful/Wiggle` (`tools/shaders/vita_gpu.py`). The game's two passes are untouched.
   - It is drawn with `SetPass(2)` in GL's immediate mode, as Blit draws its quad.
   - One material per camera, destroyed with the camera.
-- **If the pass can't be drawn** (SetPass fails, or anything throws), the frame is copied as it is and that camera goes back to the game's passes for the scene. `MRB_GPU delirium failed on <camera> ...` logs it once.
-- **Reflection.** The settings Delirium animates (Wiggle's Timer and Frequency, Grayscale's Amount) are read every frame. The others are read every 30 frames, at a take-over's start and when BrightnessContrastGamma comes on: three boxed values a frame instead of about ten.
+- **If the pass can't be drawn on a camera** (SetPass fails, or anything throws while taking over or drawing), the frame is copied as it is. That camera then goes back to the game's passes for the rest of the scene, and a new camera in the next scene tries again. `MRB_GPU delirium failed on <camera> ...` logs it once.
+  - A build whose Wiggle shader lacks the pass turns the switch to `game` for the session, until lights.txt sets it again.
+- **Reflection.** The settings the game animates are read every frame: Wiggle's Timer, Frequency and Amplitude, and Grayscale's Amount.
+  - Wiggle's own Update advances Timer, Delirium fades Frequency, and CameraZoom lowers Amplitude by 0.1/s through the bad ending's final death.
+  - The others are read every 30 frames, at a take-over's start and when BrightnessContrastGamma comes on: four boxed values a frame instead of about thirteen.
 - **What didn't work.**
   - Each was seen in Vita3K; the first also on the PC copy.
   - The PC checks used `-mrb-gpu-delirium-test-shader`, a test aid that draws the grid with another shader's pass 0.
