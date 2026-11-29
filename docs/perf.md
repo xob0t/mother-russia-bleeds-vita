@@ -1269,7 +1269,7 @@ A scene marked "into" is one the game leaves for the next by itself within the 7
   - otherwise: 12-63 per scene, most of them during its load.
   The 11-27 sweep had none, and neither did `s8-73-door-a/-b` in 7-3 on hard (2026-11-28 21:11, a base from before PR #17). So they came with master after 95dc399. In 7-3 and 8-1 they may cost frame time of their own.
   - **Each visit, then gone.** They come with each visit to 7-3 (1221 entered from 7-2 by the game, 1407 loaded from the menu by the sweep) and to 8-1 (878 from 7-4, 1437 from the menu), and stop in the menu (2).
-  - **Not in Vita3K.** The playtest build (master ede51ff, `mrb-vita-20261129-0319-a5c57f70.vpk`) had none in Vita3K (instance 37, `-mrb-sweep 70 -mrb-sweep-list 7-3,8-1 -mrb-difficulty 3`, full install). So the trigger needs the console, or something in the console's run. Not traced yet.
+  - **Not in Vita3K.** The playtest build (master ede51ff, `mrb-vita-20261129-0319-a5c57f70.vpk`) had none in Vita3K (instance 37, `-mrb-sweep 70 -mrb-sweep-list 7-3,8-1 -mrb-difficulty 3`, full install). So the trigger needs the console, or something in the console's run. Traced since: "Empty registries after a level change" below. The sweep had left 5-3 for 5-4 by itself and then loaded the menu, and Vita3K breaks the same way on that path.
 - **Loads.** 7-2, 7-4, 8-6 and 1-Intro are short passages into the next level: their worst frames (3-6 s) are that load, and their medians aren't play. The longest loads are 25-29 s: the Tutorial, 4-3 and 8-2.
 
 **Under 55 fps, slowest first.** The limit is **a guess from the sweep's numbers alone**: no phases were taken here, only the earlier profiled runs named.
@@ -1300,5 +1300,88 @@ A scene marked "into" is one the game leaves for the next by itself within the 7
 - **Next.**
   - Run the same sweep at `-mrb-difficulty 1`, so it compares with 11-27.
   - Do a profiled pass (`-mrb-phases -mrb-threads 5`) of the slowest ten, to replace the guesses.
-  - Find where the NullReferenceExceptions come from. They need the console, since Vita3K doesn't throw them.
+  - ~~Find where the NullReferenceExceptions come from.~~ Done: "Empty registries after a level change" below. **Most of this sweep ran with empty registries**: in `sw1129-a` from Level 0-1 on (the Tutorial leads into it), in `sw1129-b` from 5-4 on (5-3 leads into it), in `sw1129-c` from Survival 0 on (8-6 leads into the menu). Only the Tutorial, 4-3 to 5-3 and 8-2 to 8-6 ran healthy. The other rows are low by the fault, so they don't show what hard difficulty costs. The sweep needs a rerun on the fixed build.
 - **Runs.** `work/perf/runs/sw1129-a`, `-b`, `-c`; scripts in `work/perf/sw-1129/`. No crash. Afterwards the console got the playtest build (master ede51ff), with args.txt empty and the game closed.
+
+## Empty registries after a level change (2026-11-29, console .151)
+
+The user's playtest (build `mrb-vita-20261129-0319-a5c57f70.vpk`, master ede51ff) dropped from 60 to about 48 fps after a death and stayed there.
+The cause was the registries that replaced the searches of the scene (PerfFind, PerfSpawn.cs, "Searches of the scene" above): after some loads they stayed empty for the rest of the session.
+The same fault made the 11-29 sweep's NullReferenceException storms in 7-3 and 8-1.
+
+**What the playtest left on the console** (the running game, pulled before it was closed: `work/respawn/console-playtest*`):
+- Level 3-2, reached from 3-1 by walking on. The player died at 411 s, and the checkpoint reload (GameManager.ReloadLevel) ran.
+- 16 NullReferenceExceptions without a message during the reload (412-417 s), then none.
+- From then on PerfUi logged `Level 3-2: 0 UI animators active, 0 paused as hidden`, against 13-14 active and 5 paused before the death. The HUD canvases were no longer drawn as overlay.
+- PerfGpu no longer logged `bcg off`, and its probe showed the neutral BrightnessContrastGamma pass running (`fx=Main_Camera:BrightnessContrastGamma`).
+- PerfLights listed `lights=0`.
+- The scene stood still for 25 minutes at 44-48 fps. It was CPU-bound: the ARM moved live from 444 to 333 MHz (perf.txt) took it to 36 fps.
+
+**Why.**
+- `PerfFind.SceneComponents` keeps the roots of the objects kept over loads, so that their inactive children are found too.
+- After a level that the game leaves for the next one by itself (3-1 into 3-2, 5-3 into 5-4), two of those roots are `Player1` and `AllyOld`, the ally that GameManager carries into the next level (renamed AllyOld, DontDestroyOnLoad).
+- The next load (the death's reload in the playtest, the way back to the menu in the sweep) destroys them. On the PS Vita player their Transforms' instance id then reads 0.
+- `UnityEngine.Object` hashes by its instance id, so the `HashSet<Transform>` holding the roots looked in the wrong bucket and never removed them. MonoPSP2's `RemoveWhere` calls `Remove`, which hashes again.
+- Every later collect called `GetComponentsInChildren` on the dead roots and threw a NullReferenceException with no message. Every collect of every type then failed for the rest of the session.
+- PerfFind sets its scene signature before it collects, so a registry that threw stayed empty until the next scene change, where it threw again.
+- The first version of the fix (below, builds f0b2501b and 7f963154) read this as roots that aren't `== null` but throw. The review of PR #23 found the hash. Build 9ae36ffc's log shows what really happens: `MRB_SCANS removed a destroyed kept root: Player1 (-15950), id now 0` and `AllyOld (24572), id now 0`, both at the 5-4 → menu load, once each, then nothing.
+- Every consumer lost its objects: PerfUi's Animators and Canvases, PerfScriptUi's CanvasGroups, PerfGpu's BrightnessContrastGamma and Renderers, and PerfLights' Lights.
+- PerfLightList (list8 in 7-3 and 8-1) collects again every frame until a collect succeeds, so there the exception came every frame: the sweep's 30-40 a second.
+- No plain reload does this. On the same build, three `-mrb-load-reload` reloads of 3-2 started from the menu stayed healthy at 59.9 fps (`rs1-32-reload`). In Vita3K, an idle 3-1 → 3-4 by `-mrb-scene-timeout` stayed healthy, and so did the bot's death and reload in 3-1.
+- It takes a level the game leaves for the next one (3-1 into 3-2, 5-3 into 5-4), then another load: the death's reload in the playtest, the way back to the menu in the sweep.
+- The 11-29 sweep's "not in Vita3K" only meant that its Vita3K check loaded 7-3 and 8-1 from the menu. In Vita3K, `-mrb-sweep 200 -mrb-sweep-list 5-3,1-1 -mrb-autoplay -mrb-god` breaks the playtest build every time at the 5-4 → menu load.
+
+**The fix** (PerfSpawn.cs):
+- The kept roots are compared by reference (`RuntimeHelpers.GetHashCode`), so a destroyed root leaves the set. A destroyed root whose id reads 0 is reported once (`MRB_SCANS removed a destroyed kept root`).
+- A root whose id reads 0 is never called natively. That id is a managed field, never 0 for a live object. Such a root is not kept, and a kept root that turns that way, or whose `GetComponentsInChildren` throws, is dropped (`MRB_SCANS dropped ...`).
+- A component whose GameObject can't be read is skipped.
+- Each of these logs an `MRB_SCANS` line.
+- A collect that throws anyway is tried again a second later, instead of leaving the registry empty for the scene.
+- PerfLightList's own collect (it calls `SceneComponents` directly) gets the same 1-s retry, so nothing left there can throw every frame again.
+- Nothing else changes: with healthy registries every consumer works as before.
+
+**Counts in Vita3K** (Level 1-1 after the 5-3 → 5-4 → menu path, `-mrb-census -mrb-probe 10`):
+
+| | old build, broken | fixed build | old build, 1-1 from the menu (healthy) |
+|---|---|---|---|
+| exceptions from the 5-4 → menu load on | 12-16 per load, every load | 0 | 0 |
+| PerfUi | `0 UI animators active, 0 paused` | `12 UI animators active, 5 paused as hidden, 5 more given a canvas` | the same |
+| Animators playing (census) | 18-20 | 12-13 | 14-15 |
+| main camera's image effects (probe) | BrightnessContrastGamma | none | none |
+| log | | `MRB_SCANS dropped a kept root that can no longer be read: id 0` while collecting in Loading | |
+
+**Look.** Vita3K, the same moment of 1-1 (3.5 s after its start), healthy, fixed and broken from left to right: `docs/img/respawn/11-healthy-fixed-broken.jpg`. Fixed against healthy, 0.25% of the pixels differ, all on the idle player's animation frame. The fix brings back the defaults' picture, which is the game's.
+
+**Console, before and after** (the same path: `-mrb-sweep 75 -mrb-sweep-list 5-3,7-3,8-1,3-2 -mrb-autoplay -mrb-god -mrb-heartbeat 2 -mrb-fps-lock off`, so 5-3 leads into 5-4 and every later scene comes after the break; hard difficulty from the save; fps median (p10) of the 2-s beats, from `perf.py report`):
+
+| Scene | broken (`rs2-fix-sweep`, which ran on another agent's master-based build: master's bug) | **fixed** (`rs3-fix-sweep`, build `mrb-vita-20261129-0735-7f963154.vpk`) | 11-29 sweep (broken) |
+|---|--:|--:|--:|
+| 5-4, entered from 5-3 (before the break) | 59.9 (32.0) | 59.9 (58.0) | 30.0 (but loaded from the menu after the break) |
+| 7-3 | 19.0 (17.1) | **44.0** (31.5) | 19.0 |
+| 8-1 | 18.3 (15.3) | **46.0** (43.3) | 18.2 |
+| 3-2 | 30.1 (20.3) | **59.9** (56.3) | 32.8 |
+| exceptions in the run | 290 | **0** | thousands |
+
+- In the fixed run (build 7f963154) the registries recovered, but the stale root wasn't really removed: the set hashed it by its id, which had changed to 0. `dropped a kept root ... id 0` repeats at the next five collects of the 5-4 → menu load (`rs3-fix-sweep/pull/log.txt`). The lines stop with the log cap (10) not reached, so by then the wrapper read as null and the null test removed it. Each of those collects called `GetComponentsInChildren` on the dead wrapper and caught the throw. That could have crashed once the memory was reused. Fixed after review (reference comparer, the id-0 test first; Vita3K check below).
+- 7-3 and 8-1 are back where the registries work had left them (43.3 and 46.4 in `s4-sweep`, 2026-11-28). 3-2 holds 60.
+- The playtest's 3-2 after the death (44-48 fps standing still, broken) and the reload test on the same build (59.9, healthy) agree with this.
+- The bot's fights differ between runs, so the rows compare like for like only roughly. The scale of the difference (+25 fps in 7-3 and 8-1) is far outside that.
+
+**Which sweep rows were broken.** Every scene after a level the game leaves for the next one by itself:
+- `sw1129-a`: from Level 0-1 on (the Tutorial leads into it);
+- `sw1129-b`: from 5-4 on;
+- `sw1129-c`: from Survival 0 on (8-6 leads into the menu).
+
+So the 11-29 sweep's "fight levels fell on hard" is mostly this fault. It needs a rerun on the fixed build.
+
+**Runs and installs.**
+- Console, the playtest's state: `work/respawn/console-playtest`, `console-playtest-2` (pulled with the game running, then closed). The live A/Bs went through `work/respawn/live.py` (perf.txt and lights.txt switches, vitacompanion's fps).
+- Console runs: `rs1-32-reload` (playtest build), `rs2-fix-sweep` (another agent's build, see above), `rs3-fix-sweep`.
+- Installs on .151:
+  - `mrb-vita-20261129-0629-f0b2501b.vpk` 06:34:27-06:46:58 (overwritten by another agent's install before its test ran);
+  - `mrb-vita-20261129-0735-7f963154.vpk` 07:35:46-07:48:22, then `rs3-fix-sweep` in the same lock hold.
+- Vita3K: instances 33 and 34. The playtest build is retitled MRBR00001, the fix MRBR00002 (`work/respawn/retitle.py`). Runs and screenshots are in `/opt/vita3k/out/rs-*` on green and in `work/respawn/shots`.
+- After the review:
+  - build `mrb-vita-20261129-0851-fdfd0608.vpk` (reference comparer, id-0 test) was installed 08:51:49-09:04:26, and `rs4-fix4-32` (5-3 into 5-4, then 3-2 from the menu) ran in the same lock hold: 3-2 59.9 fps (p10 57.0), 0 exceptions, no MRB_SCANS line (the destroyed roots went quietly through the null test);
+  - in Vita3K, build `mrb-vita-20261129-0918-9ae36ffc.vpk` (the same, plus the report line) logs the two removals above, once each. After the 5-4 → menu load it has 0 exceptions, `12 UI animators active, 5 paused as hidden, 5 more given a canvas` in 1-1, and no image effect on the main camera.
+- At the end the console was left with the game closed and args.txt empty.
