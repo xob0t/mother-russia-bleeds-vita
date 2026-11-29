@@ -1198,3 +1198,107 @@ An option: no shadows in crowds only, normal fights keep theirs. `-mrb-crowd-sha
 
 - The gain is small: about 1-2 fps where the crowd is. The round-2 knock-out (`ko1`, +2.4 fps in 5-5) switched off every ShadowMaker renderer, the weapons' too, and ran with the phase timing on; without it 5-5 now runs at 45 fps, where the same 0.7 ms of render is worth less than at 37.
 - No exception and no new crash dump in `cs1-22`, `cs2-55`, `cs3-shots`, nor in Vita3K (2-2, 5-5, 1-1). At the end the console was left with the game closed, args.txt empty and the lock released.
+
+## Sweep of every scene on master's defaults (2026-11-29, console .151, hard difficulty)
+
+Measurement only, no code change. Build `mrb-vita-20261129-0048-0a43de5b.vpk` (master b46de9e, with PR #17), installed 01:56:55-02:09:32. Uncapped (`-mrb-fps-lock off`), ARM 444 / GPU 222. `-mrb-sweep 75 -mrb-autoplay -mrb-god -mrb-heartbeat 2 -mrb-load-trace`, the 2026-11-27 sweep's flags without `-mrb-phases -mrb-threads 5`, which cost about 4 ms a frame (crowds round 2, above). These are real frame rates. Every scene in build order, 1-45, in three runs: `sw1129-a` (1-15), `sw1129-b` (16-30) and `sw1129-c` (31-45).
+
+**Difficulty: hard, not the 11-27 sweep's easy.** A sweep without `-mrb-difficulty` plays at the save's difficulty. The save on .151 held 1 (easy) on 11-27 and 3 (hard) now: the crowds agents' `-mrb-difficulty 3` runs were saved (read from `Savegame.nekro`, the int after the version string). Hard brings more and tougher enemies. The fight levels therefore don't compare directly with 11-27; the scenes without big fights do.
+
+The columns (`work/perf/sw-1129/sweep.py`, from MRB_HB alone):
+- fps: median (p10) of the 2-s beats from 4 s after the scene's start up to the sweep's end of it. The 11-27 column is recomputed the same way from `sw1127-a/-b`, which had `-mrb-phases -mrb-threads 5`.
+- missed vsyncs: 1 - frames / (60 x play time).
+- worst frame: the largest frame in those beats, then the median beat's largest.
+- load: MRB_SWEEP load_ms.
+
+A scene marked "into" is one the game leaves for the next by itself within the 75 s (a short beat count).
+
+| Scene | 2026-11-27 (easy) | **now (hard)** fps (p10) | missed vsyncs | worst frame ms (median beat) | load s |
+|---|--:|--:|--:|--:|--:|
+| Tutorial (into Level 0-1) | 59.9 (59.7) | **59.9** (59.9) | 7% | 3743 (22) | 25.7 |
+| Level 0-1 | 59.9 (34.8) | **31.4** (21.6) | 39% | 807 (60) | 6.5 |
+| Level 1-Intro (into Level 1-1) | - | **56.0** (13.2) | 29% | 1700 (78) | 2.2 |
+| Level 1-1 | 59.4 (50.0) | **43.8** (29.4) | 28% | 949 (53) | 7.3 |
+| Level 1-2 | - | **17.5** (12.9) | 68% | 197 (83) | 8.3 |
+| Level 1-3 | - | **29.9** (19.6) | 50% | 128 (65) | 7.0 |
+| Level 2-1 | 59.8 (59.4) | **46.0** (27.3) | 31% | 70 (38) | 9.3 |
+| Level 2-2 | 22.8 (17.5) | **14.1** (13.3) | 76% | 191 (83) | 9.4 |
+| Level 2-3 | - | **20.6** (18.9) | 63% | 137 (65) | 6.5 |
+| Level 3-1 | 40.5 (36.2) | **40.9** (36.5) | 32% | 140 (42) | 10.1 |
+| Level 3-2 | 53.5 (52.9) | **32.8** (24.1) | 45% | 164 (55) | 7.6 |
+| Level 3-3 | - | **23.3** (18.5) | 61% | 100 (69) | 8.4 |
+| Level 3-4 | - | **38.9** (23.9) | 36% | 66 (54) | 8.4 |
+| Level 4-1 | - | **26.5** (18.1) | 55% | 88 (66) | 6.2 |
+| Level 4-2 | - | **31.7** (19.6) | 46% | 86 (63) | 8.4 |
+| Level 4-3 | 59.5 (58.6) | **59.9** (59.0) | 1% | 39 (26) | 28.4 |
+| Level 4-4 | - | **28.2** (19.3) | 45% | 72 (53) | 7.8 |
+| Level 5-1 | - | **59.9** (59.8) | 0% | 43 (25) | 4.7 |
+| Level 5-2 | 45.3 (43.5) | **59.9** (56.0) | 2% | 33 (26) | 9.2 |
+| Level 5-3 (into Level 5-4) | - | **30.0** (29.5) | 51% | 1710 (41) | 8.4 |
+| Level 5-4 | - | **30.0** (22.4) | 41% | 954 (65) | 7.8 |
+| Level 5-5 | 27.7 (25.5) | **14.8** (12.8) | 61% | 191 (88) | 7.9 |
+| Level 6-1 | 55.6 (52.2) | **31.9** (25.0) | 46% | 82 (62) | 10.4 |
+| Level 6-2 | - | **24.4** (19.2) | 58% | 134 (51) | 9.8 |
+| Level 6-3 | - | **30.0** (19.9) | 50% | 198 (66) | 7.3 |
+| Level 7-1 | 59.5 (57.8) | **43.0** (21.9) | 31% | 95 (56) | 7.5 |
+| Level 7-2 (into Level 7-3) | - | **22.2** (1.7) | 65% | 6338 (371) | 4.1 |
+| Level 7-3 | - | **19.0** (13.9) | 68% | 1051 (82) | 9.5 |
+| Level 7-4 (into Level 8-1) | - | **59.9** (1.9) | 27% | 6353 (30) | 3.1 |
+| Level 8-1 | 45.5 (44.1) | **18.2** (14.5) | 68% | 1391 (83) | 11.2 |
+| Level 8-2 | - | **59.9** (56.1) | 3% | 62 (37) | 29.3 |
+| Level 8-3 | - | **54.9** (28.3) | 22% | 160 (37) | 7.7 |
+| Level 8-4 | - | **59.9** (54.3) | 2% | 56 (26) | 10.3 |
+| Level 8-5 | 37.9 (34.1) | **58.4** (52.8) | 5% | 61 (29) | 10.2 |
+| Level 8-6 (into Menu) | - | **59.9** (58.4) | 8% | 3200 (34) | 2.6 |
+| Survival 0 | - | **41.1** (33.6) | 30% | 64 (44) | 7.6 |
+| Survival 1 | - | **39.8** (24.1) | 35% | 85 (63) | 8.3 |
+| Survival 2 | - | **28.9** (20.1) | 51% | 76 (65) | 8.2 |
+| Survival 3 | - | **42.9** (36.9) | 31% | 54 (37) | 7.1 |
+| Survival 4 | - | **20.5** (17.5) | 65% | 97 (68) | 9.4 |
+| Survival 5 | - | **49.2** (39.7) | 19% | 73 (56) | 8.4 |
+| Survival 6 | - | **19.8** (15.4) | 63% | 140 (75) | 8.0 |
+| Survival 7 | - | **34.1** (18.2) | 41% | 88 (61) | 6.8 |
+| Survival 8 | - | **27.9** (17.2) | 48% | 89 (70) | 7.4 |
+| Survival 9 | - | **49.7** (36.8) | 19% | 69 (52) | 6.3 |
+
+- **No fight, no change.** 4-3, 5-1, 5-2, 8-2, 8-4, 8-5 and 8-6 hold 58-60 fps on hard. 5-2 went from 45.3 to 59.9 (list8 work) and 8-5 from 37.9 to 58.4 (`-mrb-lit-far`). 3-1 stays at 40.9 against 40.5: its snow is GPU work and doesn't care about the difficulty.
+- **The fight levels fell** on hard, against easy: 0-1 59.9 -> 31.4, 1-1 59.4 -> 43.8, 2-1 59.8 -> 46.0, 6-1 55.6 -> 31.9, 5-5 27.7 -> 14.8, 2-2 22.8 -> 14.1. The bot plays 1-1 the same way (MRB_AUTOPLAY positions), and its fights run at 25-40 fps against 45-58 before. The 11-27 sweep found that the dips in fights are CPU, the cost per character.
+- **Exceptions, new since 11-27.** NullReferenceExceptions, with no stack trace in the console's log:
+  - in play: about 30-40 a second in 7-3 (about 2600 in its 75 s) and about 2300 in 8-1;
+  - on the way back to the menu: about 1250;
+  - otherwise: 12-63 per scene, most of them during its load.
+  The 11-27 sweep had none, and neither did `s8-73-door-a/-b` in 7-3 on hard (2026-11-28 21:11, a base from before PR #17). So they came with master after 95dc399. In 7-3 and 8-1 they may cost frame time of their own.
+  - **Each visit, then gone.** They come with each visit to 7-3 (1221 entered from 7-2 by the game, 1407 loaded from the menu by the sweep) and to 8-1 (878 from 7-4, 1437 from the menu), and stop in the menu (2).
+  - **Not in Vita3K.** The playtest build (master ede51ff, `mrb-vita-20261129-0319-a5c57f70.vpk`) had none in Vita3K (instance 37, `-mrb-sweep 70 -mrb-sweep-list 7-3,8-1 -mrb-difficulty 3`, full install). So the trigger needs the console, or something in the console's run. Not traced yet.
+- **Loads.** 7-2, 7-4, 8-6 and 1-Intro are short passages into the next level: their worst frames (3-6 s) are that load, and their medians aren't play. The longest loads are 25-29 s: the Tutorial, 4-3 and 8-2.
+
+**Under 55 fps, slowest first.** The limit is **a guess from the sweep's numbers alone**: no phases were taken here, only the earlier profiled runs named.
+
+| Scene | fps | likely limit (guess) |
+|---|--:|---|
+| 2-2 | 14.1 | CPU: the opening crowd's fixed steps and characters (crowds rounds 1-2) |
+| 5-5 | 14.8 | CPU: 35 characters (crowds rounds 1-2) |
+| 1-2 | 17.5 | CPU: fights on hard (not profiled) |
+| 8-1 | 18.2 | CPU: list8 waits (11-27) and the exception storm |
+| 7-3 | 19.0 | CPU in the arena fights, the exception storm; the background fill is 2-3 fps of it (GPU) |
+| Survival 6, 4 | 19.8, 20.5 | CPU: survival waves on hard |
+| 2-3, 3-3, 6-2, 4-1 | 20.6-26.5 | CPU: fights (not profiled) |
+| Survival 8, 2 | 27.9, 28.9 | CPU: waves |
+| 4-4, 1-3, 5-3, 5-4, 6-3 | 28.2-30.0 | CPU: fights (frames between 16.7 and 33 ms show as 30 under vsync) |
+| 0-1 | 31.4 | CPU: the prologue fight (59.9 on easy) |
+| 4-2, 6-1 | 31.7, 31.9 | CPU: fights |
+| 3-2 | 32.8 | GPU: snow (about 5 ms, 11-27) plus fights |
+| Survival 7 | 34.1 | CPU: waves |
+| 3-4 | 38.9 | CPU: fights |
+| Survival 1 | 39.8 | CPU: waves |
+| 3-1 | 40.9 | GPU: snow (11-27: 56 fps with the snow hidden) |
+| Survival 0, 3 | 41.1, 42.9 | CPU: waves |
+| 7-1, 1-1, 2-1 | 43.0-46.0 | CPU: fights (60 between them) |
+| Survival 5, 9 | 49.2, 49.7 | CPU: waves |
+| 8-3 | 54.9 | CPU: one fight (p10 28.3) |
+
+- **Next.**
+  - Run the same sweep at `-mrb-difficulty 1`, so it compares with 11-27.
+  - Do a profiled pass (`-mrb-phases -mrb-threads 5`) of the slowest ten, to replace the guesses.
+  - Find where the NullReferenceExceptions come from. They need the console, since Vita3K doesn't throw them.
+- **Runs.** `work/perf/runs/sw1129-a`, `-b`, `-c`; scripts in `work/perf/sw-1129/`. No crash. Afterwards the console got the playtest build (master ede51ff), with args.txt empty and the game closed.
