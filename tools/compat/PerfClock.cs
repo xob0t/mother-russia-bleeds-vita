@@ -13,9 +13,13 @@ using UnityEngine;
 //   -mrb-cpu-mhz <n>    the ARM clock to keep (PS Vita default 444; 0 leaves the power mode's). Only raised.
 //   -mrb-gpu-mhz <n>    the GPU core clock to keep (PS Vita default 222; 0 leaves the power mode's)
 //   -mrb-xbar-mhz <n>   the GPU crossbar clock to keep (default 0: left as it is)
+//   -mrb-clock off      no MrbClock at all: the plugin isn't loaded, no keeper thread, perf.txt's clock flags unread;
+//                       the clocks are the power mode's (or whatever an earlier app left: docs/perf.md)
 // The same flags in ux0:data/MRB/perf.txt (read every 2 s while the game runs, as PerfLights' lights.txt) set the
 // clocks exactly, lower ones included, for A/B runs without a restart (tools/perf.py run --live).
-// Logs MRB_CLOCK lines at start and on each change. Off the PS Vita: nothing.
+// Logs MRB_CLOCK lines at start and on each change, and "keeper back after <s> s" when the keeper's 2 s wait took
+// much longer by the wall clock (a suspend), before its first scePower call (docs/vita.md, Sleep and resume).
+// Off the PS Vita: nothing.
 namespace MrbCompat
 {
     public static class PerfClock
@@ -42,6 +46,11 @@ namespace MrbCompat
         {
             if (!Platform.Vita || started) return;
             started = true;
+            if (Platform.Value("-mrb-clock") == "off")
+            {
+                Debug.Log("MRB_CLOCK off (-mrb-clock off): MrbClock not loaded, the clocks left to the system");
+                return;
+            }
             arm = Mhz("-mrb-cpu-mhz", MaxArm);
             gpu = Mhz("-mrb-gpu-mhz", 222);
             xbar = Mhz("-mrb-xbar-mhz", 0);
@@ -134,11 +143,17 @@ namespace MrbCompat
 
         static void Keep()
         {
+            DateTime last = DateTime.UtcNow;
             while (true)
             {
                 Thread.Sleep(2000);
+                DateTime now = DateTime.UtcNow;
+                double gap = (now - last).TotalSeconds - 2.0;
+                last = now;
                 try
                 {
+                    if (gap >= PowerWatch.GapSeconds)
+                        Debug.Log("MRB_CLOCK keeper back after " + gap.ToString("F1") + " s at " + now.ToLocalTime().ToString("HH:mm:ss") + ", checking the clocks");
                     Live();
                     Apply(false);
                 }
