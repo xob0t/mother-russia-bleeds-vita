@@ -2035,6 +2035,35 @@ The user's playtest (build `mrb-vita-20261129-1209-92c4836f`, master b85feb4) dr
   - Delirium logged only the expected fallback during the `game` Berserk (`LensDistortionBlur is on after Wiggle`); it logs each type once.
   - No exceptions.
 
+**On the console (2026-11-30, .151).**
+- **Build:** `mrb-vita-20261130-0446-1eeadad9` (37af3ef, code-identical to head), installed 05:05:40-05:18:21 and again 05:44:33-05:56:56, each in one hold with its runs.
+- **Flags:** `-mrb-difficulty 3 -mrb-god -mrb-fps-lock off`, and the bot (`-mrb-autoplay`) except in 5-3, where the player stands so the level stays in Delirium. `-mrb-berserk-test 22` cycles the modes, `game` first.
+- **Fps during Berserk** (frames per second over the Berserk's 10 s; just before each, every level ran at 58-60):
+
+  | Level | `game` | `merged` (default) | `lite` | `tint` | `off` |
+  |---|--:|--:|--:|--:|--:|
+  | 3-2 (`bz-32`) | 19.5-19.7 | 41.5 | 44.3-44.4 | 59.5 | 59.5 |
+  | 1-1 (`bz-11`) | 23.1 | 54.0 | 52.6 | 58.1 | 59.7 |
+  | 5-3 in Delirium (`bz-53`) | 15.0-15.2 | 54.6-55.1 | 59.3-59.5 | 59.8 | 59.8 |
+
+  - `game` is the game's three passes, with Delirium's two as well in 5-3.
+  - Master's old `merged` drew the game's 8-tap blur pass only; the playtest's 25 fps in 3-1/3-2 was that.
+- **Look, on the console** (the game's own `DiagShots` during `-mrb-berserk-hold 1`; `docs/img/berserk/12-console-game-merged-lite-tint-off.jpg` and `53-console-delirium-game-merged-lite-tint-off.jpg`, left to right and down: game, merged, lite, tint, off):
+
+  | Mode | 1-2: mean difference from `game` (3 sets) | 5-3 in Delirium (5 sets) |
+  |---|--:|--:|
+  | `merged` | 2.3-3.8 | 0.8-1.1 |
+  | `lite` | 2.6-5.2 | 0.9-1.5 |
+  | `tint` | 8.1-11.9 | 2.8-3.9 |
+  | `off` | 10.8-14.9 | 4.6-5.8 |
+
+  - `merged` now draws the red grade on the console (it didn't before this PR).
+  - `tint`'s colours are `game`'s: in 1-2 its channel means are within 1-4 levels and its chroma within 1-2. Most of its difference is the missing zoom pulse, which moves the whole picture.
+- **Problems:** no exception and no new crash dump. Afterwards the game was closed and args.txt empty (perf.py), with the save at difficulty 3 and friendly fire untouched.
+- **Recommendation: `tint` as the PS Vita default.** It is clearly cheaper where it matters: 3-2 gets 59.5 fps in Berserk against 41.5, and 5-3 59.8 against 54.6-55.1. Its colour is the game's. The cost is the zoom pulse and the red/blue glitch.
+  - `merged` stays the faithful option (`-mrb-gpu-berserk merged`).
+  - The default is still `merged` until the owner chooses.
+
 **The playtest's low-fps stretch** (the same session, Level 3-2, about t=413-495 s, the player standing still before the Berserk at 496 s):
 - **The log can't show it.** The playtest ran with empty args, so there are no heartbeats or phases.
 - **Nothing else is logged in that window** apart from the 10-second crowd and script reports:
@@ -2043,3 +2072,11 @@ The user's playtest (build `mrb-vita-20261129-1209-92c4836f`, master b85feb4) dr
   - BCG off and the UI animator counts normal, so not the empty-registry state of #23.
 - **3-2's timed elements** are 4 RotatingSpotlights and the snow (4 systems as 28 tiles); it has no `Storm` (only 8-1 and 8-2 do).
 - **The guess, unproven:** 3-2's own GPU load, 32.8 fps on hard in the 11-29 sweep. The pending `lf-32` run (`-mrb-level 3-2 -mrb-god -mrb-heartbeat 1 -mrb-gpu-probe 10`, standing still) gives the per-second fps and the probe's fill to check it.
+- **On the console (2026-11-30), not reproduced.**
+  - `lf-32`, standing at the start of 3-2 (`-mrb-heartbeat 1 -mrb-gpu-probe 10`, vsync on as the user plays): 59.9-60.0 fps every second for 110 s.
+  - `lf-32b`, the bot from the start: it was stuck at the first grates from about 15 s in. There, 59.9-60.0 every second for 160 s.
+  - The snow's fill (2.2 screens, 430-660 particles) and the crowd counts stayed flat. Neither run reached the part of the level the user was in (66-148 s after its load, further right).
+  - **Single long frames, none of which moves the per-second fps:**
+    - 37-45 ms at each probe (`-mrb-gpu-probe`'s `FindObjectsOfType`; the measurement's own);
+    - 25-28 ms every other second, which matches the 2-s polls of `lights.txt`/`perf.txt` (PerfLights, PerfGpu, PerfCrowd, each a file read on the main thread).
+  - **Next:** a run that stops the bot further into 3-2 (`-mrb-autoplay-stop <x>`), or the user's own args (`-mrb-heartbeat 1`) the next time they play it.
