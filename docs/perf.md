@@ -2288,6 +2288,26 @@ The user's playtest (build `mrb-vita-20261129-1209-92c4836f`, master b85feb4) dr
 - The session is ready: `work/healpc/scripts/console-bz.sh <vpk>`, one lock hold, with the VPK kept at `work/healpc/vpk/mrb-vita-20261129-2134-8c030d93.vpk` (6c22e41: the review fixes; code-identical to the head apart from docs). Its modes run with `game` first (keep-rt).
 - Three earlier attempts failed on the console's side or because the VPK was pruned from `builds/`, never in a run.
 
+**After merging master with #28 (Delirium)** (build `mrb-vita-20261130-0352-c521d8bf`, db1625b; Vita3K only, no console):
+- **One route.** Berserk and Delirium are both passes appended to the game's own SubShader (`vita_gpu.add_pass_to_game`). Nothing goes through `add_after_game`'s LOD route except the overdraw view.
+- **`check_compile.py`:** 103 of 103 shaders, 0 errors, 560 programs.
+  - Its test project needed the compat files the GPU switches reference (PerfFind/PerfSpawn, the harness), and `-buildTarget psp2`. It had been failing before importing any shader.
+- **Berserk in 1-2** (seven same-moment sets, GAMMA 100). Against `game`, the mean differences are unchanged:
+
+  | Mode | mean difference from `game` |
+  |---|--:|
+  | `merged` | 1.4-2.5 |
+  | `lite` | 1.4-3.1 |
+  | `tint` | 6.3-8.8 |
+  | `off` | 9.2-11.8 |
+
+  Vita3K fps in Berserk: `game` 43.0-46.9, `merged` 57.0-59.8, the others 60.
+- **Delirium in 5-3** (`-mrb-light-alt 8` between `merged` and `game`, Berserk on top):
+  - The merged pass takes over (`SetPass True`, grid 40x22).
+  - While Berserk's merged pass is on, it stands aside (`PerfGpuBerserk is on after Wiggle ...; the game's passes while it is`), so the game's Wiggle and Grayscale run before Berserk's pass, in the game's order.
+  - The frames show no black or broken output.
+  - No exceptions.
+
 **The playtest's low-fps stretch** (the same session, Level 3-2, about t=413-495 s, the player standing still before the Berserk at 496 s):
 - **The log can't show it.** The playtest ran with empty args, so there are no heartbeats or phases.
 - **Nothing else is logged in that window** apart from the 10-second crowd and script reports:
