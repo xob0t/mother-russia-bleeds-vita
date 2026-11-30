@@ -40,8 +40,8 @@ Sources always come from the checkout the tool runs from: `tools/compat`, `tools
 
 What a checkout derives from its own sources stays in its own `work/`, so a worktree never replaces the main checkout's:
 
-- `work/managed`: the patched DLLs, from `tools/rewrite.py`.
-- `work/shaders`: the translated shaders.
+- `work/managed`: the patched DLLs, from `tools/rewrite.py` (`work/managed-gog` from GOG's release).
+- `work/shaders`: the translated shaders (`work/shaders-gog` from GOG's release).
 - `work/bin`: MrbCompat.dll and the rewriter.
 - `work/native`: MrbClock.
 - `work/budget/artscale.json`: from `artscan.py`.
@@ -64,7 +64,7 @@ In the main checkout `SHARED` is the checkout itself, and every path is the same
 ### What keeps one tree's build out of the next
 
 - **Code.** `work/managed` is the checkout's own and is rewritten on every project run. In a worktree, `--reuse-code` works only once that worktree has rewritten the code itself.
-- **Shaders.** In a worktree, the project stage translates the worktree's `tools/shaders` into its own `work/shaders` (5-10 s) when that is missing, when its stamp (`.mrb-source.json`) hashes other sources, or when the last run was partial (shader names given). The main checkout uses its `work/shaders` as it is, the last published translation, as before.
+- **Shaders.** In a worktree, the project stage translates the worktree's `tools/shaders` into its own `work/shaders` (5-10 s) when that is missing, when its stamp (`.mrb-source.json`) hashes other sources, or when the last run was partial (shader names given). The main checkout uses its `work/shaders` as it is, the last published translation, as before. Either way, shaders whose stamp records another release of the game are translated again, and `work/shaders-gog` is made when missing.
 - **Overlay.** The project's overlay (plugins, settings, editor scripts, texture and audio rules) is rewritten by `sync_tree`, which also removes what the rules no longer produce.
 - **Build stage.** It builds only a project that this checkout's project stage last assembled, recorded in the project's `.mrb-inputs.json`. After another tree's project stage, run `pipeline.py all`, not `build` alone.
 - **Interrupted project stage.** The project stage writes that record, marked `"complete": false`, before it changes the project, and marks it complete only at the end. A project stage that failed or was killed part way leaves a mix of two trees, so the build stage refuses it in every checkout until a project stage finishes.

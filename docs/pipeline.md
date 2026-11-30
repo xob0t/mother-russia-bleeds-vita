@@ -8,7 +8,7 @@ Options:
 - `--scenes N` builds only the first N scenes of the build settings, for a quick test build.
 - `--force-rip` exports again even when the cached export is current.
 - `--reuse-code` makes `project` take `work/managed` as it is, without running `tools/rewrite.py`. Use it while the code agents' sources don't compile.
-- `--game DIR` (or `MRB_GAME`) points at another game folder: Steam's install is found by itself, then GOG's. GOG's gets its own export and project (`work/rip-5.3.6p5-gog`, `work/mrb-5.3.6p5-vita-gog`).
+- `--game DIR` (or `MRB_GAME`) points at another game folder: Steam's install is found by itself, then GOG's. GOG's release (told by its code) gets its own export, project, patched DLLs and shaders (`work/rip-5.3.6p5-gog`, `work/mrb-5.3.6p5-vita-gog`, `work/managed-gog`, `work/shaders-gog`).
 - `--unity` builds with the editor instead of the builder.
 
 From a git worktree, `work/`, `builds/` and `tools/external/` are the main checkout's, and the sources are the worktree's (docs/workflow.md). Run builds through `uv run tools/lock.py run vita-build ...`.

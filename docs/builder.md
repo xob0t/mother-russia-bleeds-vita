@@ -6,9 +6,11 @@
 
 ```powershell
 uv run tools/pipeline.py all                          # rip, project, build (the builder), package
-uv run tools/builder/make.py --out <folder> [--vpk <file>]   # the builder alone, after the project stage
-uv run tools/builder/il2cpp.py                        # the code step alone
+uv run tools/lock.py run vita-build "<you>: <why>" --wait 3600 -- uv run tools/builder/make.py --out <folder> [--vpk <file>]
+uv run tools/lock.py run vita-build "<you>: <why>" --wait 3600 -- uv run tools/builder/il2cpp.py
 ```
+
+`make.py` is the builder alone, after the project stage. It builds into `work/builder/make/mrb-vita` by default and refuses a folder in `builds/`, which is the pipeline's: `pipeline.py build` records whose build `builds/mrb-vita` is, and `package` and `vita.py install` read that record. `il2cpp.py` is the code step alone. Both share `work/builder` with the pipeline's builds, so both need the `vita-build` lock.
 
 It reads Unity's files (the PS Vita player and module, IL2CPP, the class libraries, FSBTool, CGIncludes), which `tools/setup.py` extracts from Unity's two installers into `tools/external/unity-5.3.6p5`, and the PS Vita SDK.
 `MRB_UNITY_DATA` names another Unity `Data` folder; an installed editor's works too.
@@ -29,12 +31,15 @@ The rip and project stages run as before; the builder reads what they produce.
 | Textures | The project stage's image and PS Vita settings (the budget rules), imported as the editor does: format, power-of-two DXT only, mipmaps, alpha dilation. DXT with quicktex. | `textures.py` |
 | Sprites | The game's sprites with the .meta's new rect, pivot, border and pixels per unit. The game's meshes stay. | `sprites.py` |
 | Audio | HEVAG banks made by Unity's own FSBTool with Sony's encoder, from the PS Vita module. | `audio.py` |
-| Shaders | The translated shaders (`work/shaders`) compiled with psp2cgc into 5.3's PS Vita text and program blob. | `shaders.py` |
+| Shaders | The translated shaders (`work/shaders`, `work/shaders-gog` for GOG's) compiled with psp2cgc into 5.3's PS Vita text and program blob. | `shaders.py` |
 | Scripts | MonoScripts renamed to `MRB.Game` and `MRB.Firstpass`, MrbCompat's added; MonoManager and RuntimeInitializeOnLoadManager list them. | `data.py` |
 | Project rules | The splash videos left out, the two cameras that never clear set to clear, the characters loaded from `Resources/MrbPlayers` (and left out of the levels' preload lists), the PS Vita Rewired maps, the bypassed mixer effects. | `data.py` |
+| Characters in ResourceManager | One `mrbplayers/<name>` entry per prefab, as the game lists its own Resources prefabs. Every object a prefab reaches that references others gets a dependency entry listing them, which `Resources.Load` uses to load them together: Unity's rule, which all 2,530 of the game's own entries follow. | `data.py` |
 | Settings | PlayerSettings' power mode C (its one PS Vita field in the release data), the PSP2 graphics API, no screen-space shadows. `param.sfo` and `ApplicationInfo.cpp` carry the title, content ID, save quota and +109 MB memory mode. | `data.py`, `make.py`, `il2cpp.py` |
-| Code | The editor's own steps, run directly: UnusedBytecodeStripper2, il2cpp.exe (`--emit-null-checks --enable-array-bounds-check`), psp2snc, psp2ld, MapFileParser. | `il2cpp.py` |
+| Code | The editor's own steps, run directly: UnusedBytecodeStripper2, il2cpp.exe (`--emit-null-checks --enable-array-bounds-check`), psp2snc, psp2ld, MapFileParser. The stripper keeps the methods the game's UnityEvents call by name (`methods_pointedto_by_uievents.xml`): Menu's, `CanvasGroup.set_alpha`, `Animator.SetTrigger`, `EventSystem.SetSelectedGameObject`, read from the events' persistent calls as the editor does. | `il2cpp.py`, `data.py` |
 | Layout | The player `.self`, `Media/`, the SDK's `sce_module`, `sce_sys` with `param.sfo`; the MrbClock plugin. | `make.py` |
+
+Each release of the game has its own project-stage outputs: Steam's `work/managed` and `work/shaders`, GOG's `work/managed-gog` and `work/shaders-gog`. Each records the game it was made from (the hashes of `Assembly-CSharp.dll` and `globalgamemanagers`, in `.mrb-source.json`). The builder stops if the DLLs or shaders were made from another release than the game it reads, for example after a game update without a project run.
 
 Caches in `work/builder`: imported textures, FSBTool banks, psp2cgc programs and compiled C++ objects, keyed by their inputs.
 A rebuild redoes only what changed.
@@ -78,5 +83,6 @@ In Vita3K both play Level 1-1 with the bot (`-mrb-autoplay`) at a median 60 fps 
 
 - **Surface shaders.** Pixel-Tint's `-mrb-lit tint` SubShader (LOD 250) is a Unity surface shader: only the editor's surface shader generator turns it into passes. The builder leaves it out, so `-mrb-lit tint` draws Pixel-Tint with the next SubShader, the one-pass one. The default (`onepass`) is unchanged.
 - **`Particles/Alpha Blended Premultiply`.** The editor compiles Unity's own built-in source for it; the builder compiles the translation of the game's. Same look, other programs.
+- **Shadow variants of `Legacy Shaders/Diffuse`** (`unity_builtin_extra`): the builder rebuilds the built-in shaders from the game's Direct3D 9 programs. Those have no native shadow-map variants, so the shader has 20 PS Vita programs where the editor's has 22. No light in the game casts shadows (all 476 have shadows off), so those variants never run.
 - **Built-in deferred and prepass shaders** (`unity_builtin_extra`): the translator doesn't fit `Internal-DeferredReflections`, `CubeBlur` and the lighting passes, and the builder writes them without PS Vita programs. The PS Vita renders forward and never uses them.
 - **Unity's tight-mesh outlines** for resized sprites: the builder keeps the game's own meshes, drawn from the full-size art.

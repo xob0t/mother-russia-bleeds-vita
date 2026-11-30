@@ -49,7 +49,7 @@ In order, setup:
 - downloads Unity 5.3.6p5's editor installer (from Unity's CDN) and its PS Vita module installer (archive.org's copy of Unity's own). It checks each against its pinned hash and Unity's signature, then extracts the files the build reads, about 400 MB, into `tools/external/unity-5.3.6p5` with 7-Zip. Nothing is installed or run;
 - finds the PS Vita SDK (`SCE_PSP2_SDK_DIR`, `C:\vitasdk\sdk`). If there is none, it downloads SDK 3.570 from archive.org into `C:\vitasdk` and patches it to 3.570.071. `--vita-sdk <archive or folder>` uses yours. It sets `SCE_PSP2_SDK_DIR` for your user;
 - with `--unity`, installs the editor and its module into `%LOCALAPPDATA%\Unity\Editors\5.3.6p5`. Both installers ask for administrator rights;
-- finds the game and prints the doctor's checklist.
+- finds the game and prints the doctor's checklist. `--game <folder>` checks that folder instead. It is for this run only: setup saves nothing about the game.
 
 The installers stay in `work/installers`. Every download is pinned in `tools/doctor.py`.
 A shell opened before setup set `SCE_PSP2_SDK_DIR` doesn't see it. `build.py` reads it from the registry; for the other tools, open a new shell.
@@ -57,7 +57,7 @@ A shell opened before setup set `SCE_PSP2_SDK_DIR` doesn't see it. `build.py` re
 ### The game
 
 The pipeline reads the game from, in order: `--game`, `MRB_GAME`, Steam's install (any Steam library), then GOG's (`C:\GOG Games\Mother Russia Bleeds`, or where GOG Galaxy recorded it).
-The doctor says which one it found and names the other if both are there.
+The release is told by its code (the hash of `Assembly-CSharp.dll`), so a copy of GOG's install counts as GOG's. The doctor says which one it found and names the other if both are there.
 To pick GOG when Steam's install is also there: `uv run build.py --game "C:\GOG Games\Mother Russia Bleeds"`, or set `MRB_GAME` to that folder.
 
 | | Steam (build 1390163) | GOG |
@@ -67,7 +67,7 @@ To pick GOG when Steam's install is also there: `uv run build.py --game "C:\GOG 
 | Data | | every level and `globalgamemanagers` differ; Credits and Loading swap places at the end of the scene list; textures, sounds and shaders are the same files |
 | Steam | `steam_api64.dll`; the game's Steamworks calls fail quietly | no `steam_api64.dll`, and the same quiet failure |
 
-Each source gets its own export and project, `work/rip-5.3.6p5[-gog]` and `work/mrb-5.3.6p5-vita[-gog]`, so switching doesn't redo the other's.
+Each release gets its own export, project, patched DLLs and translated shaders, `work/rip-5.3.6p5[-gog]`, `work/mrb-5.3.6p5-vita[-gog]`, `work/managed[-gog]` and `work/shaders[-gog]`, so switching doesn't redo the other's. The DLLs and shaders record the game they were made from, and the builder stops rather than mix one release's with the other's: run the project stage (or `all`) with the same `--game`.
 A first build from either exports the game (about 80 s). With `--unity`, the editor's first import of a project takes about an hour.
 Both releases have the same company and product, so their PlayerPrefs are the same registry key.
 The PC test-copy tools (`tools/pc_copy.py`, `tools/rewriter/pc_test.py`, `tools/run_player.py`) refuse to touch or run either install.
@@ -111,7 +111,7 @@ The tools' own output goes to `work/logs/tools/` and `work/builder/il2cpp/logs/`
 | `--game <folder>` | The game to read; see [The game](#the-game). |
 | `--development` | A development player. |
 | `--force-rip` | Export again even if the export is current. |
-| `--reuse-code` | Take `work/managed` as it is, without `tools/rewrite.py`. |
+| `--reuse-code` | Take `work/managed[-gog]` as it is, without `tools/rewrite.py`. |
 | `--any-build` | `package`: a build that is still running, failed or was killed. |
 
 `MRB_UNITY_DATA` names another Unity `Data` folder for the builder (an installed editor's also works). `MRB_MIXER_BYPASS` changes the mixer effects the build bypasses.
@@ -130,10 +130,14 @@ On green ([diag.md](diag.md), "A sweep in Vita3K"):
 
 ```
 scp builds/mrb-vita-<...>.vpk green:/opt/vita3k/apps/mrb-vita.vpk
-ssh green 'vita3k -n 31 shot /opt/vita3k/apps/mrb-vita.vpk 90 1'
+ssh green 'rm -rf /opt/vita3k/data/Vita3K/ux0/app/MRBV00001'        # the old install, so no stale file stays
+ssh green 'vita3k -n 31 shot /opt/vita3k/apps/mrb-vita.vpk 240 1'   # installs, then runs
+ssh green 'du -sb /opt/vita3k/data/Vita3K/ux0/app/MRBV00001; unzip -l /opt/vita3k/apps/mrb-vita.vpk | tail -1'
 ssh green 'cd /opt/vita3k/data/Vita3K/ux0/app/MRBV00001/Media/Modules && ln -sf il2CppAssemblies.suprx Il2CppAssemblies.suprx'
 ssh green 'VITA3K_IMG=vita3k-headless-rw vita3k -n 31 shot MRBV00001 60 4'
 ```
+
+Remove the old app folder first. Give the install run a few minutes: a short run can stop the install part-way and leave files cut short. Then compare the installed size (`du -sb`) with the VPK's unpacked size (`unzip -l`'s total): they should be within a few KB (the folders' own sizes). If they aren't, install again.
 
 ## When something fails
 
@@ -144,6 +148,7 @@ The pipeline stops at the first failure and says which step failed, with the end
 - **`rip`:** an unexpected `== rip` that exports again, with no game update and no switch between Steam and GOG, means a bad stamp. Stop and report it.
 - **`project`:** a rewriter failure lists what doesn't resolve (`work/logs/tools/rewrite.log`). "expected at least ..." means a rule matched less than before: another release of the game.
 - **`build` with the builder:**
+  - "... was made from Steam (...), and this build reads GOG (...)" (or the other way): the patched DLLs or shaders are another release's. Run the project stage with the same `--game` as the build.
   - `il2cpp.exe failed` or `psp2snc failed` names its log in `work/builder/il2cpp/logs/`.
   - `psp2cgc ...: error` names the shader and variant.
   - "No PS Vita player at ..." means Unity's files are missing: run setup.
