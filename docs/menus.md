@@ -15,7 +15,7 @@ Main menu (`Menu`):
 - LEADERBOARD goes. The leaderboards are Steam's. The PS Vita build has no Steam, so the item only says "(NOT AVAILABLE)" and can't be opened.
 - QUIT GAME goes. A PS Vita game is closed from the system, not from its own menu (`Application.Quit`).
 - ACHIEVEMENTS, OPTIONS and CREDITS stay. The achievements are the game's own, kept in its save.
-- The game modes (STORY, VERSUS, SURVIVAL, CHALLENGES) stay. Versus works against bots.
+- STORY, SURVIVAL and CHALLENGES stay. VERSUS stays hidden: the game's own carousel (`Menu.SwitchGameMode`) moves two places a press over its four modes, so from STORY both directions give SURVIVAL and VERSUS is never selected (docs/perf.md). The port doesn't change that.
 
 Options (main menu):
 - RESOLUTION goes. The PS Vita's screen is always 960x544, and `ScreenMode` already makes the game's resolution calls do nothing there.
@@ -54,7 +54,7 @@ Players:
 - There, only Player1's keyboard map counts (`Menus.KeyboardPlayer`, at the four calls of `Remapping.GetKeyboardAssignement` in `Menu.ShowPlayers` and the two in `CheckPlayerSelections`). Player 1 has the pad anyway.
 - The joysticks need the same care. The PS Vita player reports four Unity joystick slots whatever is connected, and all but the pad's have an empty name (`MRB_REWIRED joystick slots: 1="PS Vita", 2="", 3="", 4=""`). Rewired makes a joystick of each (`joysticks 4`) and hands them to Player1-4, so every player had a joystick, and the first Vita3K build showed PRESS START for players 2-4 at the top of the level.
 - The `controllers.joystickCount` read in each of those two places goes through `Menus.JoystickCount`. On the PS Vita, it counts a joystick only if its Unity slot (Rewired's 1-based `unityId`) has a name, or is slot 1, the built-in pad, whose name Unity fills in only some seconds after startup.
-- One player: Player 1 adds bots (Triangle) only in VERSUS, which has no opponent without one (`Menus.NoBot` at the start of `Menu.AddBot`), and the ready screen shows the ADD BOT prompt only there (`Menus.BotPrompt`). `-mrb-players coop` in `args.txt` gives bots in every mode, as in the game. Log line: `MRB_MENUS one player: bots only in VERSUS`, the first time it is asked.
+- One player: Player 1 adds bots (Triangle) only in VERSUS (unreachable, above), which has no opponent without one (`Menus.NoBot` at the start of `Menu.AddBot`), and the ready screen shows the ADD BOT prompt only there (`Menus.BotPrompt`). `-mrb-players coop` in `args.txt` gives bots in every mode, as in the game. Log line: `MRB_MENUS one player: bots only in VERSUS`, the first time it is asked.
 - Rewired numbers its players from 0 at runtime (`MRB_DIRECT Rewired players found; ids Player1=0 Player2=1 Player3=2 Player4=3 System=9999999`), whatever the asset's ids. Until 2026-11-27 the direct pad reads (`PerfInput`, docs/perf.md) answered ids 0 and 1 as the pad, so Player2 read it too and pressing Cross on the player selection screen added a second fighter on the same pad. They now answer Player1's and the System player's ids as read from the players.
 - A slot still opens for any joystick, so a PS TV with more pads would offer them their slots. Huntdown removed player two outright; here nothing more was needed.
 

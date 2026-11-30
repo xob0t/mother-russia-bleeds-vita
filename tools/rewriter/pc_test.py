@@ -101,6 +101,9 @@ def main():
     managed, target = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     if 'steamapps' in str(target).lower():
         sys.exit(f'{target} looks like the Steam install; point this at a copy')
+    for install in paths.game_installs():  # GOG's too: never written
+        if target.is_relative_to(install.resolve()):
+            sys.exit(f'{target} is in the {paths.game_source(install)} install ({install}); point this at a copy')
     if not (target / 'Assembly-CSharp.dll').exists():
         sys.exit(f'{target} is not a game Managed folder')
     if (target.parent.parent / 'steam_api64.dll').exists():
@@ -116,7 +119,7 @@ def main():
     compat = rewrite.BIN / f'{assembly_names.COMPAT}.dll'
     rewriter = rewrite.BIN / 'MrbRewriter.exe'
     rewrite.compile_compat(compat)
-    rewrite.compile_rewriter(rewriter)
+    rewriter = rewrite.compile_rewriter(rewriter)
     out = paths.LOCAL_WORK / 'pc-test-out'  # this checkout's patched DLLs
     if out.exists():
         shutil.rmtree(out)

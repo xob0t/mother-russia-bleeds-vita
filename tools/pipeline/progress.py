@@ -41,6 +41,8 @@ POLL_SECONDS = 0.5  # how often following() reads the log
 TAIL_BYTES = 4096  # how much of the log's end last_line() reads
 
 _progress = None  # the display shown, if any
+_drawn = False  # whether it draws (an interactive terminal); else steps print a heartbeat line
+HEARTBEAT_SECONDS = 30  # how often a step prints its state when there are no bars (a log, a pipe)
 NAME_WIDTH = 34  # written(): sharedassets59.assets.resS and Resources/unity_builtin_extra fit
 
 
@@ -93,6 +95,8 @@ def display():
     # Not started without a terminal to draw it on (it would leave an empty line when it stops), or one
     # that can't show its spinner (a forced terminal on a cp1252 stream).
     drawn = console.is_interactive and console.encoding.lower().startswith('utf')
+    global _drawn
+    _drawn = drawn
     with p if drawn else contextlib.nullcontext():
         _progress = p
         try:
@@ -129,10 +133,30 @@ def step(name, total=None, eta=False, count='items'):
         # comes later, as following()'s with a pattern, starts its samples over then.)
         if eta:
             p.advance(task, 0)
+        stop = threading.Event()
+        if not _drawn:  # no bars to watch: a line every HEARTBEAT_SECONDS, with the count and the time so far
+            threading.Thread(target=_heartbeat, args=(p, task, stop), daemon=True).start()
         try:
             yield Step(p, task, escape(name))
         finally:
+            stop.set()
             p.remove_task(task)
+
+
+def _heartbeat(p, task_id, stop):
+    started = datetime.datetime.now()
+    while not stop.wait(HEARTBEAT_SECONDS):
+        task = next((t for t in p.tasks if t.id == task_id), None)
+        if task is None:
+            return
+        elapsed = datetime.timedelta(seconds=round((datetime.datetime.now() - started).total_seconds()))
+        count = ''
+        if task.total and task.fields.get('count') == 'items':
+            count = f' {task.completed:.0f}/{task.total:.0f} ({100 * task.completed / task.total:.0f}%)'
+        elif task.fields.get('count') == 'MB':
+            count = f' {task.completed / 2**20:.0f} MB' + (f'/{task.total / 2**20:.0f}' if task.total else '')
+        text = Text.from_markup(task.description).plain
+        console.print(Text(f'  ... {text}{count}, {elapsed} so far', 'dim'))
 
 
 def track(items, name):

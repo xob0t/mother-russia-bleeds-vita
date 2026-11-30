@@ -90,8 +90,11 @@ class Index:
 
 
 def data_dir(game: Path | None = None) -> Path:
-    game = Path(game or os.environ.get('MRB_GAME') or DEFAULT_GAME)
-    return game / DATA_NAME
+    import paths
+
+    game = Path(game or paths.find_game()[0] or DEFAULT_GAME)
+    player = paths.game_player(game) or game  # GOG's windows_x64, or the folder itself
+    return player / DATA_NAME
 
 
 def data_files(data: Path) -> list[str]:

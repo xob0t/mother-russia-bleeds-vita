@@ -24,7 +24,8 @@ LOCAL_WORK = paths.LOCAL_WORK  # what this checkout derives from its own sources
 ARTIFACTS = WORK / 'logs'
 
 VERSION = '5.3.6p5'  # the game's own Unity; the port keeps it (PLAN.md, route B)
-GAME = Path(os.environ.get('MRB_GAME') or r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds')
+# The game: MRB_GAME, else Steam's install, else GOG's (tools/paths.py find_game; --game overrides). Read only.
+GAME = paths.find_game()[0] or paths.STEAM_GAME
 EDITOR = Path(os.environ['LOCALAPPDATA']) / 'Unity' / 'Editors' / VERSION / 'Editor'
 UNITY = EDITOR / 'Unity.exe'
 EDITOR_DATA = EDITOR / 'Data'
@@ -33,12 +34,16 @@ ASSETRIPPER = EXTERNAL / 'assetripper-2.0.0' / 'AssetRipper.GUI.Free.exe'
 CECIL = EXTERNAL / 'mono.cecil-0.10.0-beta6' / 'Mono.Cecil.dll'
 CSC = Path(os.environ['WINDIR']) / 'Microsoft.NET' / 'Framework64' / 'v4.0.30319' / 'csc.exe'
 
-RIP = WORK / f'rip-{VERSION}'
-PROJECT = WORK / f'mrb-{VERSION}-vita'
+SOURCE = paths.game_source(GAME)  # 'Steam', 'GOG' or 'a copy', by the game's code (tools/paths.py)
+# Each release has its own export, project, patched code and translated shaders: '' for Steam's, '-gog' for GOG's
+# (paths.store_suffix). Switching between them redoes neither's, and the builder never mixes one's with the other's.
+STORE_SUFFIX = paths.store_suffix(GAME)
+RIP = WORK / f'rip-{VERSION}{STORE_SUFFIX}'
+PROJECT = WORK / f'mrb-{VERSION}-vita{STORE_SUFFIX}'
 # This checkout's own, so a worktree's project stage never replaces the main checkout's (tools/paths.py).
-MANAGED_PATCHED = LOCAL_WORK / 'managed'  # tools/rewrite.py's output (the code agent's patched DLLs)
-RENAMED = LOCAL_WORK / 'managed-renamed'  # the game DLLs as project plugins (rename stage)
-SHADERS = LOCAL_WORK / 'shaders'  # the shader agent's translated .shader files
+MANAGED_PATCHED = LOCAL_WORK / f'managed{STORE_SUFFIX}'  # tools/rewrite.py's output (the code agent's patched DLLs)
+RENAMED = LOCAL_WORK / f'managed-renamed{STORE_SUFFIX}'  # the game DLLs as project plugins (rename stage)
+SHADERS = LOCAL_WORK / f'shaders{STORE_SUFFIX}'  # the shader agent's translated .shader files
 BUILD = BUILDS / 'mrb-vita'
 VPK = BUILDS / 'mrb-vita.vpk'
 
@@ -47,10 +52,47 @@ CONTENT_ID = f'IV0000-{TITLE_ID}_00-0000000000000000'
 
 
 def game_data(game: Path = GAME) -> Path:
-    data = next(game.glob('*_Data'), None)
+    """The game's <name>_Data folder: in the folder itself (Steam, a copy) or in GOG's windows_x64."""
+    player = paths.game_player(game)
+    data = next(player.glob('*_Data'), None) if player else None
     if data is None:
-        sys.exit(f'No <name>_Data folder in {game} (MRB_GAME)')
+        sys.exit(f'No <name>_Data folder in {game} (nor in its windows_x64): set MRB_GAME or pass --game')
     return data
+
+
+def game_identity():
+    """The game's identity (paths.game_identity): what outputs made from it record."""
+    return paths.game_identity(GAME)
+
+
+def made_from(folder: Path):
+    """The game identity an output folder's stamp records, or None."""
+    return (paths.read_stamp(folder / paths.STAMP) or {}).get('game')
+
+
+def check_made_from(folder: Path, what: str, legacy_ok: bool = False):
+    """Stop unless folder (patched code, translated shaders) was made from this game: its stamp's game identity
+    must be GAME's. legacy_ok: a stamp without one (made before the stamps had it) passes, for Steam's folders."""
+    if not folder.is_dir():
+        progress.fail(
+            f'{what}: no {folder}. Run the project stage for this game first: '
+            f'uv run tools/pipeline.py project --game "{GAME}"'
+        )
+    recorded = made_from(folder)
+    if recorded is None:
+        if legacy_ok and not STORE_SUFFIX:
+            return
+        progress.fail(
+            f'{what}: {folder} has no record of the game it was made from. Run the project stage again: '
+            f'uv run tools/pipeline.py project --game "{GAME}"'
+        )
+    current = game_identity()
+    if {k: recorded.get(k) for k in ('code', 'managers')} != {k: current[k] for k in ('code', 'managers')}:
+        progress.fail(
+            f'{what}: {folder} was made from {recorded.get("source")} ({recorded.get("release") or "another release"}),'
+            f' and this build reads {current["source"]} ({current["release"] or "another release"}) at {GAME}. Run '
+            f'the project stage for it first: uv run tools/pipeline.py project --game "{GAME}"'
+        )
 
 
 def log(message):

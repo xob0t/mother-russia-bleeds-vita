@@ -36,6 +36,8 @@ The 5.3.6p5 editor is installed with its Vita module, and it runs in batch mode 
 
 A stays an option for later, to cut build times.
 
+**Update (2026-11-30): route A is built.** `tools/builder` (docs/builder.md) retargets the shipped data with the export's assets and the project stage's rules, and builds the code with the editor's own tools run directly. It is the default build; route B stays as `--unity`. Unity's files come from its installers, so no editor install and no license are needed.
+
 ## Two ways to build
 
 ### A. Retarget the shipped data (recommended)
