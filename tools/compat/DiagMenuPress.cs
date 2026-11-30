@@ -1,0 +1,155 @@
+using System;
+using System.Diagnostics;
+using System.Reflection;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.SceneManagement;
+using Debug = UnityEngine.Debug;
+
+// -mrb-menu-press: frame times around each left/right press in the main menu's paged screens (docs/perf.md,
+// "The achievements screen"). The Menu's Update starts a page change by setting its field `transition` to -1 or 1
+// (SwitchAchievement, SwitchGameMode, the level select, the leaderboards); this watches that field and, from the
+// frame before it changes to Window seconds after, logs one line per press:
+//   MRB_PRESS n= on=<the selected object> dir= page=<achievement page before the press> frames= max=<ms>
+//             avg=<ms> first=<the press frame's ms> before=<average ms over the half second before>
+//             rebuild_max= after_max=<-mrb-canvas-time's split of the slowest frame, ms; -1 without it>
+// Frame times are wall-clock between this object's Updates, as the heartbeat's. Works with real presses (Vita3K's
+// key, vitacompanion's press) and with MenuTest's ach:<dir> step on the PC copy. Nothing runs without the flag.
+namespace MrbCompat
+{
+    public class DiagMenuPress : MonoBehaviour
+    {
+        const float Window = 0.6f;
+        const BindingFlags Fields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+        static bool installed;
+        readonly Stopwatch clock = Stopwatch.StartNew();
+        readonly float[] ring = new float[64];
+        readonly float[] ringAt = new float[64];
+        int ringNext;
+        long lastTicks = -1;
+
+        MonoBehaviour menu;
+        FieldInfo transitionField, pageField, eventsField;
+        int lastTransition;
+        string scene;
+
+        // The press being measured.
+        bool open;
+        float openUntil, maxMs, sumMs, firstMs, beforeMs, rebuildMax, afterMax;
+        int frames, presses, dir, page, layoutsMax, graphicsMax;
+        string sample;
+        string on;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        public static void Install()
+        {
+            if (installed) return;
+            installed = true;
+            if (Array.IndexOf(Platform.Args, "-mrb-menu-press") < 0) return;
+            var host = new GameObject("MrbDiagMenuPress");
+            host.hideFlags = HideFlags.HideAndDontSave;
+            DontDestroyOnLoad(host);
+            host.AddComponent<DiagMenuPress>();
+            PerfCanvas.Sample = true;
+            Debug.Log("MRB_PRESS tracing the menu's left/right page changes");
+        }
+
+        void Update()
+        {
+            long now = clock.ElapsedTicks;
+            float ms = lastTicks < 0 ? 0f : (float)((now - lastTicks) * 1000.0 / Stopwatch.Frequency);
+            lastTicks = now;
+            float t = Time.realtimeSinceStartup;
+            ring[ringNext] = ms;
+            ringAt[ringNext] = t;
+            ringNext = (ringNext + 1) % ring.Length;
+
+            if (open) Add(ms, t);
+
+            string active = SceneManager.GetActiveScene().name;
+            if (active != scene)
+            {
+                scene = active;
+                menu = null;
+                lastTransition = 0;
+            }
+            if (scene != "Menu") return;
+            if (menu == null && !Find()) return;
+
+            int transition = (int)transitionField.GetValue(menu);
+            if (transition != 0 && lastTransition == 0 && !open) Begin(transition, t);
+            lastTransition = transition;
+        }
+
+        bool Find()
+        {
+            foreach (MonoBehaviour m in FindObjectsOfType<MonoBehaviour>())
+            {
+                if (m.GetType().Name != "Menu") continue;
+                Type type = m.GetType();
+                transitionField = type.GetField("transition", Fields);
+                pageField = type.GetField("current_achievement_page", Fields);
+                eventsField = type.GetField("event_system", Fields);
+                if (transitionField == null) return false;
+                menu = m;
+                return true;
+            }
+            return false;
+        }
+
+        void Begin(int direction, float t)
+        {
+            open = true;
+            presses++;
+            dir = direction;
+            page = pageField != null ? (int)pageField.GetValue(menu) : -1;
+            EventSystem events = eventsField != null ? eventsField.GetValue(menu) as EventSystem : null;
+            GameObject selected = events != null ? events.currentSelectedGameObject : null;
+            on = selected != null ? selected.name : "(nothing)";
+            openUntil = t + Window;
+            frames = 0;
+            maxMs = sumMs = rebuildMax = afterMax = 0f;
+            layoutsMax = graphicsMax = -1;
+            sample = "";
+            firstMs = -1f;
+            // The half second before this frame (this frame's own time is in the ring's last slot).
+            float sum = 0f;
+            int n = 0;
+            for (int i = 2; i <= ring.Length; i++)
+            {
+                int k = (ringNext - i + ring.Length) % ring.Length;
+                if (ringAt[k] <= 0f || t - ringAt[k] > 0.5f) break;
+                sum += ring[k];
+                n++;
+            }
+            beforeMs = n > 0 ? sum / n : -1f;
+        }
+
+        // ms is the frame that ended at this Update: the press frame's own work shows in the next one.
+        void Add(float ms, float t)
+        {
+            frames++;
+            if (firstMs < 0f) firstMs = ms;
+            sumMs += ms;
+            if (PerfCanvas.FrameGraphics > graphicsMax)
+            {
+                graphicsMax = PerfCanvas.FrameGraphics;
+                sample = PerfCanvas.FrameSample;
+            }
+            layoutsMax = Math.Max(layoutsMax, PerfCanvas.FrameLayouts);
+            if (ms > maxMs)
+            {
+                maxMs = ms;
+                rebuildMax = PerfCanvas.FrameRebuildMs;
+                afterMax = PerfCanvas.FrameAfterMs;
+            }
+            if (t < openUntil) return;
+            open = false;
+            Debug.Log("MRB_PRESS n=" + presses + " on=" + on + " dir=" + dir + " page=" + page + " frames=" + frames +
+                      " max=" + DiagFlags.F(maxMs, 1) + " avg=" + DiagFlags.F(sumMs / frames, 1) + " first=" + DiagFlags.F(firstMs, 1) +
+                      " before=" + DiagFlags.F(beforeMs, 1) + " rebuild_max=" + DiagFlags.F(rebuildMax, 1) + " after_max=" + DiagFlags.F(afterMax, 1) +
+                      " layouts_max=" + layoutsMax + " graphics_max=" + graphicsMax + " graphics=" + sample);
+        }
+    }
+}
