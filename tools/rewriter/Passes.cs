@@ -431,7 +431,40 @@ partial class MrbRewriter
         if (past.Length != 1) throw new InvalidOperationException("Character.Punch: " + past.Length + " branches past the parent test, not 1");
         past[0].Operand = test;
         Count("guards Character.Punch gun path through the parent test", 1);
-        return 2 + guarded + 1;
+
+        // A hit that IsEnemy accepts whose parent holds no Character (with friendly fire on IsEnemy accepts any object):
+        // char_script is null, and `if (char_script != null) {...} else { ShakeAndVibrate(...); ...; char_script.HurtReal(...); }`
+        // throws in the else. The shake stays; the HurtReal statement starts with
+        //   if (char_script == null) { Guards.NoCharacter(collider, "Character.Punch"); goto <after HurtReal>; }
+        // so the loop goes on to the next hit.
+        Instruction store = read.Next.Next.Next.Next.Next.Next;
+        var charScript = store.Operand as FieldReference;
+        if (store.OpCode != OpCodes.Stfld || charScript == null)
+            throw new InvalidOperationException("Character.Punch: the char_script read isn't stored in a field");
+        Instruction nullTest = store.Next;  // ldarg.0; ldfld char_script; ldnull; op_Inequality; brfalse <else>
+        if (nullTest.OpCode != OpCodes.Ldarg_0 || nullTest.Next.Operand != charScript || nullTest.Next.Next.OpCode != OpCodes.Ldnull ||
+            !Calls(nullTest.Next.Next.Next, "UnityEngine.Object", "op_Inequality") ||
+            (nullTest.Next.Next.Next.Next.OpCode != OpCodes.Brfalse && nullTest.Next.Next.Next.Next.OpCode != OpCodes.Brfalse_S))
+            throw new InvalidOperationException("Character.Punch: no char_script != null test after the read");
+        Instruction elseStart = (Instruction)nullTest.Next.Next.Next.Next.Operand, hurt = null;
+        for (Instruction i = elseStart; i != null; i = i.Next)
+            if (Calls(i, "Character", "HurtReal")) { hurt = i; break; }
+        Instruction hurtStatement = null;
+        for (Instruction i = elseStart; i != null && i != hurt; i = i.Next)
+            if (i.OpCode == OpCodes.Ldarg_0 && i.Next.OpCode == OpCodes.Ldfld && i.Next.Operand == charScript) hurtStatement = i;
+        bool shakes = false;
+        for (Instruction i = elseStart; i != null && i != hurtStatement; i = i.Next) shakes |= Calls(i, "Character", "ShakeAndVibrate");
+        if (hurt == null || hurtStatement == null || !shakes)
+            throw new InvalidOperationException("Character.Punch: the else isn't ShakeAndVibrate ... char_script.HurtReal(...)");
+        FieldReference hitCollider = ((Instruction)test.Next).Operand as FieldReference;  // the parent test's ldfld collider
+        InsertBeforeRetarget(punch, hurtStatement,
+                             Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, charScript), Instruction.Create(OpCodes.Ldnull),
+                             Instruction.Create(OpCodes.Call, (MethodReference)parentTests[0].Next.Next.Operand),  // UnityEngine.Object op_Equality
+                             Instruction.Create(OpCodes.Brfalse, hurtStatement),
+                             Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, hitCollider), Instruction.Create(OpCodes.Ldstr, "Character.Punch"),
+                             Instruction.Create(OpCodes.Call, CompatMethod(module, "Guards", "NoCharacter")), Instruction.Create(OpCodes.Br, hurt.Next));
+        Count("guards Character.Punch HurtReal on no Character", 1);
+        return 2 + guarded + 2;
     }
 
     // Each collider.transform.parent.GetComponentInChildren<T>() in a method (only T named only, if given) becomes

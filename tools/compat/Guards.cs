@@ -32,23 +32,63 @@ namespace MrbCompat
         }
 
         // collider.transform.parent.GetComponentInChildren<T>() where the hit collider has no parent: null, which the
-        // game's code after it tests for, as it does in Character.Punch's own test (an enemy hit with no parent is
-        // skipped). The first hit of each object at each site says what it is (MRB_GUARD parentless).
-        static readonly HashSet<string> described = new HashSet<string>();
-
+        // callers skip (Player.DetectTarget continues, Character.CheckWeaponTouched returns). The first hit of each object
+        // at each site in each level says what it is (MRB_GUARD parentless).
+        // Such hits come with friendly fire on (Toolbox.friendly_fire, the save's FRIENDLY FIRE): Character.IsEnemy then
+        // accepts any object, Level 4-1's Birds too (root objects, Untagged, a trigger on the Interactible layer).
         public static T InParent<T>(Transform child, string site)
         {
             Transform parent = child.parent;
             if (parent != null) return parent.GetComponentInChildren<T>();
-            Hit(site + " parentless hit");
-            if (described.Count < 32 && described.Add(site + child.GetInstanceID()))
-            {
-                GameObject go = child.gameObject;
-                Debug.Log("MRB_GUARD parentless " + site + ": " + go.name + " tag=" + go.tag + " layer=" + LayerMask.LayerToName(go.layer) +
-                          " scene=" + go.scene.name + " at " + DiagFlags.F(child.position.x, 2) + "," + DiagFlags.F(child.position.y, 2) +
-                          " children=" + child.childCount + " components=" + string.Join(",", go.GetComponents<Component>().Select(c => c == null ? "null" : c.GetType().Name).ToArray()));
-            }
+            Site entry = Of(parentless, site, " parentless hit", "parentless ");
+            Hit(entry.HitKey);
+            Describe(entry, child);
             return default(T);
+        }
+
+        // Character.Punch's last else: a hit IsEnemy accepted whose parent holds no Character (friendly fire on). The game
+        // shakes the camera and calls char_script.HurtReal on null; the rewriter keeps the shake and skips the call here,
+        // and the loop goes on to the next hit (MRB_GUARD no-character).
+        public static void NoCharacter(Component hit, string site)
+        {
+            Site entry = Of(noCharacter, site, " hit with no Character", "no-character ");
+            Hit(entry.HitKey);
+            if (hit != null) Describe(entry, hit.transform);
+        }
+
+        // Per kind and site: the Hit key and the log's label, made once, and the objects described in this level (at most
+        // DescribedPerLevel of them, cleared at each level start and checkpoint restart: PerfFind.LevelEpoch).
+        const int DescribedPerLevel = 16;
+
+        sealed class Site
+        {
+            public string HitKey, Label;
+            public readonly HashSet<int> Described = new HashSet<int>();
+            public int Epoch = -1;
+        }
+
+        static readonly Dictionary<string, Site> parentless = new Dictionary<string, Site>(), noCharacter = new Dictionary<string, Site>();
+
+        static Site Of(Dictionary<string, Site> kind, string site, string hitSuffix, string labelPrefix)
+        {
+            Site entry;
+            if (!kind.TryGetValue(site, out entry)) kind[site] = entry = new Site { HitKey = site + hitSuffix, Label = labelPrefix + site };
+            return entry;
+        }
+
+        static void Describe(Site entry, Transform child)
+        {
+            if (entry.Epoch != PerfFind.LevelEpoch)
+            {
+                entry.Epoch = PerfFind.LevelEpoch;
+                entry.Described.Clear();
+            }
+            if (entry.Described.Count >= DescribedPerLevel || !entry.Described.Add(child.GetInstanceID())) return;
+            GameObject go = child.gameObject;
+            Debug.Log("MRB_GUARD " + entry.Label + ": " + go.name + " tag=" + go.tag + " layer=" + LayerMask.LayerToName(go.layer) +
+                      " parent=" + (child.parent == null ? "-" : child.parent.name) + " scene=" + go.scene.name +
+                      " at " + DiagFlags.F(child.position.x, 2) + "," + DiagFlags.F(child.position.y, 2) + " children=" + child.childCount +
+                      " components=" + string.Join(",", go.GetComponents<Component>().Select(c => c == null ? "null" : c.GetType().Name).ToArray()));
         }
 
         // Language.GetData(key) of a key the language data lacks.
