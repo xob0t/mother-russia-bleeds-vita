@@ -38,7 +38,8 @@ SCRIPTS = {
 # MrbCompat's lighting switches, compiled into the test player (the perf scene drives them).
 COMPAT = {'PerfLights.cs': 'Scripts', 'PerfLightList.cs': 'Scripts', 'PerfSpriteTiles.cs': 'Scripts', 'DiagLights.cs': 'Scripts', 'Platform.cs': 'Scripts', 'Log.cs': 'Scripts'}
 # MrbCompat's GPU switches (docs/gpu.md), driven by the gpu scene.
-COMPAT.update({name: 'Scripts' for name in ('PerfGpu.cs', 'PerfGpuRes.cs', 'PerfGpuOverdraw.cs', 'PerfGpuProbe.cs', 'PerfGpuBerserk.cs')})
+COMPAT.update({name: 'Scripts' for name in ('PerfGpu.cs', 'PerfGpuRes.cs', 'PerfGpuOverdraw.cs', 'PerfGpuProbe.cs', 'PerfGpuBerserk.cs', 'PerfGpuHeal.cs',
+                                          'PerfGpuKeepRt.cs', 'PerfGpuDelirium.cs')})
 GAME = Path(r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds\Mother Russia Bleeds_Data')
 # The game's RainDistortion particles (levels 6-1, 6-2, Survival 6) draw this texture with Custom/Distortion.
 RAIN_TEXTURE = ('sharedassets16.assets', 104)

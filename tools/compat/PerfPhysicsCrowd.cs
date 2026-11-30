@@ -25,7 +25,7 @@ using UnityEngine;
 // The same idle set, per frame:
 //   - Character.MrbLateQuiet(): MrbQuiet and nothing LateUpdate shows would change (PerfPhysicsPasses.cs). At
 //     Character.LateUpdate's start: if (PerfPhysicsGate.Late && PerfPhysicsCrowd.SkipLate(MrbLateQuiet(),
-//     ref mrb_late, ref mrb_anim, ref mrb_anim_dt, anim)) { shadow_maker.MrbSprite(sprite_renderer.sprite); return; }
+//     ref mrb_late, ref mrb_anim, ref mrb_anim_dt, anim, controls_activated)) { shadow_maker.MrbSprite(sprite_renderer.sprite); return; }
 //     -mrb-late-idle n: LateUpdate runs one frame in n (staggered); in the others the shadow (and Level 8-1/8-2's
 //     reflection) gets the Body's current sprite (ShadowMaker.MrbSprite, added by the rewriter), which is all that
 //     changes while the character stands.
@@ -123,15 +123,16 @@ namespace MrbCompat
             animEver |= animEvery > 1;
             updateEver |= updateEvery > 1;
             // Once on, the hooks keep running so paused Animators and owed time are given back.
-            PerfPhysicsGate.Late = lateEvery > 1 || animEver;
+            PerfPhysicsGate.Late = lateEvery > 1 || animEver || batchEver;
             PerfPhysicsGate.Update = updateEver;
         }
 
         // mrb_late counts down to the next full LateUpdate (0: not idle); mrb_anim to the next Animator step (0: the
         // game's, enabled; > 0 paused by us), mrb_anim_dt the time it owes.
-        public static bool SkipLate(bool quiet, ref int late, ref int animState, ref float animTime, Animator anim)
+        public static bool SkipLate(bool quiet, ref int late, ref int animState, ref float animTime, Animator anim, bool controls)
         {
             lateCalls++;
+            if (batchEvery > 1 || animState < 0 || (animState > 0 && animEvery <= 1)) return BatchLate(quiet, controls, ref late, ref animState, ref animTime, anim);
             if (quiet && animEvery > 1 && anim != null)
             {
                 if (animState <= 0)
@@ -183,6 +184,202 @@ namespace MrbCompat
             }
             lateSkipped++;
             return true;
+        }
+
+        // -mrb-anim-batch <n>|game (PerfCrowd.cs): an idle character's Animator runs in the engine's own batched update one
+        // frame in n, and is disabled in the others. Its speed for that frame is raised so the frame advances it by the
+        // time of the frames it missed: the frames before it give their time (Time.deltaTime, the game's time) and the
+        // frame itself is estimated as the last one, so a frame shorter or longer than that one advances it a little less
+        // or more. Unlike -mrb-anim-idle's manual Animator.Update (as costly as the batched one, so it saved nothing),
+        // this leaves out the Animator's work in n-1 frames of n.
+        // mrb_anim: 0 the game's; k > 0 ours, disabled, k frames before its next frame; -1 enabled for that frame, its
+        // speed raised. mrb_anim_dt: the time it owes. A Play, SetTrigger or ResetTrigger by name on an Animator held
+        // disabled (PerfCrowdAnim) enables it first, and the character's next LateUpdate leaves it to the game for that
+        // frame; on an Animator in its catch-up frame (raised speed, from that LateUpdate to the next) it puts the speed
+        // back to 1, so a state played then doesn't run fast. The raised speed is only set in a frame whose LateUpdate
+        // the late gate skips (a full LateUpdate's Animate sets the speed back to 1), so nothing is held while the late
+        // gate is off (-mrb-late-idle game or 1), and only for an Animator at speed 1 in a game at time scale 1.
+        // Only an Animator in its Idle or Walk state (a blocked walker: MrbQuiet's "standing") and not in a transition
+        // is taken, at each of its frames: a character that stays idle in the game's sense while it plays something else
+        // (Mock, Talk, an order) keeps its Animator every frame. Nor one whose character has its controls off, nor one a
+        // Play or trigger by name touched in this frame (an animation event's Play lands after the Animator ran).
+        // -mrb-anim-batch-trace: MRB_CROWD anim-batch trace lines, an Animator's state time when it is taken and after its
+        // next frame (the first 60), to see that a re-enabled Animator goes on where it was.
+        static int batchEvery;
+        static bool batchEver;
+        static readonly Dictionary<int, Animator> batchOwned = new Dictionary<int, Animator>(), batchRaised = new Dictionary<int, Animator>();
+        // The frame of the last Play, SetTrigger or ResetTrigger by name on each Animator (PerfCrowdAnim, while anim-batch is
+        // on): one touched this frame isn't taken, so a Play from an animation event in this frame's Animator update
+        // (Enemy.GiveOrder -> ReceiveOrder's Play) is evaluated before anything is held.
+        static readonly HashSet<int> touched = new HashSet<int>();
+        static int touchedFrame = -1;
+        static readonly int idleHash = Animator.StringToHash("Idle"), walkHash = Animator.StringToHash("Walk");
+        static int traceState, traced;
+        static readonly Dictionary<int, float> traceTime = new Dictionary<int, float>();
+        static readonly Dictionary<int, float> traceOwed = new Dictionary<int, float>();
+        public static int BatchOwned { get { return batchOwned.Count; } }
+        // Held or in a catch-up frame: PerfCrowdAnim calls Wake only then.
+        public static bool BatchActive { get { return batchEvery > 1 || batchOwned.Count + batchRaised.Count > 0; } }
+        public static int BatchEvery { get { return batchEvery; } }
+        public static int BatchTaken, BatchFrames, BatchWoken;
+
+        public static void ConfigureBatch(int n)
+        {
+            batchEvery = n > 1 ? n : 0;
+            batchEver |= batchEvery > 1;
+            PerfPhysicsGate.Late = lateEvery > 1 || animEver || batchEver;
+        }
+
+        public static void Wake(Animator anim)
+        {
+            if (anim == null) return;
+            int id = anim.GetInstanceID();
+            if (batchEvery > 1)
+            {
+                int frame = Time.frameCount;
+                if (frame != touchedFrame)
+                {
+                    touched.Clear();
+                    touchedFrame = frame;
+                }
+                touched.Add(id);
+            }
+            if (batchRaised.Remove(id))
+            {
+                anim.speed = 1f;
+                BatchWoken++;
+            }
+            if (!batchOwned.Remove(id)) return;
+            anim.enabled = true;
+            BatchWoken++;
+        }
+
+        static bool Tracing
+        {
+            get
+            {
+                if (traceState == 0) traceState = System.Array.IndexOf(Platform.Args, "-mrb-anim-batch-trace") >= 0 ? 1 : 2;
+                return traceState == 1 && traced < 60;
+            }
+        }
+
+        static bool BatchLate(bool quiet, bool controls, ref int late, ref int animState, ref float animTime, Animator anim)
+        {
+            // The late gate's decision first: the raised speed is only set in frames whose LateUpdate is skipped.
+            bool skip = false;
+            if (quiet && lateEvery > 1)
+            {
+                lateQuiet++;
+                if (late <= 0 || late > lateEvery) late = 1 + frameStagger++ % lateEvery;
+                if (--late == 0) late = lateEvery;
+                else
+                {
+                    lateSkipped++;
+                    skip = true;
+                }
+            }
+            else late = 0;
+            if (anim == null)
+            {
+                animState = 0;
+                return skip;
+            }
+            bool mine = animState != 0;
+            if (animState == -1)
+            {
+                // The frame it ran in: its speed back.
+                anim.speed = 1f;
+                batchRaised.Remove(anim.GetInstanceID());
+                animState = 0;
+                animTime = 0f;
+                if (Tracing) Trace(anim, "ran");
+            }
+            else if (animState > 0 && anim.enabled)
+            {
+                // Woken by a Play or trigger (or enabled by someone): the game's for this frame.
+                animState = 0;
+                animTime = 0f;
+                batchOwned.Remove(anim.GetInstanceID());
+                return skip;
+            }
+            int n = batchEvery;
+            // Not with its controls off: a character the game holds (Character.Reset plays Idle with the controls off, and
+            // Character.Update releases it once Idle's normalizedTime reaches 0.1).
+            if (!quiet || !controls || n <= 1 || lateEvery <= 1 || Time.timeScale != 1f)
+            {
+                if (animState > 0)
+                {
+                    anim.enabled = true;
+                    batchOwned.Remove(anim.GetInstanceID());
+                }
+                animState = 0;
+                animTime = 0f;
+                return skip;
+            }
+            if (animState == 0)
+            {
+                // It ran this frame (the game's, or our frame): disabled for the next n-1.
+                if (!anim.enabled || (!mine && anim.speed != 1f)) return skip;
+                AnimatorStateInfo info = anim.GetCurrentAnimatorStateInfo(0);
+                if ((info.shortNameHash != idleHash && info.shortNameHash != walkHash) || anim.IsInTransition(0)) return skip;
+                if (touchedFrame == Time.frameCount && touched.Contains(anim.GetInstanceID())) return skip;
+                if (Tracing) Trace(anim, "taken", info.normalizedTime, animTime);
+                anim.enabled = false;
+                int taken = anim.GetInstanceID();
+                if (!batchOwned.ContainsKey(taken) && !mine) BatchTaken++;
+                batchOwned[taken] = anim;
+                animState = mine ? n - 1 : 1 + frameStagger++ % (n - 1);
+                animTime = 0f;
+                return skip;
+            }
+            float dt = Time.deltaTime;
+            animTime += dt;
+            animSkipped++;
+            if (--animState > 0) return skip;
+            if (!skip || dt <= 0f)
+            {
+                animState = 1;  // the next frame
+                return skip;
+            }
+            anim.speed = (animTime + dt) / dt;
+            anim.enabled = true;
+            batchOwned.Remove(anim.GetInstanceID());
+            batchRaised[anim.GetInstanceID()] = anim;
+            if (Tracing) traceOwed[anim.GetInstanceID()] = animTime + dt;
+            animState = -1;
+            animTime = 0f;
+            BatchFrames++;
+            return skip;
+        }
+
+        static readonly List<int> dropped = new List<int>();
+
+        static void Prune(Dictionary<int, Animator> set)
+        {
+            dropped.Clear();
+            foreach (KeyValuePair<int, Animator> entry in set)
+                if (entry.Value == null) dropped.Add(entry.Key);
+            foreach (int id in dropped) set.Remove(id);
+        }
+
+        // A taken Animator's state time, and after its next frame the time it has then, with the time it owed.
+        static void Trace(Animator anim, string what, float time = 0f, float owed = 0f)
+        {
+            int id = anim.GetInstanceID();
+            if (what == "taken")
+            {
+                traceTime[id] = time;
+                return;
+            }
+            float before, due;
+            if (!traceTime.TryGetValue(id, out before)) return;
+            traceOwed.TryGetValue(id, out due);
+            AnimatorStateInfo info = anim.GetCurrentAnimatorStateInfo(0);
+            traced++;
+            UnityEngine.Debug.Log("MRB_CROWD anim-batch trace id " + id + ": state time " + before.ToString("F3") + " when taken, " + info.normalizedTime.ToString("F3") +
+                      " after its next frame (state " + (info.shortNameHash == idleHash ? "Idle" : info.shortNameHash == walkHash ? "Walk" : info.shortNameHash.ToString()) +
+                      ", clip " + info.length.ToString("F3") + " s), owed " + due.ToString("F3") + " s + that frame");
+            traceTime.Remove(id);
         }
 
         // Enemy.Update's gate. GameManager.delta is raised by the owed time for one call and put back by
@@ -301,6 +498,11 @@ namespace MrbCompat
 
         public static void SceneChanged()
         {
+            // OnLevelWasLoaded comes for additive loads too (the EndScore scene over a finished level, with the level's
+            // characters, and an ally kept over the load, still there): only destroyed Animators leave the sets.
+            Prune(batchOwned);
+            Prune(batchRaised);
+            touched.Clear();
             children.Clear();
             lastParent = lastFound = null;
         }

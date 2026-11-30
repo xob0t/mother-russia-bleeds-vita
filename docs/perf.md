@@ -1650,6 +1650,575 @@ Nothing here was profiled (no `-mrb-phases`). perf.txt's CPU samples are single 
 - Runs: `work/perf/runs/sw1129b-*`. Scripts (`hold1-3.sh`, `health.py`, `crowd.py`, `cpu.py`) and outputs: `work/perf/sw-1129b/`.
 - No crash. At the end the console has this build installed, the game closed and args.txt empty.
 
+## Crowds, round 3: idle Animators, wall casts and the enemy count (2026-11-29, console .151, hard difficulty)
+
+On hard, after the registry fix, the fight scenes are CPU-bound in big crowds: 5-5 38.0 fps (59 with no enemy near), Survival 6 39.1, 8-3 40.4, 4-4 45.0, 4-1 46.5, 2-2 48.8 (the sweep above).
+Code: `tools/compat/PerfCrowdWall.cs`, `PerfCrowdEnemies.cs`, `PerfPhysicsCrowd.cs` (BatchLate), `PerfCrowd.cs` (the flags), `PerfCrowdAnim.cs` (the wake), rewriter `PerfCrowdPasses.cs` (HookWallCasts, HookEnemyCount).
+
+**Where a crowd frame goes now** (`cc1-prof`, master b85feb4, `mrb-vita-20261129-1209-92c4836f.vpk`; the bot, god mode, uncapped, `-mrb-difficulty 3 -mrb-phases -mrb-threads 5 -mrb-cost 10 -mrb-fixed-profile`, 150 s each of 5-5, 8-3, 2-2 and 4-1, `-mrb-crowd-alt 8` with two knock-outs; ms a frame, the medians of the default windows; `work/perf/cc2/prof.py`):
+
+| Scene | fps | frame | fixed | Box2D's last step | update | anim | late | render | biggest scripts |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| 5-5 (35 characters) | 47.9 | 20.9 | 1.7 | 3.7 | 3.8 | 2.7 | 2.9 | 3.8 | Character.LateUpdate 2.1 (34 calls), Character.FixedUpdate 1.6 (23), Enemy.Update 1.4 (33) |
+| 8-3 (up to 32 enemies) | 32.5 | 30.7 | 5.2 | 4.0 | 5.6 | 2.6 | 2.8 | 4.2 | Character.FixedUpdate 3.5 (30), Enemy.Update 2.0 (16), Character.LateUpdate 1.6 (17), **SpawnCheckpoint.Update 1.1** (4) |
+| 2-2 opening | 52.9 | 18.9 | 2.1 | 2.1 | 4.3 | 1.4 | 2.0 | 3.8 | Character.FixedUpdate 1.7, Enemy.Update 1.2, Weapon.FixedUpdate 0.9 (27 weapons) |
+| 4-1 | 47.7 | 21.0 | 1.4 | 1.3 | 3.1 | 1.5 | 1.2 | 4.1 | prerender 7.0: the main thread waits for the GPU (not crowd-bound in this run) |
+
+- The main thread runs 95-97% of CPU 0 in 5-5's crowd (MRB_THREADS), so that crowd is CPU-bound, as the sweep said.
+- Knock-outs, the median of each window minus its neighbouring default windows (range):
+
+| Off | 5-5 | 8-3 | 2-2 | 4-1 |
+|---|--:|--:|--:|--:|
+| the characters' Animators (`-mrb-crowd-ko anims`) | **+9.5** (+9.4 to +10.5); anim 2.67 -> 0.52 ms | +2.2 (-16.2 to +15.1) | +0.2 (-1.5 to +6.4) | -0.3 |
+| fixed steps at 25 Hz (`-mrb-crowd-hz 25`) | +2.2 (+2.1 to +3.5) | +0.3 | +4.8 (-1.5 to +9.7) | -0.1 |
+
+- In 5-5 the Animators are the largest single cost, about 2 ms a frame for 35 characters, and 70-75% of them belong to idle spectators (MRB_PHYS: 24.8 of 35 LateUpdates a frame skipped by the idle gate).
+  The physics agent's `-mrb-anim-idle 4` stepped those by hand (`Animator.Update`) and saved nothing: a manual step costs what the engine's batched update costs.
+- The wall linecasts (the `linecast` and `walls` sections of `-mrb-fixed-profile`: Character.FixedUpdate's security casts and CheckWalls) cost 0.65-0.8 ms a frame in 5-5 and 8-3, and almost all of them find nothing.
+- SpawnCheckpoint.Update: each of 8-3's four checkpoints calls GameManager.ForceCheckEnemies every frame while it waits for the fight to thin out (two FindGameObjectsWithTag and a GetComponentInChildren per enemy), and all four ask the same question in the same frame.
+
+**The changes.** All are switchable live through perf.txt and in `-mrb-crowd-alt` variants; `game` restores the game's code.
+- `-mrb-anim-batch <n>|game` (default `game` everywhere since the console A/B below, where it cost fps; it was 4 on the PS Vita in the builds tested; PerfPhysicsCrowd.BatchLate): an idle character's Animator (the late gate's idle set, MrbLateQuiet), while it is in its Idle or Walk state and not in a transition, is disabled n-1 frames in n and runs in the nth in the engine's own batched update. For that frame its speed is raised to (owed time + last frame's time) / last frame's time, so it catches up the frames it missed.
+  - The raised speed is set only in a frame whose LateUpdate the late gate skips (a full LateUpdate's Animate sets the speed back to 1), only for an Animator at speed 1, and only at time scale 1. It is put back to 1 in the next LateUpdate. So nothing is held while the late gate is off (`-mrb-late-idle game` or 1): a held Animator would never get a frame to run in.
+  - Not taken either: an Animator whose character has its controls off (Character.Reset plays Idle with the controls off, and Character.Update releases the character once Idle's normalizedTime reaches 0.1: batching would delay a fresh enemy's release), and one that a Play, SetTrigger or ResetTrigger by name touched in this frame. An animation event runs in the engine's Animator update, after that Animator may have run: Enemy.GiveOrder's ReceiveOrder plays "ReceiveOrder" on a COP standing in Idle, and the COP stays quiet, so without the frame test its LateUpdate would take it before the Play was evaluated.
+  - The set of held Animators survives OnLevelWasLoaded, which also comes for the additive EndScore load over a finished level (and with an ally kept over the load); only destroyed Animators leave it.
+  - The state test is taken at each of its frames. MrbLateQuiet is the character's state, not the Animator's: a character that mocks (LockControls and Play("Mock")), talks, gives or waits for an order stays quiet while its Animator plays something else, and such an Animator is never held. Walk is allowed for the blocked walkers MrbQuiet counts as standing (5-5's spectators walking in place).
+  - The first frame the character isn't idle, its Animator is enabled again. A Play, SetTrigger or ResetTrigger by name on an Animator held disabled (each such call goes through PerfCrowdAnim) enables it first, and that frame is left to the game. On an Animator in its catch-up frame (enabled with its speed raised, from one LateUpdate to the next: the next frame's FixedUpdate and Update run in between) such a call puts the speed back to 1 first, so the state played then runs at its own speed (Enemy.ReceiveOrder's Play, the KOZLI kick, a fatality's victim).
+  - What changes: an idle character's sprite changes up to n-1 frames late (an Idle clip changes sprite every 0.117 s); its Animator's time-based transitions and events come up to n-1 frames late; the catch-up uses the last frame's length, so a frame longer or shorter than that one moves the animation slightly less or more.
+- `-mrb-wall-cast on|check|game` (PS Vita default on; PerfCrowdWall.cs): the game's 30 `Physics2D.LinecastNonAlloc` calls (Character's security casts, CheckWalls and CheckBottom, Weapon's, ParticleCheck's, Player's, the bosses', ...) go to PerfCrowdWall.Linecast. A cast whose mask holds only WallTop, WallBottom and Destructible is answered 0 without casting when no collider on those layers has its box (Collider2D.bounds, grown by 0.05) near the line. For a BoxCollider2D its own turned rectangle is tested too: 5-5's diagonal walls are boxes turned 45 degrees, whose bounds cover much of the band.
+  - The colliders: every loaded Collider2D on those layers, inactive ones and those kept over loads included (PerfFind.SceneComponents), collected at each scene change and level start, plus those in what the game makes (PerfSpawn, taken as soon as PerfSpawn.Made moves). Their boxes are read again each frame. One with a Rigidbody2D (kinematic too), an Animator or an Animation above it is also checked at each cast when its last box, grown by 4 units (more than a body moves in a frame of at most 3 fixed steps), is near the line: its bounds (one call) are compared with those last read, and only if they moved is it read again in full, so a moving prop's box is never a step old. The bounds miss one case: a box centred on its pivot, turned from +θ to −θ or to 180°−θ, keeps the same bounds while its turned rectangle changes, so its rectangle would stay the old one until the next frame's read. It is theoretical: nothing in the checked levels moves (`reread=0.0` below). A level start logs which colliders get that check (`MRB_CROWD wall-cast <scene>: N colliders, checked at casts: ...`). One that was inactive or disabled at the frame's read is tested again at every cast.
+  - No cast is skipped before a level's start (its objects arrive over several frames of the load), nor in a scene where PerfCrowdCast's scan finds a wall that can move (3-4, 8-1), nor outside levels.
+  - What it doesn't cover: a collider with no Rigidbody2D, Animator or Animation above it, moved by a script between the frame's read and a cast in the same frame (seen from the next frame on; PerfCrowdCast's scan turns the scene off for walls with a script above them, and no game code moves a wall or a Destructible otherwise), and a moving body teleported more than 4 units within a frame.
+  - `check` casts every skipped cast as well and counts each skipped one that found something (`MRB_CROWD wall-cast check` lines, `check_missed=` in the stats line).
+- `-mrb-enemy-count cache|game` (PS Vita default cache; PerfCrowdEnemies.cs, rewriter HookEnemyCount): in GameManager.GetEnemiesObject and GetBerserksObject (ForceCheckEnemies' two halves), `gameObject.transform.parent.GetComponentInChildren<Enemy>()` goes to PerfCrowdEnemies.EnemyIn, which keeps the Enemy found under each character root while it exists. The tag searches, the life, ground-box, activeInHierarchy and AI-type tests run at every call as the game's do, so the count is the game's: a kill, a tag change (passive to Enemy, a PIG turning berserk) or an object switched on counts at once. Only a found Enemy is kept, so a root whose Enemy the game's call doesn't see is searched each time; a kept Enemy on an object switched off is left out by the count's own activeInHierarchy test.
+  - The review of the first version (a count reused for the rest of the frame) found that a stale count could hold a SpawnCheckpoint off for its 0.5-s check and CameraCheckpoint for its 0.2-s retry, and that tag changes and SetActive don't move PerfSpawn.Made; that version is gone.
+- New `MRB_CROWD` lines every 10 s: `wall-cast <scene>: per frame cast= skipped= colliders=`, `anim-batch <scene>: per frame held= run= taken= woken=`, and the wall-cast line's `checked=` (moving colliders' bounds compared at casts), `reread=` (boxes read again in full at casts), `frame_reads=` and `boxes=` (the once-a-frame reads): the registry's own cost, a call or a few each, `enemy-count <scene>: per frame searched= kept=`. `-mrb-anim-batch-trace` logs, for the first 60 holds, an Animator's state time when it is taken and after its next frame (`MRB_CROWD anim-batch trace`).
+
+**Gameplay.** wall-cast and enemy-count give the game's answers (checked below). anim-batch changes timing only for idle characters (standing, nothing in progress, not hit, no weapon, controls on: the late gate's set) whose Animator is in Idle or Walk, wherever they stand, the player's side included:
+- while one is held, its sprite changes, its Animator's time-based transitions and events, and the `anim_info` the game reads (Character.Animate's GetCurrentAnimatorStateInfo, in its full LateUpdates) can be up to n-1 frames behind;
+- a held walker that leaves Walk (the character stops being idle) gets its Animator back at once, and the walk time it was owed (at most n-1 frames) is dropped;
+- the character's own actions are not delayed: any action makes it non-idle (its Animator is given back in that frame's LateUpdate, before the Animator next runs), and a Play, trigger or animation-event order is never held over (above). An Animator playing anything but Idle or Walk (a mock next to the player, an order, a talk) runs at full rate.
+
+**Vita3K** (instances 33 and 34, the builds retitled MRBZ00001 with `work/perf/cc2/retitle.py`; difficulty 3, the bot, god mode):
+- Build a6d4ee7 (`mrb-vita-20261129-1729-90f76504.vpk`): 5-5 for 150 s with `-mrb-wall-cast check`, and a sweep of 8-3, 2-2, 3-4 and 4-1. No exception, and no skipped cast that would have found something. In 3-4 cast reuse and wall-cast stay off (`cast-reuse off in Level_3-4: a wall can move`).
+- Build 34525b3 (`mrb-vita-20261129-1755-1ade86fe.vpk`, with the turned-box test): 5-5 for 200 s, and a sweep of 2-3, 6-2, Survival 6, 8-1 and 7-3, all with `-mrb-wall-cast check`. No skipped cast would have found something. wall-cast skips 90-100% of these casts in 8-3, 2-2, 2-3, 4-1, 6-2, 7-3 and Survival 6, about 55% in 5-5 (characters near the diagonal walls), and none in 8-1 (its Delirium walls can move).
+- anim-batch holds 19-25 of 5-5's spectators' Animators at a time, and 8-11 in 8-3's fight. The cramps stand in their line with their shadows (`/opt/vita3k/out/cc2-55a-end.png` on green).
+- One message-less NullReferenceException came at a sweep's Survival 6 -> Menu transition (`cc2-sw2`). It also comes with all three flags at `game` (`cc2-s6g`: three Survival 6 passes, one exception at the third transition), so these changes don't cause it.
+
+**After the second review**: Animators touched by a Play or trigger in the frame and characters with their controls off are not taken; the held set survives additive loads; the wall-cast stats count the registry's re-reads.
+- Build bc0ce2c (`mrb-vita-20261129-2126-2ef7a65a.vpk`), Vita3K, 5-5, 8-3, 6-1, 6-2 and 6-3 with `-mrb-wall-cast check`: no exception, no skipped cast that would have found something. But the new counts showed the moving colliders' full re-reads at casts nearly as many as the casts skipped (8-3: 74.6 re-reads a frame for 89.8 skipped), so a skipped cast saved a 40-50-us cast for several calls of reading. A moving collider is now first compared by its bounds (one call) and read in full only when they changed:
+- Build 947bdc8 (`mrb-vita-20261129-2153-b1234305.vpk`), Vita3K, 5-5, 8-3, 6-2 and 2-2 with `-mrb-wall-cast check`: no exception, no skipped cast that would have found something. Every wall collider in these levels sits under a kinematic Rigidbody2D (`checked at casts: Ground-0 (kinematic body), Diagonal-0 (kinematic body), ...`), so all get the check, and none moved: `reread=0.0` throughout, with about one bounds read per skipped cast (8-3: `skipped=45.9 checked=33.6`; 2-2: `skipped=54.8 checked=36.2`), against a 40-50-us cast saved.
+
+**After the review fixes** (build 0bffeab, `mrb-vita-20261129-2027-7f17667d.vpk`, Vita3K instances 33 and 34, difficulty 3):
+- 5-5, 8-3 and 2-2 for 150 s each with `-mrb-wall-cast check -mrb-anim-batch-trace`: no exception; no skipped cast that would have found something; anim-batch holds 20-25 of 5-5's Animators, 0-6 in 8-3 and 0 in 2-2's fights; enemy-count searches no hierarchy once each character's Enemy is kept (8-3: `searched=0.0 kept=25-90` a frame).
+- **A re-enabled Animator goes on where it was** (the review's open question for Unity 5.3): the trace gives each held Animator's state time (normalizedTime) when it is taken and after its next frame. Each next take starts at the time the last frame left (`0.050 -> 0.122`, then `0.122 -> 0.258`, `0.258 -> 0.415`, ... for one spectator), and the time keeps growing through the loops (1.58 after 0.7 s of a 0.5-s Idle clip), so the state isn't restarted. Each catch-up frame advances it by 0.13-0.16 of the clip for 0.067 s owed plus the frame itself, about what the clock gives.
+- 5-5 with `-mrb-late-idle game` and anim-batch 4: no Animator is held (no `anim-batch` stats line in 120 s), no exception.
+
+**Third check** (1c1184b): a moving collider destroyed earlier in the frame (a Destructible's StartDestroy) is skipped before its bounds are read; anim-batch's touched set holds only the current frame's Animators. Build 6b38d4f (master merged), Vita3K, 5-5, 8-3, 2-2 and 4-1 for 120 s each with `-mrb-wall-cast check`: no exception (4-1's null checks are gone with master's fix), no skipped cast that would have found something, `reread=0.0`.
+
+**Console A/B** (`cc2-ab1`, build 6b38d4f, `mrb-vita-20261129-2233-c041cded.vpk` installed 02:07:10-02:20:35 on 2026-11-30 and run in the same hold; the bot, god mode, difficulty 3, uncapped, no phase timing; 150 s each of 5-5 three times, 2-2 twice, 8-3 twice, Survival 6, 7-3 and 8-1; `-mrb-crowd-alt 10` between the defaults of that build (anim-batch 4, wall-cast on, enemy-count cache) and four variants: each change at `game`, and all three at `game`).
+fps median of the default windows, then each variant's window minus its neighbouring default windows (median, range; `tools/perf_alt.py`). **A positive number means the game's code was faster, so the change costs fps; a negative one means the change gains.**
+
+| Scene | defaults fps | anim-batch `game` | wall-cast `game` | enemy-count `game` | all three `game` |
+|---|--:|--:|--:|--:|--:|
+| 5-5 (6 / 6 / 6 / 3 windows) | 43.5 | **+3.9** (-5.3 to +15.4) | **-4.3** (-6.3 to -1.3) | +1.9 (-0.6 to +5.0) | +1.0 (-1.3 to +2.1) |
+| 8-3 (4 / 4 / 4 / 2) | 33.2 | +1.7 (+0.3 to +22.4) | **-6.1** (-20.7 to -0.2) | -1.3 (-13.1 to +1.7) | -2.3 (-13.4 to +8.8) |
+| Survival 6 (2 / 2 / 2 / 1) | 38.0 | +1.7 (-0.5 to +4.0) | -0.9 (-3.6 to +1.9) | -1.0 | +0.4 |
+| 2-2 opening (4 / 4 / 4 / 2) | 55.8 | -2.3 (-24.1 to +4.0) | +1.4 (-21.5 to +3.2) | +1.0 (0.0 to +8.9) | +5.0 (-11.9 to +21.9) |
+| 7-3 (2 / 2 / 2 / 1) | 33.8 | -0.8 (-2.4 to +0.7) | -0.2 | +1.5 (+0.1 to +2.9) | +0.2 |
+| 8-1 (2 / 2 / 2 / 1) | 54.4 | -0.9 (-3.5 to +1.7) | +0.7 (wall-cast is off in 8-1 anyway) | -1.2 | -9.6 (one window) |
+
+- **wall-cast gains**: +4.3 fps in 5-5, every window positive (+1.3 to +6.3), and +6.1 in 8-3 (every window positive, +0.2 to +20.7). More than the profile's 0.65-0.8 ms of Character casts: Weapon's, ParticleCheck's and the other sites are in it too. Nothing in Survival 6, 7-3 or 2-2 beyond the noise; 8-1 has it off (movable walls).
+- **anim-batch costs fps**: 5-5 ran 3.9 fps faster with it at `game` (four of six windows), 8-3 and Survival 6 +1.7. The all-three column agrees: in 5-5 it gives +1.0, about wall-cast's -4.3 plus anim-batch's +3.9 and enemy-count's +1.9. The Animators' own work saved in 3 frames of 4 (about 1.5 ms by the knock-out) is less than what disabling and enabling an Animator component every few frames costs the engine (about 12 switches a frame in 5-5's crowd). Why a switch costs that much wasn't measured; the likely part is the player's own work at OnEnable/OnDisable (adding the Animator back to its update list and binding it). **Its default is now `game` everywhere** (this commit; not rebuilt: the flag at `game` is the code the A/B's b1 windows ran).
+- **enemy-count** is within the noise everywhere (-1.3 to +1.9, ranges across 0). It gives the game's answers and stays on; 8-3's spawn waits were not long enough in these passes to show the 1.1 ms.
+- The 4-variant rotation leaves 2-6 windows per variant and scene; Survival 6, 7-3 and 8-1 had one pass each, so their rows are rough. No exception in the run; at the end the save's difficulty byte (Savegame.nekro 0x570) reads 3, args.txt is empty and the game is closed.
+
+**Runs, installs and builds.**
+- `cc1-prof`: install of `mrb-vita-20261129-1209-92c4836f.vpk` (master b85feb4) 16:39:35-16:52:06, run 16:52-17:04 in the same hold.
+- Builds: a6d4ee7 `mrb-vita-20261129-1729-90f76504.vpk`, 34525b3 `mrb-vita-20261129-1755-1ade86fe.vpk`, 0bffeab (review fixes) `mrb-vita-20261129-2027-7f17667d.vpk`, bc0ce2c (second review) `mrb-vita-20261129-2126-2ef7a65a.vpk`, 947bdc8 (wall-cast bounds check) `mrb-vita-20261129-2153-b1234305.vpk`, 6b38d4f (third check, master merged) `mrb-vita-20261129-2233-c041cded.vpk`. The install of the second at 18:09 stopped when the console's FTP timed out; nothing ran on it.
+- Vita3K runs: `/opt/vita3k/out/cc2-*` on green. Scripts: `work/perf/cc2/` (`hold1.sh`, `hold2.sh`, `prof.py`, `retitle.py`).
+
+## The null checks in 4-1 and 0-1 (2026-11-29 evening, console .151)
+
+The healthy re-sweep (above) still logged IL2CPP null checks ("A null value was found where an object instance was required."): 143-144 in Level 4-1 over 3 s, from the frame the bot first leads, 5 in Level 0-1 (4 in the 11-27 sweep), and 1 in Survival 7. The PS Vita player logs them with no stack.
+
+**Where they come from.** A measurement build (`MRB_EXC_TRACE=1`, docs/diag.md `-mrb-exc-trace`) keeps a stack of the game's open calls, so the log names the throw site. Build `mrb-vita-20261129-1712-1f32424d.vpk` (master a486df6 plus the trace), run `exc41-t1` (`-mrb-sweep 90 -mrb-sweep-list 1,14`, Tutorial into 0-1, then 4-1, the re-sweep's other flags, `-mrb-exc-trace`):
+
+| Scene | exceptions | thrown in |
+|---|--:|---|
+| Level 4-1 | 145 | `Player.Update > Player.UpdateAI > Player.DetectTarget`, one a frame |
+| Level 0-1 | 4 | `Character+<Punch>c__Iterator13.MoveNext` (the `Punch` coroutine) |
+
+Both are the game's own code. The only reads in them that can be null are `collider.transform.parent.GetComponentInChildren<T>()` of a hit collider:
+- `Player.DetectTarget` is the bot's look ahead. With no target, `UpdateAI` calls it every frame after `FollowPlayer`, and it linecasts ahead (GroundHitbox, Destructible and Interactible layers, and GroundHitbox along the move). Each hit that `IsEnemy` accepts is looked up in its parent: `collider.transform.parent.GetComponentInChildren<Enemy>()`, and `<Player>` for the move. A hit with no parent throws, and the rest of the look ahead (`target_near`, the weapon search) is skipped that frame. In 4-1 that lasts from the bot's first lead until the camera lock at x 18 turns its controls off, the 3 s of the burst.
+- `Character.Punch` does the same for a weapon it touches and for the gun path. It has its own test (`else if (collider.transform.parent == null) continue;`), but only on the enemy path. So the game's authors knew such hits exist.
+- The rewritten `DetectTarget` calls no port code that could be null (only `PerfCache.NameToLayer`), and the trace leaves no game call inside it open.
+
+Only an AI player runs `DetectTarget` (`InitAI`, `UpdateAI`, `ManageAI`): the test bot, or a co-op bot added at PLAYER SELECTION. `Punch` runs for every character.
+
+**Not reproduced off the console.** The PC copy (`-mrb-level 4-1`, `-mrb-sweep-list 2,14`) and Vita3K (instance 37: `-mrb-level 4-1`, `-mrb-sweep-list 2-3,4-1`, and 4-1 with the re-sweep's exact flags) threw none. The 11-25 console run `long28` took the bot down the same path in 4-1 (leading at +6.1 s, the camera lock at x 18) with none either. So it depends on something the console has and they lack; the `MRB_GUARD parentless` lines below name the object.
+
+**The fix** (`GuardGameNulls` in tools/rewriter/Passes.cs, with `Guards.InParent` in tools/compat/Guards.cs):
+- Three of the four reads go through `Guards.InParent<T>(transform, site)`: both in `DetectTarget`, and `Punch`'s weapon touch. It returns the parent's component as before, and null for a collider with no parent. Each caller skips a null: `DetectTarget` continues on a null `Enemy` or `Player`, and `CheckWeaponTouched` returns on a null weapon.
+- `Punch`'s `char_script` read is not guarded, because a null there isn't skipped: it falls into the loop's last `else`, which shakes the camera and calls `char_script.HurtReal(...)`. Instead the gun path (a non-enemy hit by an enemy holding a gun), which branched past the game's own `parent == null` test, now branches to that test. A parentless hit then continues on both paths, as the game does for an enemy hit.
+- A guarded hit counts as `MRB_GUARD first <site> parentless hit`, and the first hit of each object at each site logs what it is: `MRB_GUARD parentless <site>: <name> tag= layer= scene= at x,y children= components=`. The gun path's parentless hits aren't logged: they take the game's test.
+- A hit collider whose parent exists but has no `Character` still reaches `HurtReal` on null on either path, as in the game; that wasn't seen and isn't changed.
+
+**Also:**
+- with `-mrb-phases`, an uncaught exception now names the Unity message it left (`MRB_PHASES thrown in ...`);
+- `MRB_EXC_TRACE=1` / `-mrb-exc-trace` gives the full managed stack in a measurement build.
+
+**Survival 7's one** was not traced; it came once in `sw1129b-c` (1186.9 s, in a fight), and the confirmation run below includes Survival 7.
+
+**Runs and installs.**
+- Trace build `mrb-vita-20261129-1712-1f32424d.vpk` (a486df6 + the trace, `MRB_EXC_TRACE=1`), installed on .151 in the hold of `exc41-t1` (17:1x-17:31).
+- Fix build `mrb-vita-20261129-2009-f526a728.vpk` (5cfb074, no trace; a copy in `work/exc41/`). The first fix build, `1747-42fdc99c` (608927c), guarded Punch's `char_script` read too and was never installed.
+- Vita3K: the re-sweep's build (`92c4836f`) as MRBZ00001, instance 37 (runs `out/exc41-v1..v3.log` on green).
+- PC copy: `work/exc41/pc` (hard links of `work/pcgame/mrb`, with its own Managed, globalgamemanagers and save).
+- Scripts and logs: `work/exc41/`.
+
+**Confirmation on the console: not run yet.** The first fix build's install and run (`exc41-f1`: Tutorial into 0-1, 4-1, Survival 7, the re-sweep's flags) got the device lock three times from 18:05 to 18:46, and each time the install stopped at connect: vitacompanion answered neither FTP (1337) nor commands (1338). From 18:49 to 19:41 `vita.py status` gave `FTP 1337 answers; commands 1338: no answer` every 4 minutes. Nothing was installed, so the console still has the trace build `1f32424d`, the game closed, and args.txt empty (written in `exc41-t1`'s hold). At 20:1x it still answered no commands. The after-counts and the `MRB_GUARD parentless` lines need that run (`work/exc41/scripts/hold2.sh`, now with build `2009-f526a728`), once vitacompanion is restarted on the console.
+
+## Level 5-3's Delirium (2026-11-29 evening, console .151 and Vita3K)
+
+5-3 was the 11-29 sweep's slowest scene. It held a flat 33 ms frame (30.0 fps) through the whole Delirium sequence, with or without a fight, on hard and on easy.
+**The cause: Colorful's Wiggle effect in its Complex mode, a full-screen pass of 142 GPU cycles a pixel.**
+The fix, `-mrb-gpu-delirium merged` (PerfGpuDelirium.cs, on by default on the PS Vita), draws Delirium's effects as one pass of 4 cycles a pixel. **On the console 5-3 now holds 59.9 fps through Delirium**, against 30.0.
+
+**What Delirium draws.** `Delirium` (the game's script) turns on two image effects on the main camera for the whole sequence.
+- **Grayscale** at Amount 0.5: 7 cycles a pixel.
+- **Wiggle**, Complex mode, Frequency 12, Amplitude 0.01: each pixel reads the frame at uv plus a wave offset.
+  - psp2shaderperf: 142 cycles a pixel. The offset takes eight sines and cosines, and the texture read depends on it.
+  - At about 0.15 ms per cycle a pixel over the screen (docs/gpu.md), that is about 20 ms of GPU a frame for this one pass.
+- Delirium also fades in four full-screen "FrigoCrise" backgrounds over the level's own (`-mrb-gpu-probe`: fill 1.4 → 2.6 screens).
+- The same script runs Level 8-2's Delirium.
+
+**Where the time goes.**
+- Console .151, build `mrb-vita-20261129-1703-470c819f` with `-mrb-gpu-delirium game` (master's behaviour).
+- Flags: `-mrb-level 5-3 -mrb-autoplay -mrb-god -mrb-heartbeat 1 -mrb-fps-lock off -mrb-difficulty 3 -mrb-phases`.
+- Beats from 6 s after the start to the end of the fight: 25-44 s a run (`work/scene53/delirium.py`).
+
+| Run | setting | fps median (p10) | frame ms | prerender ms | render ms |
+|---|---|--:|--:|--:|--:|
+| `s53-g0` | the game's (with `-mrb-threads 5 -mrb-gpu-probe 10`) | **30.0** (29.5) | 33.4 | 19.2 | 3.9 |
+| `s53-gN` | the game's, no profiling | 30.0 (29.5) | | | |
+| `s53-g1` | Wiggle kept off (`-mrb-disable-fx Wiggle`) | **59.9** (59.9) | 16.7 | 5.6 | 3.3 |
+| `s53-g2` | Grayscale kept off | 31.4 (30.4) | 31.8 | 15.2 | 7.0 |
+| `s53-g3` | both kept off | 59.9 (59.9) | 16.7 | 5.7 | 3.1 |
+| `s53-g4` | ARM 333 instead of 444 (`-mrb-cpu-mhz 333`) | 29.6 (29.4) | 33.8 | 15.1 | 6.7 |
+| `s53-g5` | GPU 166 instead of 222 (`-mrb-gpu-mhz 166`) | 22.7 (22.1) | 44.1 | 27.5 | 4.6 |
+| `s53-g6` | the FrigoCrise backgrounds hidden (`-mrb-gpu-hide FrigoCrise`) | 31.9 (31.2) | 31.4 | 15.1 | 5.5 |
+
+- **GPU-bound.** The main thread waits 15-19 ms of each frame in prerender for the render thread.
+  - Slowing the ARM by a quarter changes nothing.
+  - Slowing the GPU by a quarter stretches the frame by a third (33 → 44 ms), as the clocks predict.
+- **No vsync cliff.** At GPU 166 the frame is 44 ms, so at 222 the GPU needs about 33 ms. The flat 30 fps is the GPU's real time, not a frame just over 16.7 ms rounded up.
+- **All of it is Wiggle.**
+  - Without Wiggle the frame is 16.7 ms, with Grayscale still on.
+  - Without Grayscale it stays at 30 fps.
+  - The second background costs little: 31.9 fps with it hidden.
+
+**The change: `-mrb-gpu-delirium game|merged|pixel`.**
+- PerfGpuDelirium.cs. PerfGpu.cs reads the flag, also live from lights.txt. The PS Vita default is `merged`.
+- **One pass.** Just before the main camera culls, while the game has Wiggle enabled, PerfGpuDelirium disables Wiggle and Grayscale for that render. It then draws one pass from their current settings.
+  - At the end of the frame their enabled flags are put back, so Delirium's script and Wiggle's own timer see the game's state. PerfGpuBerserk works the same way.
+- **The wave at a grid's vertices.** The offset is a smooth function of uv, about two waves across the screen. So the pass draws a 40 x 22 grid over the screen and computes the game's offset at its vertices.
+  - Each pixel then does one plain texture read and the grayscale mix.
+  - Cost: 4 cycles a pixel, against 7 + 142 for the game's two passes, and one render target less.
+  - Accuracy: the interpolated wave is off by at most 0.6 px against the game's per-pixel one. Computed over the screen at 9 moments, it is 0.57 px at most per axis, 0.62 px p99 for both axes together.
+  - A 32-column grid would be off by 0.8 px and a 48-column one by 0.4 px. `-mrb-gpu-delirium-grid <columns>` sets it.
+  - `pixel` computes the wave per pixel in the same single pass (136 cycles), for comparing.
+- **BrightnessContrastGamma.** With the GAMMA option off 100 that effect is on too, after Wiggle on every camera. The pass applies it last, as the game does (20 cycles a pixel with it).
+- **Other effects.** The main camera's effects come in the same order in every scene. Read from the scenes with `work/scene53/camorder.py`:
+  - SunshaftEffect, Blur, FisheyeEffect, GlitchEffect, ColorCorrectionRamp, (Pixelate), Grayscale, Levels, Wiggle, Colorful's Glitch, RGBSplit, BrightnessContrastGamma, AnalogTV, LensDistortionBlur; LoFiPalette after them in 8-5.
+  - The merged pass runs last. The effects before Grayscale (a pulse's sun shafts, Blur and Fisheye) keep their place, so a pulse during Delirium stays merged.
+  - Any other effect between or after them that is on leaves the frame to the game's passes, so their order stays the game's. `MRB_GPU delirium: <type> is on after Wiggle ...` logs it once per type. These are:
+    - Levels (a flashbang);
+    - RGBSplit (Nekro's ending);
+    - LensDistortionBlur and PerfGpuBerserk's pass (Berserk);
+    - AnalogTV, the CRT option.
+  - **CRT.** A player with DISPLAY at CRT keeps the game's passes, and 30 fps, through Delirium.
+    - AnalogTV comes last but for LensDistortionBlur, and it is a pass of its own of 72 cycles a pixel (docs/gpu.md), so merging the rest under it would still leave a heavy pass.
+    - It could be added to the merged pass as BrightnessContrastGamma was. That is not done here: it isn't a few lines.
+- **The shader.** The pass is a third Pass in the game's own SubShader of `Hidden/Colorful/Wiggle` (`tools/shaders/vita_gpu.py`). The game's two passes are untouched.
+  - It is drawn with `SetPass(2)` in GL's immediate mode, as Blit draws its quad.
+  - One material per camera, destroyed with the camera.
+- **If the pass can't be drawn on a camera** (SetPass fails, or anything throws while taking over or drawing), the frame is copied as it is. That camera then goes back to the game's passes for the rest of the scene, and a new camera in the next scene tries again. `MRB_GPU delirium failed on <camera> ...` logs it once.
+  - A build whose Wiggle shader lacks the pass turns the switch to `game` for the session, until lights.txt sets it again.
+- **Reflection.** The settings the game animates are read every frame: Wiggle's Timer, Frequency and Amplitude, and Grayscale's Amount.
+  - Wiggle's own Update advances Timer, Delirium fades Frequency, and CameraZoom lowers Amplitude by 0.1/s through the bad ending's final death.
+  - The others are read every 30 frames, at a take-over's start and when BrightnessContrastGamma comes on: four boxed values a frame instead of about thirteen.
+- **What didn't work.**
+  - Each was seen in Vita3K; the first also on the PC copy.
+  - The PC checks used `-mrb-gpu-delirium-test-shader`, a test aid that draws the grid with another shader's pass 0.
+  - `Graphics.DrawMeshNow` of a grid mesh drew nothing on the screen: it ignores `GL.LoadOrtho` and uses the camera's matrices.
+  - Taking the uv from the vertex position in the shader gave a screen of one colour: the PS Vita's immediate mode hands the vertex program other coordinates. The grid now carries texture coordinates.
+  - The pass as a SubShader of its own at LOD 100, chosen with `Shader.maximumLOD` as PerfGpuBerserk does, drew a plain copy: no wave, no grayscale. Keeping the LOD lowered from the take-over to the end of the frame didn't change that.
+  - Computing the wave on the CPU and passing every setting as vertex attributes drew the wave and the grayscale. But with BrightnessContrastGamma on, the screen was white. It was dropped once the material route worked.
+
+**Look.**
+- The game's two passes against the merged pass, in Vita3K.
+  - Build `mrb-vita-20261129-1902-8c159ad3`, which has the final build's shader.
+  - Screenshots are taken from outside, a few seconds apart.
+- `docs/img/delirium/53-v3k-game-vs-merged.jpg` and `-2.jpg`: the same colours and the same ripple.
+  - Mean saturation over the play area: game 22-27, merged 21-26, `pixel` 22-23.
+  - The broken versions above, which drew no grayscale, read 45-54.
+- `docs/img/delirium/53-v3k-wave-crop.jpg`: the background at 2x, game left, merged right.
+- `docs/img/delirium/53-v3k-gamma70-game-vs-merged.jpg`: game and merged at GAMMA 70 (BrightnessContrastGamma on). Mean colour (R, G, B), game (7-10, 7-10, 15-18) against merged (5-14, 6-10, 13-17).
+- `docs/img/delirium/53-pc-vs-v3k-merged.jpg`: the PC game (the reference, `tools/run_player.py`) and the merged pass in Vita3K.
+- Build `mrb-vita-20261129-2036-bc4e8220` (0eb997d, after the review: fallback, settings cache, full-precision texcoords) was checked again in Vita3K (`s53-t7`). Merged, game and `pixel` alternate with the same saturation (merged 23.4-27.8, game 24.1-26.2, pixel 22.5-25.3).
+  - At GAMMA 70, merged with BrightnessContrastGamma in the pass reads 14.6-14.8, game 12.1-15.0.
+  - No exception, no `delirium failed` line.
+- The final build, `mrb-vita-20261129-2116-8bd5e9cf` (e713b57: Amplitude read every frame, the pass component disabled until a take-over, master's #25 merged in), was checked in Vita3K too (`s53-t8`). Merged reads 23.5-27.4 and game 22.3-24.3, with no exception.
+
+**On the console (2026-11-30, .151).**
+- Build: `mrb-vita-20261129-2116-8bd5e9cf` (e713b57), installed 02:53:46-03:06:09.
+- Runs in the same lock hold, to 03:27:24. Same flags and window as the table above.
+
+| Run | setting | fps median (p10) | frame ms | prerender ms | render ms | postrender ms |
+|---|---|--:|--:|--:|--:|--:|
+| `s53-m0` | **merged** (the default; with `-mrb-threads 5 -mrb-gpu-probe 10`) | **59.9** (59.8) | 16.7 | 3.6 | 3.8 | 2.2 |
+| `s53-mN` | merged, no profiling | **59.9** (56.9) | | | | |
+| `s53-mN2` | merged, no profiling, again | 59.9 (59.5) | | | | |
+| `s53-gN2` | the game's passes (`-mrb-gpu-delirium game`), no profiling | 30.0 (29.8) | | | | |
+| `s53-m5` | merged at GPU 166 | 60.0 (59.8) | 16.7 | 4.3 | 2.9 | 2.2 |
+| `s53-mB` | merged at GAMMA 90 (BrightnessContrastGamma in the pass) | 59.9 (59.8) | 16.7 | 3.8 | 3.7 | 2.2 |
+| `s53-gB` | the game's passes at GAMMA 90 | 27.0 (26.9) | 37.0 | 4.8 | 16.2 | 0.4 |
+| `s53-mP` | `pixel` (the wave per pixel, one pass) | 19.7 | | | | |
+
+- **5-3 holds 60 fps through Delirium**, against 30.0 with the game's passes in the same hold.
+- **GPU headroom.** At GPU 166 the frame stays at 16.7 ms, so the pass and the scene leave room on the GPU.
+- **GAMMA 90.** With the option off 100 it is 59.9 against 27.0: BrightnessContrastGamma's own pass costs the game a further 3 fps.
+- **`pixel` is slower than the game's two passes** (19.7 against 30.0), so psp2shaderperf's cycle counts don't rank these two exactly. `pixel` is for comparing only.
+- **No exception** in any run, no `delirium failed` line, and no new crash dump. The newest dump is still 2026-11-25.
+- `MRB_GPU delirium merged on Main Camera ... SetPass True` in each merged run, `merged off` at Delirium's end.
+- At GAMMA 90 the pass switched to its BrightnessContrastGamma variant and back at GAMMA 100: `brightness-contrast-gamma True`, then `False`.
+- **The save.** GAMMA went back to 100 before the 5-3 → 5-4 unlock saved it (`gamma test -> 100` at 98 s, `state ... option=100`). Every run passed `-mrb-difficulty 3`.
+- **No console screenshots.**
+  - vitacompanion answered every `screenshot` with "Error: out of memory." while the game ran, 16 times in `s53-mS`.
+  - That run's live game/merged switches also landed in the Menu and Loading scenes: perf.py took the previous run's `MRB_START` line for this run's level start. Nothing in that run is used.
+  - The looks are from Vita3K (above).
+
+**Runs and installs.**
+- Console, the playtest's state: `work/respawn/console-playtest`, `console-playtest-2` (pulled with the game running, then closed). The live A/Bs went through `work/respawn/live.py` (perf.txt and lights.txt switches, vitacompanion's fps).
+- Console runs: `rs1-32-reload` (playtest build), `rs2-fix-sweep` (another agent's build, see above), `rs3-fix-sweep`.
+- Installs on .151:
+  - `mrb-vita-20261129-0629-f0b2501b.vpk` 06:34:27-06:46:58 (overwritten by another agent's install before its test ran);
+  - `mrb-vita-20261129-0735-7f963154.vpk` 07:35:46-07:48:22, then `rs3-fix-sweep` in the same lock hold.
+- Vita3K: instances 33 and 34. The playtest build is retitled MRBR00001, the fix MRBR00002 (`work/respawn/retitle.py`). Runs and screenshots are in `/opt/vita3k/out/rs-*` on green and in `work/respawn/shots`.
+- After the review:
+  - build `mrb-vita-20261129-0851-fdfd0608.vpk` (reference comparer, id-0 test) was installed 08:51:49-09:04:26, and `rs4-fix4-32` (5-3 into 5-4, then 3-2 from the menu) ran in the same lock hold: 3-2 59.9 fps (p10 57.0), 0 exceptions, no MRB_SCANS line (the destroyed roots went quietly through the null test);
+  - in Vita3K, build `mrb-vita-20261129-0918-9ae36ffc.vpk` (the same, plus the report line) logs the two removals above, once each. After the 5-4 → menu load it has 0 exceptions, `12 UI animators active, 5 paused as hidden, 5 more given a canvas` in 1-1, and no image effect on the main camera.
+- At the end the console was left with the game closed and args.txt empty.
+
+## Sweep of every scene, again, on healthy registries (2026-11-29 afternoon, console .151, hard difficulty)
+
+Measurement only, no code change.
+This repeats the morning's sweep (above, invalidated) on a build with the registry fix ("Empty registries after a level change"), so every scene runs with working registries.
+
+- **Build.** `mrb-vita-20261129-1209-92c4836f.vpk`, master b85feb4 (with #22 and #23), installed 12:09:47-12:20:31.
+- **Flags.** The morning's, plus an explicit difficulty: `-mrb-sweep 75 -mrb-autoplay -mrb-god -mrb-heartbeat 2 -mrb-fps-lock off -mrb-load-trace -mrb-difficulty 3`. No `-mrb-phases`, no `-mrb-threads`. ARM 444 / GPU 222.
+- **Runs.** The scenes in build order, 1-45: `sw1129b-a` (1-15) and `sw1129b-b` (16-30) in the install's lock hold, then `sw1129b-c` (31-45).
+- **Which build ran.** The console's install record (`work/vita/synced-MRBV00001.json`) was last written at 12:20:30, by this install. `which_build.py` can't tell this build from `1125-f1360bdf`: their global-metadata.dat is the same.
+- **Columns.** The same as the morning's (`work/perf/sw-1129/sweep.py`): fps median (p10) of the 2-s beats from 4 s after the start, missed vsyncs, worst frame (median beat's), load.
+- **Easy pass.** `sw1129b-e1` repeats the scenes under 55 fps (all but 7-2, a short passage) at `-mrb-difficulty 1`.
+- **Survival ignores the difficulty.** `Survival.Start` sets `Toolbox.difficulty = 2`, so every Survival row is at normal, in this sweep and the morning's. The easy pass's Survival rows are repeats at the same setting.
+
+| Scene | 11-27 (easy) | 11-29 morning (hard; † empty registries) | **now, hard** fps (p10) | missed vsyncs | worst frame ms (median beat) | load s | now, easy |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| Tutorial (into 0-1) | 59.9 | 59.9 | **59.9** (59.8) | 7% | 2797 (24) | 25.9 | |
+| Level 0-1 | 59.9 | 31.4 † | **59.9** (59.9) | 4% | 1394 (22) | 6.4 | |
+| Level 1-Intro (into 1-1) | - | 56.0 † | **58.0** (13.2) | 28% | 1678 (61) | 2.2 | |
+| Level 1-1 | 59.4 | 43.8 † | **59.9** (57.4) | 3% | 1376 (24) | 7.0 | |
+| Level 1-2 | - | 17.5 † | **59.0** (42.8) | 10% | 85 (30) | 8.5 | |
+| Level 1-3 | - | 29.9 † | **59.9** (57.5) | 1% | 75 (26) | 6.7 | |
+| Level 2-1 | 59.8 | 46.0 † | **59.9** (59.9) | 0% | 52 (19) | 9.1 | |
+| Level 2-2 | 22.8 | 14.1 † | **48.8** (19.3) | 24% | 78 (38) | 8.9 | 40.8 (21.7) |
+| Level 2-3 | - | 20.6 † | **43.9** (40.6) | 25% | 106 (37) | 6.3 | 44.9 (42.5) |
+| Level 3-1 | 40.5 | 40.9 † | **59.9** (56.6) | 2% | 73 (24) | 9.9 | |
+| Level 3-2 | 53.5 | 32.8 † | **59.9** (59.9) | 0% | 38 (19) | 7.5 | |
+| Level 3-3 | - | 23.3 † | **55.5** (51.4) | 7% | 67 (37) | 8.2 | |
+| Level 3-4 | - | 38.9 † | **59.9** (59.9) | 0% | 32 (20) | 8.1 | |
+| Level 4-1 | - | 26.5 † | **46.5** (44.2) | 18% | 52 (38) | 6.0 | 46.0 (44.5) |
+| Level 4-2 | - | 31.7 † | **59.9** (59.9) | 0% | 44 (21) | 8.2 | |
+| Level 4-3 | 59.5 | 59.9 | **59.9** (59.5) | 0% | 39 (27) | 29.6 | |
+| Level 4-4 | - | 28.2 | **45.0** (31.4) | 26% | 93 (39) | 7.7 | 29.4 (20.9) |
+| Level 5-1 | - | 59.9 | **59.9** (59.8) | 0% | 48 (28) | 4.7 | |
+| Level 5-2 | 45.3 | 59.9 | **59.9** (55.5) | 3% | 42 (28) | 9.0 | |
+| Level 5-3 (into 5-4) | - | 30.0 | **30.0** (29.5) | 52% | 2356 (40) | 8.6 | 30.2 (4.0) |
+| Level 5-4 | - | 30.0 † | **59.9** (59.4) | 3% | 1092 (24) | 7.7 | |
+| Level 5-5 | 27.7 | 14.8 † | **38.0** (31.7) | 32% | 188 (44) | 7.7 | 40.9 (34.1) |
+| Level 6-1 | 55.6 | 31.9 † | **56.0** (53.5) | 7% | 71 (37) | 10.2 | |
+| Level 6-2 | - | 24.4 † | **52.9** (30.4) | 19% | 67 (38) | 9.6 | 55.0 (31.6) |
+| Level 6-3 | - | 30.0 † | **58.0** (27.8) | 17% | 143 (36) | 7.3 | |
+| Level 7-1 | 59.5 | 43.0 † | **59.9** (55.4) | 3% | 64 (29) | 7.4 | |
+| Level 7-2 (into 7-3) | - | 22.2 † | **33.4** (0.2) | 47% | 4415 (812) | 4.0 | |
+| Level 7-3 | - | 19.0 † | **43.6** (42.5) | 28% | 1063 (37) | 9.1 | 40.8 (38.2) |
+| Level 7-4 (into 8-1) | - | 59.9 † | **59.9** (2.5) | 31% | 4343 (22) | 3.0 | |
+| Level 8-1 | 45.5 | 18.2 † | **43.6** (42.5) | 27% | 1258 (38) | 10.8 | 48.5 (45.5) |
+| Level 8-2 | - | 59.9 | **59.4** (53.4) | 3% | 361 (35) | 29.8 | |
+| Level 8-3 | - | 54.9 | **40.4** (14.0) | 40% | 186 (46) | 7.6 | 48.1 (34.0) |
+| Level 8-4 | - | 59.9 | **59.9** (58.4) | 1% | 37 (27) | 10.1 | |
+| Level 8-5 | 37.9 | 58.4 | **59.0** (53.3) | 4% | 58 (31) | 10.1 | |
+| Level 8-6 (into Menu) | - | 59.9 | **59.9** (59.6) | 5% | 2175 (35) | 2.6 | |
+| Survival 0 | - | 41.1 † | **59.9** (59.9) | 0% | 64 (21) | 6.9 | |
+| Survival 1 | - | 39.8 † | **59.9** (58.6) | 1% | 368 (26) | 8.4 | |
+| Survival 2 | - | 28.9 † | **54.0** (48.0) | 12% | 42 (36) | 8.1 | 55.9 (55.4), same difficulty |
+| Survival 3 | - | 42.9 † | **56.0** (53.5) | 6% | 41 (36) | 7.3 | |
+| Survival 4 | - | 20.5 † | **59.9** (59.9) | 0% | 51 (23) | 9.3 | |
+| Survival 5 | - | 49.2 † | **59.9** (59.4) | 1% | 49 (27) | 8.1 | |
+| Survival 6 | - | 19.8 † | **39.1** (38.5) | 28% | 56 (38) | 7.8 | 23.0 (16.8), same difficulty |
+| Survival 7 | - | 34.1 † | **59.9** (59.2) | 1% | 44 (25) | 6.5 | |
+| Survival 8 | - | 27.9 † | **59.9** (59.9) | 0% | 59 (25) | 7.2 | |
+| Survival 9 | - | 49.7 † | **59.9** (59.9) | 0% | 46 (21) | 6.0 | |
+
+The morning's 4-4 and 8-3 rows carry no † but differ by 15-17 fps. The bot's fights differ between runs, and the easy pass shows by how much (below).
+
+**What the fault cost.** With working registries, 32 of the 45 scenes hold 55 fps or more on hard, against 10 in the morning.
+- 0-1, 1-1, 1-2, 1-3, 2-1, 3-2, 3-4, 4-2, 7-1, Survival 0, 1, 4, 5, 7, 8 and 9 hold 59-60.
+- 3-1 holds 59.9 as well, against 40.9 in the morning. Both builds have the snow work of 11-28, so the morning's 3-1 was the fault too.
+- The scenes that ran healthy in the morning (the Tutorial, 4-3 to 5-3, 8-2, 8-4 to 8-6) agree within 1 fps, except 4-4 and 8-3 (the bot's fights, below).
+- So the morning's "the fight levels fell on hard" was the fault. Hard costs fps only where crowds gather, in 2-2, 5-5 and 8-3.
+
+**Registries after every transition.** `work/perf/sw-1129b/health.py` splits each log at MRB_START.
+- In every level of every run, PerfUi found 12-16 UI animators (4 in the 1-Intro passage) (`N UI animators active, M paused as hidden`; never the fault's `0 active, 0 paused`).
+- PerfGpu turned the neutral BrightnessContrastGamma off (`MRB_GPU bcg off`), and PerfLights found the scene's lights (2-94).
+- That holds after the game's own transitions too: Tutorial → 0-1, 1-Intro → 1-1, 5-3 → 5-4, 7-2 → 7-3, 7-4 → 8-1, and 8-6 → Menu, each followed by another load.
+
+**MRB_SCANS lines,** one at each stale kept root, once each, then nothing:
+
+| Run | at | line |
+|---|---|---|
+| `sw1129b-a` | 144.6 s, in Level 0-1 (after the Tutorial → 0-1 → menu loads) | `removed a destroyed kept root: Player1 (-15948), id now 0 (collecting BrightnessContrastGamma in Level 0-1; 1 kept roots left)` |
+| `sw1129b-b` | 517.2 s, 5-4 → menu | `Player1 (-42350)` and `AllyOld (68266)`, `collecting CanvasGroup in Loading` |
+| `sw1129b-b` | 1163.7 s, 7-3 → menu | `Player1 (-91704)` |
+| `sw1129b-b` | 1345.1 s, 8-1 → menu | `Player1 (-107540)` |
+| `sw1129b-c` | 485.6 s, 8-6 → menu | `Player1 (-59586)`, `collecting BrightnessContrastGamma in Menu` |
+| `sw1129b-e1` | 515.8 s, 5-4 → menu | `Player1 (-48460)` and `AllyOld (70928)` |
+
+No `MRB_SCANS dropped ...` line, so no collect threw.
+
+**Exceptions** (repeats counted from the log's `(the line above N more times)`):
+
+| Run | morning (`sw1129-*`) | **now** |
+|---|--:|--:|
+| a (1-15) | 380 message-less + 59 null checks | **148 null checks** (0-1: 5; 4-1: 143) |
+| b (16-30) | 6185 message-less | **0** |
+| c (31-45) | 260 message-less + 1 null check | **1 null check** (Survival 7) |
+| e1 (easy pass) | - | 144 null checks (4-1); 6 message-less (the end of 2-3) |
+
+- **The fault's exceptions are gone.** It threw `NullReferenceException` with no message, every frame in 7-3 and 8-1. In b and c there are none.
+- **"Null checks"** are IL2CPP's own (`NullReferenceException: A null value was found where an object instance was required.`), from game or port code. They come with the morning's sweep and with the 11-27 sweep (`sw1127-a`: 4 in 0-1), so they predate the registries.
+  - **4-1:** a burst of 143-144 over 3 s, 5.4 s after the level starts, in the frame the bot takes player 1 (`MRB_AUTOPLAY leading Player1`). It happens in every run that visits 4-1: `sw1129b-a`, `sw1129b-e1`, and the morning's `sw1129-a` (51). Not traced; no stack in the console's log.
+  - **0-1:** 5 at 128-131 s, just after the Tutorial leads into it; 4 in `sw1127-a` at the same point.
+  - **Survival 7:** one.
+- **The 6 message-less ones in the easy pass** come at 238.1-238.9 s. That is the sweep's end of 2-3, in the Boss2 fight (the bot's `controls=False`), as the sweep loads the menu. PerfUi had just counted 9 UI animators, and the next level was healthy, so this isn't the registry fault. They came once, and not in the hard run's 2-3.
+- No new crash dump (newest still 2026-11-27 04:07).
+
+**The easy pass: the bot's path matters more than the difficulty.**
+- 2-2 (48.8 hard, 40.8 easy) and 4-4 (45.0, 29.4) ran slower on easy.
+- Survival 6, at the same difficulty both times, gave 39.1 and 23.0.
+- Only 8-1 (+4.9) and 8-3 (+7.7) rose clearly: 8-3 on easy had up to 15 enemies near the bot, against 32 on hard.
+- One 75-s pass of the bot can move a fight scene by 15 fps. Scenes within 5 fps of each other below don't rank firmly.
+
+**Under 55 fps on hard, slowest first.** Two kinds of evidence:
+- **Enemies.** `work/perf/sw-1129b/crowd.py` sorts each scene's beats by the bot's enemy count (MRB_AUTOPLAY `targets=`, every 10 s). A scene at 60 with none near and slow in fights is limited by its fights. One slow with none near is limited by the scene.
+- **Earlier profiles.** The 2026-11-27/28 profiled runs named, for the scenes they covered.
+
+Nothing here was profiled (no `-mrb-phases`). perf.txt's CPU samples are single moments, and the main thread moves between cores, so they aren't used.
+
+| # | Scene | morning | **now** | easy | fps, none near / 1-3 / 4+ | most enemies | likely limit |
+|--:|---|--:|--:|--:|---|--:|---|
+| 1 | 5-3 | 30.0 | **30.0** | 30.2 | 30.5 / 30.0 / - | 3 | **The scene, not the fight.** A flat 33 ms frame for the whole Delirium sequence: two 2-s beats at 49 fps, then 29.5-30.8 to the end. The same healthy in the morning and on easy. keep-rt learned two sets of image effects in its first 3 s (11 temporary textures, some 960x960). Likely the GPU and the effects; to profile first. |
+| 2 | 5-5 | 14.8 † | **38.0** | 40.9 | 59.4 / 33.7 / - | 1 near (35 in the level) | CPU: the crowd, 35 characters (11-27, crowds rounds 1-2) |
+| 3 | Survival 6 | 19.8 † | **39.1** | 23.0 (same difficulty) | 53.5 / 39.1 / - | 3 | CPU in the waves (slow with enemies near). An unzoomed scene (11-27's list), so the GPU may share it. |
+| 4 | 8-3 | 54.9 | **40.4** | 48.1 | 59.9 / 41.6 / 24.9 | 32 | **CPU: crowd size.** The one scene where the bot met 15-32 enemies at once. The morning's run met fewer. |
+| 5 | 7-3 | 19.0 † | **43.6** | 40.8 | 44.5 / 43.6 / - | 3-5 | **The scene.** The same 44 with no enemy near and on easy: the arena's spectators (CPU, 11-28) and the background fill (2-3 fps, GPU). 43.3 in `s4-sweep` (11-28). |
+| 6 | 8-1 | 18.2 † | **43.6** | 48.5 | 55.0 / 43.5 / 43.5 | 6 | list8 lighting: the main thread waits for the render thread (11-27, prerender 6.7 ms), plus the fights. 46.0 in `rs3-fix-sweep`. |
+| 7 | 2-3 | 20.6 † | **43.9** | 44.9 | 46.5 / 43.4 / - | 2 | **The scene.** 46 with none near, the same on easy. An unzoomed scene, like 8-5, which was GPU-bound by its pixels (11-27). A guess: GPU. |
+| 8 | 4-4 | 28.2 | **45.0** | 29.4 | 52.5 / 41.9 / - | 3-4 | Fights (slower with enemies near); 29.4 on the easy pass, so the bot's path. Not profiled. |
+| 9 | 4-1 | 26.5 † | **46.5** | 46.0 | 59.8 / 46.3 / 43.6 | 5 | CPU in fights (60 with none near) |
+| 10 | 2-2 | 14.1 † | **48.8** | 40.8 | 47.0 / 56.0 / 49.5 | 8 (12 easy) | CPU: the opening crowd's characters and weapons (11-27: main thread 94-98%; crowds rounds 1-2) |
+| 11 | 6-2 | 24.4 † | **52.9** | 55.0 | 53.5 / 46.2 / - | 1 | Mostly the scene (53.5 with none near), lower in fights. Not profiled. |
+| 12 | Survival 2 | 28.9 † | **54.0** | 55.9 (same difficulty) | 55.4 / 54.0 / - | 3 | Near the line: the scene (55 with none near) |
+
+7-2 (33.4) is a 4-s passage into 7-3; its beats are the load, not play.
+
+**Next.**
+- **A profiled pass** (`-mrb-phases -mrb-threads 5`, and a GPU-clock A/B, `-mrb-gpu-mhz`) of 5-3, 2-3, 7-3 and 6-2, the scenes slow without a fight, to settle CPU against GPU.
+  - 5-3 first: it runs a steady 30 whatever happens, so one A/B of the clock or `-mrb-disable-fx` should show what holds it.
+- **8-3 and 5-5:** the crowd cost per character (crowds rounds 1-2), now the main limit in fights on hard.
+- **4-1's burst** of null checks when the bot takes player 1: trace it in Vita3K.
+- **A second pass** of the fight scenes, to average out the bot's path before ranking them closely.
+
+**The save.** The easy pass saved `difficulty` 1 into `Savegame.nekro` (byte 0x570), at the 5-3 → 5-4 unlock (Toolbox.UnlockLevel saves).
+- A sweep without `-mrb-difficulty` plays at the save's value. So `sw1129b-d3b` (`-mrb-sweep 75 -mrb-sweep-list 5-3 -mrb-difficulty 3`, 14:39-14:44) saved 3 again, and its pull reads 03.
+- A 20-s 5-1 run before it (`sw1129b-d3`, no unlock) left it at 1.
+
+**Runs and install.**
+- Install on .151: `mrb-vita-20261129-1209-92c4836f.vpk` 12:09:47-12:20:31, then `sw1129b-a` and `-b` in the same lock hold (to 13:25:59).
+- Later holds, without a reinstall: `sw1129b-c` 13:26-13:59, `sw1129b-e1` 13:59-14:33, `sw1129b-d3` and `-d3b` 14:34-14:44.
+- Runs: `work/perf/runs/sw1129b-*`. Scripts (`hold1-3.sh`, `health.py`, `crowd.py`, `cpu.py`) and outputs: `work/perf/sw-1129b/`.
+- No crash. At the end the console has this build installed, the game closed and args.txt empty.
+
+## The null checks in 4-1 and 0-1 (2026-11-29 evening, console .151)
+
+The healthy re-sweep (above) still logged IL2CPP null checks ("A null value was found where an object instance was required."): 143-144 in Level 4-1 over 3 s, from the frame the bot first leads, 5 in Level 0-1 (4 in the 11-27 sweep), and 1 in Survival 7. The PS Vita player logs them with no stack.
+
+**Where they come from.** A measurement build (`MRB_EXC_TRACE=1`, docs/diag.md `-mrb-exc-trace`) keeps a stack of the game's open calls, so the log names the throw site. Build `mrb-vita-20261129-1712-1f32424d.vpk` (master a486df6 plus the trace), run `exc41-t1` (`-mrb-sweep 90 -mrb-sweep-list 1,14`, Tutorial into 0-1, then 4-1, the re-sweep's other flags, `-mrb-exc-trace`):
+
+| Scene | exceptions | thrown in |
+|---|--:|---|
+| Level 4-1 | 145 | `Player.Update > Player.UpdateAI > Player.DetectTarget`, one a frame |
+| Level 0-1 | 4 | `Character+<Punch>c__Iterator13.MoveNext` (the `Punch` coroutine) |
+
+Both are the game's own code. The only reads in them that can be null are `collider.transform.parent.GetComponentInChildren<T>()` of a hit collider:
+- `Player.DetectTarget` is the bot's look ahead. With no target, `UpdateAI` calls it every frame after `FollowPlayer`, and it linecasts ahead (GroundHitbox, Destructible and Interactible layers, and GroundHitbox along the move). Each hit that `IsEnemy` accepts is looked up in its parent: `collider.transform.parent.GetComponentInChildren<Enemy>()`, and `<Player>` for the move. A hit with no parent throws, and the rest of the look ahead (`target_near`, the weapon search) is skipped that frame. In 4-1 that lasts from the bot's first lead until the camera lock at x 18 turns its controls off, the 3 s of the burst.
+- `Character.Punch` does the same for a weapon it touches and for the gun path. It has its own test (`else if (collider.transform.parent == null) continue;`), but only on the enemy path. So the game's authors knew such hits exist.
+- The rewritten `DetectTarget` calls no port code that could be null (only `PerfCache.NameToLayer`), and the trace leaves no game call inside it open.
+
+Only an AI player runs `DetectTarget` (`InitAI`, `UpdateAI`, `ManageAI`): the test bot, or a co-op bot added at PLAYER SELECTION. `Punch` runs for every character.
+
+**Not reproduced off the console.** The PC copy (`-mrb-level 4-1`, `-mrb-sweep-list 2,14`) and Vita3K (instance 37: `-mrb-level 4-1`, `-mrb-sweep-list 2-3,4-1`, and 4-1 with the re-sweep's exact flags) threw none. The 11-25 console run `long28` took the bot down the same path in 4-1 (leading at +6.1 s, the camera lock at x 18) with none either. So it depends on something the console has and they lack; the `MRB_GUARD parentless` lines below name the object.
+
+**The fix** (`GuardGameNulls`, Guards.cs):
+- Three of the four reads go through `Guards.InParent<T>(transform, site)`: both in `DetectTarget`, and `Punch`'s weapon touch. It returns the parent's component as before, and null for a collider with no parent. Each caller skips a null: `DetectTarget` continues on a null `Enemy` or `Player`, and `CheckWeaponTouched` returns on a null weapon.
+- `Punch`'s `char_script` read is not guarded, because a null there isn't skipped: it falls into the loop's last `else`, which shakes the camera and calls `char_script.HurtReal(...)`. Instead the gun path (a non-enemy hit by an enemy holding a gun), which branched past the game's own `parent == null` test, now branches to that test. A parentless hit then continues on both paths, as the game does for an enemy hit.
+- A guarded hit counts as `MRB_GUARD first <site> parentless hit`, and the first hit of each object at each site logs what it is: `MRB_GUARD parentless <site>: <name> tag= layer= scene= at x,y children= components=`. The gun path's parentless hits aren't logged: they take the game's test.
+- A hit collider whose parent exists but has no `Character` still reaches `HurtReal` on null on either path, as in the game; that wasn't seen and isn't changed.
+
+**Also:**
+- with `-mrb-phases`, an uncaught exception now names the Unity message it left (`MRB_PHASES thrown in ...`);
+- `MRB_EXC_TRACE=1` / `-mrb-exc-trace` gives the full managed stack in a measurement build.
+
+**Survival 7's one** was not traced; it came once in `sw1129b-c` (1186.9 s, in a fight), and the confirmation run below includes Survival 7.
+
+**Runs and installs.**
+- Trace build `mrb-vita-20261129-1712-1f32424d.vpk` (a486df6 + the trace, `MRB_EXC_TRACE=1`), installed on .151 in the hold of `exc41-t1` (17:1x-17:31).
+- Fix build `mrb-vita-20261129-2009-f526a728.vpk` (5cfb074, no trace; a copy in `work/exc41/`). The first fix build, `1747-42fdc99c` (608927c), guarded Punch's `char_script` read too and was never installed.
+- Vita3K: the re-sweep's build (`92c4836f`) as MRBZ00001, instance 37 (runs `out/exc41-v1..v3.log` on green).
+- PC copy: `work/exc41/pc` (hard links of `work/pcgame/mrb`, with its own Managed, globalgamemanagers and save).
+- Scripts and logs: `work/exc41/`.
+
+**Confirmation on the console: not run yet.** The first fix build's install and run (`exc41-f1`: Tutorial into 0-1, 4-1, Survival 7, the re-sweep's flags) got the device lock three times from 18:05 to 18:46, and each time the install stopped at connect: vitacompanion answered neither FTP (1337) nor commands (1338). From 18:49 to 19:41 `vita.py status` gave `FTP 1337 answers; commands 1338: no answer` every 4 minutes. Nothing was installed, so the console still has the trace build `1f32424d`, the game closed, and args.txt empty (written in `exc41-t1`'s hold). At 20:1x it still answered no commands. The after-counts and the `MRB_GUARD parentless` lines need that run (`work/exc41/scripts/hold2.sh`, now with build `2009-f526a728`), once vitacompanion is restarted on the console.
+
+## Level 5-3's Delirium (2026-11-29 evening, console .151 and Vita3K)
+
+5-3 was the 11-29 sweep's slowest scene. It held a flat 33 ms frame (30.0 fps) through the whole Delirium sequence, with or without a fight, on hard and on easy.
+**The cause: Colorful's Wiggle effect in its Complex mode, a full-screen pass of 142 GPU cycles a pixel.**
+The fix, `-mrb-gpu-delirium merged` (PerfGpuDelirium.cs, on by default on the PS Vita), draws Delirium's effects as one pass of 4 cycles a pixel.
+
+**What Delirium draws.** `Delirium` (the game's script) turns on two image effects on the main camera for the whole sequence.
+- **Grayscale** at Amount 0.5: 7 cycles a pixel.
+- **Wiggle**, Complex mode, Frequency 12, Amplitude 0.01: each pixel reads the frame at uv plus a wave offset.
+  - psp2shaderperf: 142 cycles a pixel. The offset takes eight sines and cosines, and the texture read depends on it.
+  - At about 0.15 ms per cycle a pixel over the screen (docs/gpu.md), that is about 20 ms of GPU a frame for this one pass.
+- Delirium also fades in four full-screen "FrigoCrise" backgrounds over the level's own (`-mrb-gpu-probe`: fill 1.4 → 2.6 screens).
+- The same script runs Level 8-2's Delirium.
+
+**Where the time goes.**
+- Console .151, build `mrb-vita-20261129-1703-470c819f` with `-mrb-gpu-delirium game` (master's behaviour).
+- Flags: `-mrb-level 5-3 -mrb-autoplay -mrb-god -mrb-heartbeat 1 -mrb-fps-lock off -mrb-difficulty 3 -mrb-phases`.
+- Beats from 6 s after the start to the end of the fight: 25-44 s a run (`work/scene53/delirium.py`).
+
+| Run | setting | fps median (p10) | frame ms | prerender ms | render ms |
+|---|---|--:|--:|--:|--:|
+| `s53-g0` | the game's (with `-mrb-threads 5 -mrb-gpu-probe 10`) | **30.0** (29.5) | 33.4 | 19.2 | 3.9 |
+| `s53-gN` | the game's, no profiling | 30.0 (29.5) | | | |
+| `s53-g1` | Wiggle kept off (`-mrb-disable-fx Wiggle`) | **59.9** (59.9) | 16.7 | 5.6 | 3.3 |
+| `s53-g2` | Grayscale kept off | 31.4 (30.4) | 31.8 | 15.2 | 7.0 |
+| `s53-g3` | both kept off | 59.9 (59.9) | 16.7 | 5.7 | 3.1 |
+| `s53-g4` | ARM 333 instead of 444 (`-mrb-cpu-mhz 333`) | 29.6 (29.4) | 33.8 | 15.1 | 6.7 |
+| `s53-g5` | GPU 166 instead of 222 (`-mrb-gpu-mhz 166`) | 22.7 (22.1) | 44.1 | 27.5 | 4.6 |
+| `s53-g6` | the FrigoCrise backgrounds hidden (`-mrb-gpu-hide FrigoCrise`) | 31.9 (31.2) | 31.4 | 15.1 | 5.5 |
+
+- **GPU-bound.** The main thread waits 15-19 ms of each frame in prerender for the render thread.
+  - Slowing the ARM by a quarter changes nothing.
+  - Slowing the GPU by a quarter stretches the frame by a third (33 → 44 ms), as the clocks predict.
+- **No vsync cliff.** At GPU 166 the frame is 44 ms, so at 222 the GPU needs about 33 ms. The flat 30 fps is the GPU's real time, not a frame just over 16.7 ms rounded up.
+- **All of it is Wiggle.**
+  - Without Wiggle the frame is 16.7 ms, with Grayscale still on.
+  - Without Grayscale it stays at 30 fps.
+  - The second background costs little: 31.9 fps with it hidden.
+
+**The change: `-mrb-gpu-delirium game|merged|pixel`.**
+- PerfGpuDelirium.cs. PerfGpu.cs reads the flag, also live from lights.txt. The PS Vita default is `merged`.
+- **One pass.** Just before the main camera culls, while the game has Wiggle enabled, PerfGpuDelirium disables Wiggle and Grayscale for that render. It then draws one pass from their current settings.
+  - At the end of the frame their enabled flags are put back, so Delirium's script and Wiggle's own timer see the game's state. PerfGpuBerserk works the same way.
+- **The wave at a grid's vertices.** The offset is a smooth function of uv, about two waves across the screen. So the pass draws a 40 x 22 grid over the screen and computes the game's offset at its vertices.
+  - Each pixel then does one plain texture read and the grayscale mix.
+  - Cost: 4 cycles a pixel, against 7 + 142 for the game's two passes, and one render target less.
+  - Accuracy: the interpolated wave is off by at most 0.6 px against the game's per-pixel one. Computed over the screen at 9 moments, it is 0.57 px at most per axis, 0.62 px p99 for both axes together.
+  - A 32-column grid would be off by 0.8 px and a 48-column one by 0.4 px. `-mrb-gpu-delirium-grid <columns>` sets it.
+  - `pixel` computes the wave per pixel in the same single pass (136 cycles), for comparing.
+- **BrightnessContrastGamma.** With the GAMMA option off 100 that effect is on too, after Wiggle on every camera. The pass applies it last, as the game does (20 cycles a pixel with it).
+- **Other effects.** The main camera's effects come in the same order in every scene. Read from the scenes with `work/scene53/camorder.py`:
+  - SunshaftEffect, Blur, FisheyeEffect, GlitchEffect, ColorCorrectionRamp, (Pixelate), Grayscale, Levels, Wiggle, Colorful's Glitch, RGBSplit, BrightnessContrastGamma, AnalogTV, LensDistortionBlur; LoFiPalette after them in 8-5.
+  - The merged pass runs last. The effects before Grayscale (a pulse's sun shafts, Blur and Fisheye) keep their place, so a pulse during Delirium stays merged.
+  - Any other effect between or after them that is on leaves the frame to the game's passes, so their order stays the game's. `MRB_GPU delirium: <type> is on after Wiggle ...` logs it once per type. These are:
+    - Levels (a flashbang);
+    - RGBSplit (Nekro's ending);
+    - LensDistortionBlur and PerfGpuBerserk's pass (Berserk);
+    - AnalogTV, the CRT option.
+  - **CRT.** A player with DISPLAY at CRT keeps the game's passes, and 30 fps, through Delirium.
+    - AnalogTV comes last but for LensDistortionBlur, and it is a pass of its own of 72 cycles a pixel (docs/gpu.md), so merging the rest under it would still leave a heavy pass.
+    - It could be added to the merged pass as BrightnessContrastGamma was. That is not done here: it isn't a few lines.
+- **The shader.** The pass is a third Pass in the game's own SubShader of `Hidden/Colorful/Wiggle` (`tools/shaders/vita_gpu.py`). The game's two passes are untouched.
+  - It is drawn with `SetPass(2)` in GL's immediate mode, as Blit draws its quad.
+  - One material per camera, destroyed with the camera.
+- **If the pass can't be drawn on a camera** (SetPass fails, or anything throws while taking over or drawing), the frame is copied as it is. That camera then goes back to the game's passes for the rest of the scene, and a new camera in the next scene tries again. `MRB_GPU delirium failed on <camera> ...` logs it once.
+  - A build whose Wiggle shader lacks the pass turns the switch to `game` for the session, until lights.txt sets it again.
+- **Reflection.** The settings the game animates are read every frame: Wiggle's Timer, Frequency and Amplitude, and Grayscale's Amount.
+  - Wiggle's own Update advances Timer, Delirium fades Frequency, and CameraZoom lowers Amplitude by 0.1/s through the bad ending's final death.
+  - The others are read every 30 frames, at a take-over's start and when BrightnessContrastGamma comes on: four boxed values a frame instead of about thirteen.
+- **What didn't work.**
+  - Each was seen in Vita3K; the first also on the PC copy.
+  - The PC checks used `-mrb-gpu-delirium-test-shader`, a test aid that draws the grid with another shader's pass 0.
+  - `Graphics.DrawMeshNow` of a grid mesh drew nothing on the screen: it ignores `GL.LoadOrtho` and uses the camera's matrices.
+  - Taking the uv from the vertex position in the shader gave a screen of one colour: the PS Vita's immediate mode hands the vertex program other coordinates. The grid now carries texture coordinates.
+  - The pass as a SubShader of its own at LOD 100, chosen with `Shader.maximumLOD` as PerfGpuBerserk does, drew a plain copy: no wave, no grayscale. Keeping the LOD lowered from the take-over to the end of the frame didn't change that.
+  - Computing the wave on the CPU and passing every setting as vertex attributes drew the wave and the grayscale. But with BrightnessContrastGamma on, the screen was white. It was dropped once the material route worked.
+
+**Look.**
+- The game's two passes against the merged pass, in Vita3K.
+  - Build `mrb-vita-20261129-1902-8c159ad3`, which has the final build's shader.
+  - Screenshots are taken from outside, a few seconds apart.
+- `docs/img/delirium/53-v3k-game-vs-merged.jpg` and `-2.jpg`: the same colours and the same ripple.
+  - Mean saturation over the play area: game 22-27, merged 21-26, `pixel` 22-23.
+  - The broken versions above, which drew no grayscale, read 45-54.
+- `docs/img/delirium/53-v3k-wave-crop.jpg`: the background at 2x, game left, merged right.
+- `docs/img/delirium/53-v3k-gamma70-game-vs-merged.jpg`: game and merged at GAMMA 70 (BrightnessContrastGamma on). Mean colour (R, G, B), game (7-10, 7-10, 15-18) against merged (5-14, 6-10, 13-17).
+- `docs/img/delirium/53-pc-vs-v3k-merged.jpg`: the PC game (the reference, `tools/run_player.py`) and the merged pass in Vita3K.
+- Build `mrb-vita-20261129-2036-bc4e8220` (0eb997d, after the review: fallback, settings cache, full-precision texcoords) was checked again in Vita3K (`s53-t7`). Merged, game and `pixel` alternate with the same saturation (merged 23.4-27.8, game 24.1-26.2, pixel 22.5-25.3).
+  - At GAMMA 70, merged with BrightnessContrastGamma in the pass reads 14.6-14.8, game 12.1-15.0.
+  - No exception, no `delirium failed` line.
+- The final build, `mrb-vita-20261129-2116-8bd5e9cf` (e713b57: Amplitude read every frame, the pass component disabled until a take-over, master's #25 merged in), was checked in Vita3K too (`s53-t8`). Merged reads 23.5-27.4 and game 22.3-24.3, with no exception.
+
+**On the console: pending.** The console stopped answering at 19:17, before the final build could be installed. vitacompanion and FTP time out, and it needs a restart by hand.
+- **What to expect.** The merged pass costs less than Grayscale's own pass: 4 cycles against 7, with one render target either way. With Wiggle off and Grayscale on, the frame is 16.7 ms (`s53-g1`, 59.9 fps). So 5-3 should hold about 60 fps through Delirium.
+- **The session is ready as one lock hold:** `bash work/scene53/console/run-hold2.sh`. It installs `work/scene53/vpk/mrb-vita-20261129-2116-8bd5e9cf.vpk`, then runs:
+  - merged, profiled and plain;
+  - the game's passes;
+  - `pixel`;
+  - merged at GPU 166;
+  - merged and game at GAMMA 90, set back to 100 before the 5-3 → 5-4 unlock saves the option.
+  - It then prints the table (`work/scene53/delirium.py`).
+
+**Runs and installs.**
+- **Install on .151:** `mrb-vita-20261129-1703-470c819f.vpk` (da3886e), 17:31:40-17:44:19.
+  - This is an early version whose merged pass drew nothing, so every run used `-mrb-gpu-delirium game`.
+  - `s53-g0`-`g6` and `gN` ran in the same lock hold, to 18:03:45.
+  - At the end the game was closed and args.txt empty.
+- **Attempted install** of `mrb-vita-20261129-1902-8c159ad3.vpk` at 19:17:10: the console didn't answer, and nothing was sent.
+- **Install on .151:** `mrb-vita-20261129-2116-8bd5e9cf.vpk` (e713b57), 2026-11-30 02:53:46-03:06:09.
+  - `s53-m0`, `mN`, `gN2`, `mP`, `m5`, `mB`, `gB`, `mN2` and `mS` ran in the same lock hold, to 03:27:24 (`work/scene53/console/run-hold2.sh`, log `console/hold2.log`).
+  - At the end the game was closed, args.txt empty and the lock released.
+- **The console's save is unchanged.** Every run passed `-mrb-difficulty 3`. The GAMMA runs set the option back to 100 before the unlock saved it.
+- **Files.**
+  - Runs: `work/perf/runs/s53-*`.
+  - Scripts and pictures: `work/scene53/`. That is `console/hold1.sh`, `hold2.sh` and `run-hold2.sh`, `delirium.py`, `v3k-live.sh` for the live Vita3K A/Bs, and the folders `v3k/` and `pcruns/`.
+- **Vita3K:** instance 31, with the builds retitled MRBY00001 (`work/scene53/retitle.py`). Runs are in `/opt/vita3k/out/s53-*` on green.
+
 ## Berserk at about 25 fps, and the merged pass that never drew (2026-11-29; console numbers pending)
 
 The user's playtest (build `mrb-vita-20261129-1209-92c4836f`, master b85feb4) dropped to about 25 fps in Berserk, in Levels 3-1 and 3-2. The log shows `MRB_GPU berserk merged on` for each of the two Berserks there (t=219.6 s and t=496.3 s, 10 s each).
@@ -1727,44 +2296,3 @@ The user's playtest (build `mrb-vita-20261129-1209-92c4836f`, master b85feb4) dr
   - BCG off and the UI animator counts normal, so not the empty-registry state of #23.
 - **3-2's timed elements** are 4 RotatingSpotlights and the snow (4 systems as 28 tiles); it has no `Storm` (only 8-1 and 8-2 do).
 - **The guess, unproven:** 3-2's own GPU load, 32.8 fps on hard in the 11-29 sweep. The pending `lf-32` run (`-mrb-level 3-2 -mrb-god -mrb-heartbeat 1 -mrb-gpu-probe 10`, standing still) gives the per-second fps and the probe's fill to check it.
-
-## The null checks in 4-1 and 0-1 (2026-11-29 evening, console .151)
-
-The healthy re-sweep (above) still logged IL2CPP null checks ("A null value was found where an object instance was required."): 143-144 in Level 4-1 over 3 s, from the frame the bot first leads, 5 in Level 0-1 (4 in the 11-27 sweep), and 1 in Survival 7. The PS Vita player logs them with no stack.
-
-**Where they come from.** A measurement build (`MRB_EXC_TRACE=1`, docs/diag.md `-mrb-exc-trace`) keeps a stack of the game's open calls, so the log names the throw site. Build `mrb-vita-20261129-1712-1f32424d.vpk` (master a486df6 plus the trace), run `exc41-t1` (`-mrb-sweep 90 -mrb-sweep-list 1,14`, Tutorial into 0-1, then 4-1, the re-sweep's other flags, `-mrb-exc-trace`):
-
-| Scene | exceptions | thrown in |
-|---|--:|---|
-| Level 4-1 | 145 | `Player.Update > Player.UpdateAI > Player.DetectTarget`, one a frame |
-| Level 0-1 | 4 | `Character+<Punch>c__Iterator13.MoveNext` (the `Punch` coroutine) |
-
-Both are the game's own code. The only reads in them that can be null are `collider.transform.parent.GetComponentInChildren<T>()` of a hit collider:
-- `Player.DetectTarget` is the bot's look ahead. With no target, `UpdateAI` calls it every frame after `FollowPlayer`, and it linecasts ahead (GroundHitbox, Destructible and Interactible layers, and GroundHitbox along the move). Each hit that `IsEnemy` accepts is looked up in its parent: `collider.transform.parent.GetComponentInChildren<Enemy>()`, and `<Player>` for the move. A hit with no parent throws, and the rest of the look ahead (`target_near`, the weapon search) is skipped that frame. In 4-1 that lasts from the bot's first lead until the camera lock at x 18 turns its controls off, the 3 s of the burst.
-- `Character.Punch` does the same for a weapon it touches and for the gun path. It has its own test (`else if (collider.transform.parent == null) continue;`), but only on the enemy path. So the game's authors knew such hits exist.
-- The rewritten `DetectTarget` calls no port code that could be null (only `PerfCache.NameToLayer`), and the trace leaves no game call inside it open.
-
-Only an AI player runs `DetectTarget` (`InitAI`, `UpdateAI`, `ManageAI`): the test bot, or a co-op bot added at PLAYER SELECTION. `Punch` runs for every character.
-
-**Not reproduced off the console.** The PC copy (`-mrb-level 4-1`, `-mrb-sweep-list 2,14`) and Vita3K (instance 37: `-mrb-level 4-1`, `-mrb-sweep-list 2-3,4-1`, and 4-1 with the re-sweep's exact flags) threw none. The 11-25 console run `long28` took the bot down the same path in 4-1 (leading at +6.1 s, the camera lock at x 18) with none either. So it depends on something the console has and they lack; the `MRB_GUARD parentless` lines below name the object.
-
-**The fix** (`GuardGameNulls`, Guards.cs):
-- Three of the four reads go through `Guards.InParent<T>(transform, site)`: both in `DetectTarget`, and `Punch`'s weapon touch. It returns the parent's component as before, and null for a collider with no parent. Each caller skips a null: `DetectTarget` continues on a null `Enemy` or `Player`, and `CheckWeaponTouched` returns on a null weapon.
-- `Punch`'s `char_script` read is not guarded, because a null there isn't skipped: it falls into the loop's last `else`, which shakes the camera and calls `char_script.HurtReal(...)`. Instead the gun path (a non-enemy hit by an enemy holding a gun), which branched past the game's own `parent == null` test, now branches to that test. A parentless hit then continues on both paths, as the game does for an enemy hit.
-- A guarded hit counts as `MRB_GUARD first <site> parentless hit`, and the first hit of each object at each site logs what it is: `MRB_GUARD parentless <site>: <name> tag= layer= scene= at x,y children= components=`. The gun path's parentless hits aren't logged: they take the game's test.
-- A hit collider whose parent exists but has no `Character` still reaches `HurtReal` on null on either path, as in the game; that wasn't seen and isn't changed.
-
-**Also:**
-- with `-mrb-phases`, an uncaught exception now names the Unity message it left (`MRB_PHASES thrown in ...`);
-- `MRB_EXC_TRACE=1` / `-mrb-exc-trace` gives the full managed stack in a measurement build.
-
-**Survival 7's one** was not traced; it came once in `sw1129b-c` (1186.9 s, in a fight), and the confirmation run below includes Survival 7.
-
-**Runs and installs.**
-- Trace build `mrb-vita-20261129-1712-1f32424d.vpk` (a486df6 + the trace, `MRB_EXC_TRACE=1`), installed on .151 in the hold of `exc41-t1` (17:1x-17:31).
-- Fix build `mrb-vita-20261129-2009-f526a728.vpk` (5cfb074, no trace; a copy in `work/exc41/`). The first fix build, `1747-42fdc99c` (608927c), guarded Punch's `char_script` read too and was never installed.
-- Vita3K: the re-sweep's build (`92c4836f`) as MRBZ00001, instance 37 (runs `out/exc41-v1..v3.log` on green).
-- PC copy: `work/exc41/pc` (hard links of `work/pcgame/mrb`, with its own Managed, globalgamemanagers and save).
-- Scripts and logs: `work/exc41/`.
-
-**Confirmation on the console: not run yet.** The first fix build's install and run (`exc41-f1`: Tutorial into 0-1, 4-1, Survival 7, the re-sweep's flags) got the device lock three times from 18:05 to 18:46, and each time the install stopped at connect: vitacompanion answered neither FTP (1337) nor commands (1338). From 18:49 to 19:41 `vita.py status` gave `FTP 1337 answers; commands 1338: no answer` every 4 minutes. Nothing was installed, so the console still has the trace build `1f32424d`, the game closed, and args.txt empty (written in `exc41-t1`'s hold). At 20:1x it still answered no commands. The after-counts and the `MRB_GUARD parentless` lines need that run (`work/exc41/scripts/hold2.sh`, now with build `2009-f526a728`), once vitacompanion is restarted on the console.

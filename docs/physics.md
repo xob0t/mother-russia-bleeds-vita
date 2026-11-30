@@ -106,6 +106,7 @@ Berserk characters are excluded (MrbLateQuiet): Character.Update stops their ber
 The Animators are culled already (`cullingMode` CullUpdateTransforms on the cramps, so off-screen ones skip their transforms) and nothing in the game toggles `Animator.enabled`.
 With n > 1 an idle character's Animator is disabled and stepped by `Animator.Update(time)` one frame in n, then enabled again (caught up to the frame) the first frame the character isn't idle. The cramps' Idle clip changes sprite every 0.117 s, so n = 2 moves a sprite change by at most a frame.
 In Vita3K it saved nothing: the engine's "anim" phase fell from 1.83 to 1.00 ms, and the manual steps took 1.0 ms in LateUpdate, so one manual step costs as much as the engine's batched update of the same Animator. It stays at `game`; the console can confirm (A/B below).
+`-mrb-anim-batch <n>` (docs/perf.md, "Crowds, round 3") replaces it: the same idle Animators run in the engine's batched update one frame in n, their speed raised for that frame by the time they missed, and no manual step. When it is on, it takes over the same hook (PerfPhysicsCrowd.BatchLate).
 
 ### What else scales with the crowd
 
