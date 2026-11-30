@@ -210,13 +210,15 @@ Repro (PC copy, `work/cskip` in the agent's worktree):
 - At 4-4's spawn: `MRB_CINE ... Player1 is_bot False -> True`. That is the user's case, with `reg add` standing in for the other agent's run.
 - With the renamed copy, harness runs leave the Steam game's key as it was (`reg query` before and after: equal). The copy's own key gets `Bot1`, `Player1`, `Life1`, the scores and the window size.
 
-The rename is the protection; two checks catch a copy without it:
+The rename is the protection. Three checks keep a run, or a write, away from the Steam game's files:
 
-- `tools/run_player.py` refuses to start a copy whose `globalgamemanagers` still has `Le Cartel Studio` (`tools/pc_copy.py`, `refuse_shared`): it prints how to rename it and starts nothing. That covers copies with an old MrbCompat and copies made by an old branch's `pc_test.py`, when the run goes through this run_player.py or a later one.
-- `DiagFlags.SharesSteamPrefs` (also called by `MenuTest.Install`), in a copy with the new MrbCompat: on the PC, with any `-mrb-` flag and the company still `Le Cartel Studio`, it logs `MRB_DIAG this PC copy shares the Steam game's PlayerPrefs ...` and calls `Application.Quit` before the harness or MenuTest starts. That quit is late: the frame goes on, and Unity writes its window keys (`Screenmanager ...`) to the registry as it quits.
+- `tools/run_player.py` starts only a copy whose `globalgamemanagers` has `MRB PC Test Copy` exactly once and not `Le Cartel Studio` (`tools/pc_copy.py`, `refuse_shared`). It fails closed: a copy with the game's company, a missing or unreadable `globalgamemanagers`, or a player that isn't there is refused with a message and nothing is started. As CreateProcess does, a name without `.exe` gets it before the check. This covers copies with an old MrbCompat and copies made by an old branch's `pc_test.py`, when the run goes through this `run_player.py` or a later one.
+- `pc_test.py` renames first (`pc_copy.separate_prefs`), before `disable_audio` or anything else writes the copy, and replaces each DLL with a file of its own (unlink, then copy) rather than writing through a hard link.
+- The rename (`separate_prefs`, `refuse_steam`) refuses the Steam install, a file hard-linked to the Steam install's `globalgamemanagers` (copies are often hard-linked to each other, and a write in place changes every link), and a run where the Steam install's file isn't at `MRB_GAME` or Steam's default folder, since the hard-link check can't be made then.
 
-`uv run tools/pc_copy.py check|rename <copy exe or folder>...` says which copies share the key and renames them in place (16 bytes; a second rename changes nothing).
-It refuses the Steam install, and a file hard-linked to the Steam install's: copies are often hard-linked to each other, and a rename changes every link.
+`DiagFlags.SharesSteamPrefs` (also called by `MenuTest.Install`) is a late fourth check, in a copy with the new MrbCompat but without the rename. On the PC, with any `-mrb-` flag and the company still `Le Cartel Studio`, it logs `MRB_DIAG this PC copy shares the Steam game's PlayerPrefs ...` and calls `Application.Quit` before the harness or MenuTest starts. That quit is late: the frame goes on, and Unity writes its window keys (`Screenmanager ...`) to the registry as it quits.
+
+`uv run tools/pc_copy.py check|rename <copy exe or folder>...` says which copies have PlayerPrefs of their own and renames the others, in place (16 bytes; a second rename changes nothing).
 On 2026-11-30 every existing copy under the main checkout's `work/` and the worktrees' `work/` was renamed once (21 copies, some sharing one file by hard links, while no player was running). The Steam install's file still has `Le Cartel Studio`.
 
 ### Cinematic skips (checked with the trace)

@@ -6,11 +6,12 @@ writes Bot1, Player1, Syringe1, Init, Life1, scores and the window size there, a
 Player1-4 and Bot1-4, under a Steam game that may be being played. The Steam game reads Bot1 at every level spawn,
 so its player 1 turned into the co-op bot (2026-11-30).
 
-    uv run tools/pc_copy.py check <copy exe or folder>...    says which copies still have the game's company
+    uv run tools/pc_copy.py check <copy exe or folder>...    says which copies have PlayerPrefs of their own
     uv run tools/pc_copy.py rename <copy exe or folder>...   gives them COPY_COMPANY (in place, idempotent)
 
-tools/run_player.py refuses to start a copy that still has the game's company (refuse_shared), and
-tools/rewriter/pc_test.py renames every copy it patches (separate_prefs). Never point this at the Steam install.
+tools/run_player.py starts only a copy whose globalgamemanagers has COPY_COMPANY (refuse_shared), and
+tools/rewriter/pc_test.py renames every copy it patches (separate_prefs) before it writes anything else there.
+Both refuse the Steam install; the rename also refuses a file hard-linked to the Steam install's.
 """
 
 import os
@@ -23,7 +24,12 @@ COPY_COMPANY = b'MRB PC Test Copy'  # the same length: the string is replaced in
 assert len(GAME_COMPANY) == len(COPY_COMPANY)
 GAME_FIELD = struct.pack('<i', len(GAME_COMPANY)) + GAME_COMPANY  # a serialized string: its length, then the bytes
 COPY_FIELD = struct.pack('<i', len(COPY_COMPANY)) + COPY_COMPANY
-STEAM_DATA = Path(os.environ.get('MRB_GAME') or r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds') / 'Mother Russia Bleeds_Data'
+DEFAULT_GAME = r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds'
+
+
+def steam_managers() -> Path:
+    """The Steam install's globalgamemanagers: MRB_GAME's (tools/pipeline/common.py), else Steam's default folder."""
+    return Path(os.environ.get('MRB_GAME') or DEFAULT_GAME) / 'Mother Russia Bleeds_Data' / 'globalgamemanagers'
 
 
 def data_folder(path: Path) -> Path:
@@ -37,43 +43,64 @@ def data_folder(path: Path) -> Path:
     return found[0] if found else path / 'Mother Russia Bleeds_Data'
 
 
-def shares_steam_prefs(path: Path) -> bool:
-    """Whether this copy's globalgamemanagers still holds the game's company name (its PlayerPrefs are the Steam
-    game's). A player without globalgamemanagers, or with another company, is not this game's copy: False."""
-    managers = data_folder(path) / 'globalgamemanagers'
+def has_own_prefs(path: Path) -> bool:
+    """Whether this copy's globalgamemanagers holds the company COPY_COMPANY exactly once and not the game's: its
+    PlayerPrefs are its own. False when the file is missing or unreadable (fail closed)."""
     try:
-        return GAME_FIELD in managers.read_bytes()
-    except FileNotFoundError:
+        blob = (data_folder(path) / 'globalgamemanagers').read_bytes()
+    except OSError:
         return False
+    return blob.count(COPY_FIELD) == 1 and GAME_FIELD not in blob
 
 
-def refuse_shared(exe: Path):
-    """Stops (SystemExit) before a run of a copy that shares the Steam game's PlayerPrefs."""
-    if shares_steam_prefs(exe):
-        sys.exit(
-            f'{exe}: this copy still has the company name "{GAME_COMPANY.decode()}", so its PlayerPrefs are the Steam '
-            f"game's registry key (a run would write Bot1, Player1, ... under the user's game). Rename it first: "
-            f'uv run tools/pc_copy.py rename "{exe}" (or rerun tools/rewriter/pc_test.py on it). docs/diag.md, '
-            f'"On the PC copy".'
-        )
+def refuse_shared(exe: Path) -> Path:
+    """The player exe run_player.py may start, resolved; stops (SystemExit) otherwise. Like CreateProcess, a name
+    without .exe gets it. Only a copy with PlayerPrefs of its own is started (has_own_prefs): one that still has
+    the game's company, or whose globalgamemanagers can't be found or read, is refused."""
+    path = Path(exe)
+    if path.suffix.lower() != '.exe':
+        path = path.with_name(path.name + '.exe')
+    if not path.is_file():
+        sys.exit(f'{exe}: no such player ({path} is not a file)')
+    path = path.resolve()
+    if has_own_prefs(path):
+        return path
+    managers = data_folder(path) / 'globalgamemanagers'
+    if not managers.is_file():
+        sys.exit(f"{path}: refused: {managers} is missing, so it isn't a game copy whose PlayerPrefs are known to be "
+                 'its own (docs/diag.md, "On the PC copy").')
+    why = (f'its company is not "{COPY_COMPANY.decode()}" (still "{GAME_COMPANY.decode()}"?), so its PlayerPrefs may be '
+           "the Steam game's registry key (a run would write Bot1, Player1, ... under the user's game)")
+    sys.exit(f'{path}: refused: {why}. Rename it first: uv run tools/pc_copy.py rename "{path}" (or rerun '
+             f'tools/rewriter/pc_test.py on it). docs/diag.md, "On the PC copy".')
+
+
+def refuse_steam(data: Path) -> Path:
+    """The copy's globalgamemanagers, if this tool may write it; stops (SystemExit) when it is the Steam install's
+    or a hard link of it (copies are often hard-linked to each other, and a write changes every name of the file),
+    and when the Steam install's file can't be found to compare with (set MRB_GAME)."""
+    path = data_folder(data) / 'globalgamemanagers'
+    if not path.is_file():
+        sys.exit(f'{path} is missing: not a game copy')
+    if 'steamapps' in str(path.resolve()).lower():
+        sys.exit(f'{path} looks like the Steam install; point this at a copy')
+    steam = steam_managers()
+    if not steam.is_file():
+        sys.exit(f"{steam} is missing: can't check that {path} isn't a hard link of the Steam install's file. "
+                 'Set MRB_GAME to the Steam install folder.')
+    if os.path.samefile(path, steam):
+        sys.exit(f"{path} is a hard link of the Steam install's {steam}; give the copy a file of its own first")
+    return path
 
 
 def separate_prefs(data: Path) -> bool:
-    """Gives the copy in data (its _Data folder) the company COPY_COMPANY in place. Returns whether it changed
-    anything; stops when the file is the Steam install's or holds neither name exactly once."""
-    data = data_folder(data)
-    path = data / 'globalgamemanagers'
-    if 'steamapps' in str(path.resolve()).lower():
-        sys.exit(f'{path} looks like the Steam install; point this at a copy')
-    # Copies are often made with hard links (several copies share one globalgamemanagers, which is fine), and the
-    # write below changes every name of the file: never one that is also the Steam install's.
-    steam = STEAM_DATA / 'globalgamemanagers'
-    if steam.exists() and os.path.samefile(path, steam):
-        sys.exit(f"{path} is a hard link of the Steam install's {steam}; give the copy a file of its own first")
+    """Gives the copy in data (its _Data folder, exe or folder) the company COPY_COMPANY in place. Returns whether
+    it changed anything; stops when refuse_steam does, or when the file holds neither name exactly once."""
+    path = refuse_steam(data)
     blob = bytearray(path.read_bytes())
     if blob.count(COPY_FIELD) == 1 and GAME_FIELD not in blob:
         return False
-    if blob.count(GAME_FIELD) != 1:
+    if blob.count(GAME_FIELD) != 1 or COPY_FIELD in blob:
         sys.exit(f'{path} has no single company name "{GAME_COMPANY.decode()}" to replace')
     at = blob.index(GAME_FIELD) + 4
     blob[at : at + len(COPY_COMPANY)] = COPY_COMPANY
@@ -91,9 +118,9 @@ def main():
             changed = separate_prefs(data)
             print(f'{data}: {"renamed to" if changed else "already"} "{COPY_COMPANY.decode()}"')
         else:
-            here = shares_steam_prefs(data)
-            shared |= here
-            print(f'{data}: {"SHARES the Steam game PlayerPrefs" if here else "own PlayerPrefs"}')
+            own = has_own_prefs(data)
+            shared |= not own
+            print(f'{data}: {"own PlayerPrefs" if own else "NOT its own PlayerPrefs (the Steam game's, or unknown)"}')
     sys.exit(1 if shared else 0)
 
 

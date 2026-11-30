@@ -14,8 +14,8 @@ killed, with whatever it started, and the exit code is 124 (TIMED_OUT).
 
 From huntdown-vita's tools/downgrade/run_player.py. Run a copy of the game (docs/menus.md: without
 Steam's steam_api64.dll, with the patched assemblies from tools/rewriter/pc_test.py, and audio
-disabled in its globalgamemanagers), never the Steam install. A copy whose globalgamemanagers still has the
-game's company name shares the Steam game's PlayerPrefs (the registry), and run refuses it (tools/pc_copy.py).
+disabled in its globalgamemanagers), never the Steam install. run starts only a copy whose globalgamemanagers
+has tools/pc_copy.py's company: one with the game's company shares the Steam game's PlayerPrefs (the registry).
 """
 
 import argparse
@@ -131,7 +131,7 @@ def run(exe: Path, log: Path, arguments, timeout=None, on_start=None):
     """Runs the player on DESKTOP; returns its exit code (TIMED_OUT if it was killed at the timeout).
     on_start(pid), if given, is called with the player's process id once it runs and may return a
     function to call when the run ends (fightbench.py's vitalike duty cycle)."""
-    pc_copy.refuse_shared(exe)
+    exe = pc_copy.refuse_shared(exe)  # resolved, .exe added; only a copy with PlayerPrefs of its own
     desktop = user32.CreateDesktopW(DESKTOP, None, None, 0, GENERIC_ALL, None)
     if not desktop:
         raise OSError(ctypes.get_last_error(), 'CreateDesktop failed')

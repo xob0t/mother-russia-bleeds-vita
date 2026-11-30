@@ -106,10 +106,12 @@ def main():
     if (target.parent.parent / 'steam_api64.dll').exists():
         sys.exit(f'{target.parent.parent} has steam_api64.dll: the copy runs without Steam')
     rewrite.BIN.mkdir(parents=True, exist_ok=True)
-    disable_audio(target.parent)
+    # First, before anything here writes the copy's globalgamemanagers: separate_prefs refuses the Steam install's
+    # file and a hard link of it (disable_audio writes the same file in place).
     if pc_copy.separate_prefs(target.parent):
         company = pc_copy.COPY_COMPANY.decode()
         print(f'company name "{company}" in {target.parent}: PlayerPrefs apart from the Steam game')
+    disable_audio(target.parent)
     windowed_save(target.parent.parent)
     compat = rewrite.BIN / f'{assembly_names.COMPAT}.dll'
     rewriter = rewrite.BIN / 'MrbRewriter.exe'
@@ -132,6 +134,7 @@ def main():
         sys.exit(f'rewriter failed ({result.returncode})')
     shutil.copy2(compat, out / compat.name)
     for dll in sorted(out.glob('*.dll')):
+        (target / dll.name).unlink(missing_ok=True)  # a hard-linked DLL (shared with another copy) gets its own file
         shutil.copy2(dll, target / dll.name)
     print('copied ' + ', '.join(p.name for p in sorted(out.glob('*.dll'))) + f' to {target}')
 
