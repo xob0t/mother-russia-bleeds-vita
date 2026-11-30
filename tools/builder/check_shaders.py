@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shaders'))
 
 import blob as blob_reader
-import paths
+from pipeline.common import SHADERS
 
 from builder import objects, shaders
 from builder.serialized import SerializedFile
@@ -53,7 +53,7 @@ def main():
     media = Path(sys.argv[1])
     wanted = set(sys.argv[2:])
     ref = reference(media)
-    folder = paths.LOCAL_WORK / 'shaders'
+    folder = SHADERS
     index = json.loads((folder / 'index.json').read_text(encoding='utf-8'))
     stats = collections.Counter()
     notes = collections.defaultdict(list)

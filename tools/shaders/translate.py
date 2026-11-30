@@ -13,7 +13,6 @@ the main checkout's own work/shaders, .mrb-source.json: the checkout, commit and
 
 import argparse
 import json
-import os
 import re
 import sys
 from pathlib import Path
@@ -146,11 +145,11 @@ def main():
     )
     (args.out / 'report.txt').write_text('\n'.join([summary, '', *report]), encoding='utf-8', newline='\n')
     (args.out / 'index.json').write_text(json.dumps(index, indent=1), encoding='utf-8', newline='\n')
-    # The stamp is for worktrees (the project stage's current_shaders); the main checkout's own work/shaders stays
-    # exactly as before worktrees.
-    if paths.IN_WORKTREE or args.out.resolve() != (paths.WORK / 'shaders').resolve():
-        record = paths.stamp(digest=source_digest(), names=args.names, failed=counts['failed'])
-        (args.out / STAMP).write_text(json.dumps(record, indent=1), encoding='utf-8', newline='\n')
+    # The stamp: what the project stage's current_shaders checks in a worktree (the sources' digest), and the game
+    # the shaders were read from, which the builder checks (pipeline.common.check_made_from).
+    game = paths.game_identity(args.game.resolve().parent)
+    record = paths.stamp(digest=source_digest(), names=args.names, failed=counts['failed'], game=game)
+    (args.out / STAMP).write_text(json.dumps(record, indent=1), encoding='utf-8', newline='\n')
     print(summary)
     print(f'Wrote {args.out}')
     sys.exit(1 if counts['failed'] else 0)

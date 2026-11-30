@@ -1,10 +1,16 @@
 """Build the PS Vita player without the Unity editor: the whole build folder, and with --vpk its VPK.
 
-    uv run tools/builder/make.py [--out builds/mrb-vita] [--development] [--vpk <file>]
+    uv run tools/lock.py run vita-build "<you>: <why>" --wait 3600 -- uv run tools/builder/make.py [--out <folder>]
+        [--development] [--vpk <file>]
+
+Standalone, it builds into work/builder/make/mrb-vita by default and never into builds/: builds/mrb-vita is
+tools/pipeline.py build's, which records whose build it is (sync, package and vita.py install read that record).
+It needs the vita-build lock, as every build does (it shares work/builder with the pipeline's builds).
 
 The project stage (tools/pipeline.py project) must have run: the builder reads its textures, audio and import
-settings, the translated shaders (work/shaders) and the patched DLLs (work/managed), and the installed game's data
-files. docs/builder.md describes how.
+settings, the translated shaders (work/shaders[-gog]) and the patched DLLs (work/managed[-gog]), and the game's data
+files. It stops when the shaders or the DLLs were made from another release of the game (Steam's against GOG's).
+docs/builder.md describes how.
 
 The folder is the editor's PC Hosted layout, which tools/package_vpk.py packages:
     mrb-vita.self                  the PS Vita IL2CPP player
@@ -28,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import paths
 from pipeline import progress
-from pipeline.common import CONTENT_ID, TITLE_ID, TOOLS, log
+from pipeline.common import CONTENT_ID, MANAGED_PATCHED, SHADERS, TITLE_ID, TOOLS, check_made_from, log
 
 from builder import data, il2cpp, unity
 
@@ -109,9 +115,6 @@ def native_plugins(out: Path):
 def make(out: Path, development=False, force_code=False):
     """The build folder out (emptied first). Returns the notes of what differs from the editor's build."""
     started = time.time()
-    if out.exists():
-        shutil.rmtree(out)
-    (out / 'Media').mkdir(parents=True)
     log(f'Builder: Unity files from {unity.DATA}, PS Vita SDK {unity.SDK}')
     for what, path in (
         ('PS Vita player', unity.PSP2_PLAYER / 'PSP2Player_Il2cpp.self'),
@@ -122,22 +125,43 @@ def make(out: Path, development=False, force_code=False):
     ):
         if not path.exists():
             progress.fail(f'No {what} at {path}: run uv run tools/setup.py (docs/build.md)')
+    check_made_from(MANAGED_PATCHED, 'Code', legacy_ok=True)
+    check_made_from(SHADERS, 'Shaders', legacy_ok=True)
+    if out.exists():
+        shutil.rmtree(out)
+    (out / 'Media').mkdir(parents=True)
     with progress.display():
-        notes = data.Data(out / 'Media').build()
+        game_data = data.Data(out / 'Media')
+        notes = game_data.build()
         layout(out, development)
         native_plugins(out)
-        il2cpp.build(out, development, file_count=data.file_count(out / 'Media'), force=force_code)
+        il2cpp.build(
+            out,
+            development,
+            ui_methods=game_data.ui_methods,
+            file_count=data.file_count(out / 'Media'),
+            force=force_code,
+        )
     log(f'Builder: {out} in {(time.time() - started) / 60:.1f} min')
     return notes
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    parser.add_argument('--out', type=Path, default=paths.BUILDS / 'mrb-vita')
+    parser.add_argument('--out', type=Path, default=paths.WORK / 'builder' / 'make' / 'mrb-vita')
     parser.add_argument('--development', action='store_true')
     parser.add_argument('--vpk', type=Path, help='also package the folder into this VPK')
     parser.add_argument('--force-code', action='store_true', help='run the stripper and il2cpp.exe again')
     args = parser.parse_args()
+    import lock
+
+    lock.require_build_lock('tools/builder/make.py', 'builds the PS Vita player')
+    out = args.out.resolve()
+    if out == paths.BUILDS.resolve() or paths.BUILDS.resolve() in out.parents:
+        sys.exit(
+            f'--out {args.out}: builds/ belongs to the pipeline, which records whose build each is. Build there with '
+            'uv run tools/pipeline.py build, or give make.py a folder outside builds/'
+        )
     notes = make(args.out, args.development, args.force_code)
     for n in notes:
         log(f'Note: {n}')

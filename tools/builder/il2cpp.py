@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import paths
 from pipeline import progress
-from pipeline.common import MANAGED_PATCHED, TITLE_ID, log
+from pipeline.common import MANAGED_PATCHED, TITLE_ID, check_made_from, log
 
 from builder import assemblies, unity
 
@@ -146,7 +146,7 @@ def reachable(managed: Path):
 
 def uievent_methods_xml(methods):
     """methods_pointedto_by_uievents.xml from {assembly: {type: [method]}} (the UnityEvent persistent calls of the
-    game's data, scripts.ui_event_methods)."""
+    game's data, data.Data.ui_event_methods)."""
     lines = ['<linker>']
     for assembly, types in sorted(methods.items()):
         lines.append(f'\t<assembly fullname="{assembly}">')
@@ -469,6 +469,11 @@ def main():
     parser.add_argument('--force', action='store_true', help='run the stripper and il2cpp.exe even if nothing changed')
     parser.add_argument('--managed', type=Path, default=MANAGED_PATCHED)
     args = parser.parse_args()
+    import lock
+
+    lock.require_build_lock('tools/builder/il2cpp.py', 'builds the code in the shared work/builder/il2cpp')
+    if args.managed == MANAGED_PATCHED:
+        check_made_from(MANAGED_PATCHED, 'Code', legacy_ok=True)
     with progress.display():
         build(args.out, args.development, force=args.force, managed=args.managed)
     progress.done(f'Done: {args.out}')

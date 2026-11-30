@@ -341,11 +341,13 @@ class Setup:
         say(step, f'set {name}={value} for your user (new shells see it)')
 
     def game(self):
+        """Say which game the build reads. --game is checked and reported, never saved: it is for this run (build.py
+        passes it on to the pipeline), so a later build reads the default game again."""
         if self.args.game:
             folder = Path(self.args.game)
             if not paths.game_player(folder):
                 sys.exit(f'--game: no {doctor.GAME_EXE} in {folder} (nor in its windows_x64)')
-            self.set_env('game', 'MRB_GAME', folder)
+            say('game', f'{paths.game_source(folder)} release at {folder} (--game, for this run only)')
             return
         found, how = paths.find_game()
         say(
@@ -364,7 +366,7 @@ class Setup:
         self.vita_sdk()
         self.game()
         progress.console.print()
-        failed = doctor.report(doctor.checks(self.args.unity))
+        failed = doctor.report(doctor.checks(self.args.unity, self.args.game))
         return failed
 
 
@@ -373,7 +375,7 @@ def main():
     parser.add_argument('--unity', action='store_true', help='also install the editor and its PS Vita module')
     parser.add_argument('--vita-sdk', help='your own PS Vita SDK: an archive or a folder')
     parser.add_argument('--vita-sdk-dir', help=r'where to extract an SDK archive (default C:\vitasdk)')
-    parser.add_argument('--game', help="the game's folder, if it isn't Steam's or GOG's default one")
+    parser.add_argument('--game', help='check this game folder instead of the default one (not saved)')
     parser.add_argument('--dry-run', action='store_true', help='say what would be done, change nothing')
     args = parser.parse_args()
     sys.exit(1 if Setup(args).run() else 0)

@@ -17,6 +17,7 @@ project stage puts in the shared project (work/managed, work/shaders). Two check
 In the main checkout it is WORK.
 """
 
+import functools
 import hashlib
 import json
 import os
@@ -321,14 +322,70 @@ def game_player(folder: Path):
     return None
 
 
+# The releases the rules were written for, by the sha256 of their Assembly-CSharp.dll: (store, release).
+GAME_RELEASES = {
+    '903b5fb5378c6a09da97263436c344cd111b28511053698579367be62fb41390': ('Steam', 'Steam build 1390163'),
+    'c951810b75ed6b14e40fc31ca7d7f762c081319dd0fb4324969872e32d15661f': ('GOG', 'GOG'),
+}
+
+
+def game_data_folder(folder: Path):
+    """The <name>_Data folder of a game install (game_player's), or None."""
+    player = game_player(folder)
+    return next(player.glob('*_Data'), None) if player else None
+
+
+@functools.cache
+def _cached_sha256(path: str, size: int, mtime: float):  # noqa: ARG001 (the key: a changed file is hashed again)
+    return file_sha256(Path(path))
+
+
+def cached_sha256(path: Path):
+    """A file's sha256, hashed once per process for each size and time."""
+    st = Path(path).stat()
+    return _cached_sha256(str(Path(path).resolve()), st.st_size, st.st_mtime)
+
+
+def game_identity(folder: Path):
+    """What the game's own files are, by content: {'source', 'release', 'code', 'managers'}, the last two the
+    sha256 of Managed/Assembly-CSharp.dll and globalgamemanagers. A tool's outputs made from the game record it, and
+    the builder refuses outputs made from another release (Steam's against GOG's, or before a game update)."""
+    data = game_data_folder(folder)
+    if data is None:
+        return None
+    code = data / 'Managed' / 'Assembly-CSharp.dll'
+    managers = data / 'globalgamemanagers'
+    code_hash = cached_sha256(code) if code.exists() else None
+    store, release = GAME_RELEASES.get(code_hash, (None, None))
+    if store is None:  # another release: the folder's markers say which store it came from
+        if any(Path(folder).glob('goggame-*.info')) or any(Path(folder).parent.glob('goggame-*.info')):
+            store = 'GOG'
+        elif 'steamapps' in str(folder).lower() or (game_player(folder) / 'steam_api64.dll').exists():
+            store = 'Steam'
+        else:
+            store = 'a copy'
+    return {
+        'source': store,
+        'release': release,
+        'code': code_hash,
+        'managers': cached_sha256(managers) if managers.exists() else None,
+    }
+
+
 def game_source(folder: Path):
-    """'GOG', 'Steam' or 'a copy' (another folder) for a game folder."""
-    folder = Path(folder)
-    if any(folder.glob('goggame-*.info')) or any(folder.parent.glob('goggame-*.info')):
-        return 'GOG'
-    if 'steamapps' in str(folder).lower() or (game_player(folder) and (game_player(folder) / 'steam_api64.dll').exists()):
-        return 'Steam'
-    return 'a copy'
+    """'GOG', 'Steam' or 'a copy' for a game folder: by its Assembly-CSharp.dll when it is a release the rules know
+    (a copy of GOG's install is GOG's), else by the store's files in the folder."""
+    identity = game_identity(folder)
+    return identity['source'] if identity else 'a copy'
+
+
+def store_suffix(folder: Path):
+    """The suffix of the work folders made from this game (export, project, patched code, shaders): '' for Steam's
+    release, '-gog' for GOG's, '-<8 hex>' of the code for any other, so each release keeps its own."""
+    identity = game_identity(folder)
+    if identity is None or identity['release'] is None:
+        return f'-{(identity or {}).get("code") or "unknown"}'[:9]
+    return '' if identity['source'] == 'Steam' else '-gog'
 
 
 def find_game():

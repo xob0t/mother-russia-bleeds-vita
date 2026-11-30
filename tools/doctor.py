@@ -137,10 +137,6 @@ SCE_TOOLS = (
 # Assembly-CSharp.dll. GOG's differs from Steam's in 9 methods (docs/build.md, "The game"); the rules fit both.
 STEAM_APP_ID = '361300'
 GAME_EXE = paths.GAME_EXE
-GAME_CODE = {
-    '903b5fb5378c6a09da97263436c344cd111b28511053698579367be62fb41390': 'Steam build 1390163',
-    'c951810b75ed6b14e40fc31ca7d7f762c081319dd0fb4324969872e32d15661f': 'GOG',
-}
 FREE_GB = (
     12  # a first build: the export 1.2 GB, the project 3 GB (3 more with the editor's Library), the caches, the build
 )
@@ -266,7 +262,7 @@ def seven_zip():
 # ---------------------------------------------------------------- the checklist
 
 
-def checks(unity=False):
+def checks(unity=False, game=None):
     out = []
     uv = shutil.which('uv')
     out.append(Check('uv', bool(uv), uv or 'not on PATH', 'install uv: https://docs.astral.sh/uv/'))
@@ -299,17 +295,18 @@ def checks(unity=False):
         value, stale = env('SCE_PSP2_SDK_DIR')
         detail = f'{sdk}, {shown}' + (' (SCE_PSP2_SDK_DIR set after this shell: open a new one)' if stale else '')
         out.append(Check('PS Vita SDK', problem is None, problem or detail, SETUP))
-    game, how = paths.find_game()
+    game, how = (Path(game), '--game') if game else paths.find_game()
     if game is None:
         out.append(Check('the game', False, f'Mother Russia Bleeds {how}', f'{SETUP} --game <folder>'))
     else:
         player = paths.game_player(game)
-        code = (player or game) / 'Mother Russia Bleeds_Data' / 'Managed' / 'Assembly-CSharp.dll'
-        release = GAME_CODE.get(file_hash(code)) if code.exists() else None
+        identity = paths.game_identity(game) or {}
+        release = identity.get('release')
         others = [f'{paths.game_source(f)} at {f}' for f in paths.game_installs() if f.resolve() != game.resolve()]
         detail = (
-            f'{game}: {paths.game_source(game)} ({release or "another release than the rules were written for"})'
-            + (f', found by {how}' if how == 'MRB_GAME' else '')
+            f'{game}: {identity.get("source", "no game")} '
+            f'({release or "another release than the rules were written for"})'
+            + (f', found by {how}' if how in ('MRB_GAME', '--game') else '')
             + (f'; also {", ".join(others)}' if others else '')
         )
         out.append(Check('the game', player is not None, detail, f'{SETUP} --game <folder>'))
@@ -374,8 +371,9 @@ def report(items, console=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--unity', action='store_true', help="also what the editor's build (--unity) needs")
+    parser.add_argument('--game', help='check this game folder instead of the default one')
     args = parser.parse_args()
-    failed = report(checks(args.unity))
+    failed = report(checks(args.unity, args.game))
     sys.exit(1 if failed else 0)
 
 

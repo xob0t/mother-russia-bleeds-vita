@@ -23,12 +23,13 @@ LOCK_NOT_TAKEN = 75  # lock.py run's exit code when the lock stayed held
 
 
 def environment():
-    """This process's variables, with what setup has just set for the user winning over this shell's."""
+    """This process's variables, with the SDK's that setup has just set for the user winning over this shell's.
+    The game is never taken from there: --game (passed to the pipeline) or this shell's MRB_GAME pick it."""
     env = dict(os.environ)
     if os.name == 'nt':
         import winreg
 
-        for name in ('SCE_PSP2_SDK_DIR', 'SCE_ROOT_DIR', 'MRB_GAME'):
+        for name in ('SCE_PSP2_SDK_DIR', 'SCE_ROOT_DIR'):
             try:
                 with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Environment') as key:
                     env[name] = winreg.QueryValueEx(key, name)[0]

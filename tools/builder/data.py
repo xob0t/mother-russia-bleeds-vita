@@ -33,9 +33,8 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-import paths
 from pipeline import progress
-from pipeline.common import MANAGED_PATCHED, PROJECT, RIP, TOOLS, log
+from pipeline.common import MANAGED_PATCHED, PROJECT, RIP, SHADERS, TOOLS, log
 
 from builder import assemblies, assetmap, audio, monobehaviour, objects, shaders, sprites, textures, unity
 from builder.gamedata import GameData
@@ -75,13 +74,29 @@ def pptrs(value, out):
             pptrs(v, out)
 
 
+def persistent_calls(value):
+    """The persistent calls of every UnityEvent in a read object: [{'m_Target', 'm_MethodName', ...}]."""
+    found = []
+    todo = [value]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, dict):
+            group = v.get('m_PersistentCalls')
+            if isinstance(group, dict) and isinstance(group.get('m_Calls'), list):
+                found += [c for c in group['m_Calls'] if isinstance(c, dict) and 'm_Target' in c]
+            todo += v.values()
+        elif isinstance(v, (list, tuple)):
+            todo += v
+    return found
+
+
 class Data:
     def __init__(
         self,
         out_media: Path,
         project: Path = PROJECT,
         managed: Path = MANAGED_PATCHED,
-        shaders_dir: Path = paths.LOCAL_WORK / 'shaders',
+        shaders_dir: Path = SHADERS,
     ):
         self.out = out_media
         self.project = project
@@ -94,6 +109,8 @@ class Data:
         self.notes = []
         self.scripts = None
         self._read = {}
+        self.ui_methods = {}  # {assembly: {type: [method]}}, ui_event_methods
+        self.reference_graph = None
 
     # ------------------------------------------------------------------ helpers
 
@@ -157,6 +174,7 @@ class Data:
         self.rewired()
         self.mixers()
         self.characters()
+        self.ui_event_methods()
         self.scripts_and_managers()
         self.write()
         log(f'Data: {len(self.files)} files in {time.time() - started:.0f} s')
@@ -597,7 +615,7 @@ class Data:
         return seen
 
     def prune_preloads(self, prefabs):
-        graph = self.graph()
+        graph = self.reference_graph = self.graph()
         characters = self.closure(graph, prefabs.values())
         removed = 0
         for f, sf in self.files.items():
@@ -718,8 +736,72 @@ class Data:
                     index = ggm.external_index(f)
                     rm['m_Container'].append((f'mrbplayers/{name.lower()}', {'m_FileID': index, 'm_PathID': pid}))
                 rm['m_Container'].sort(key=lambda e: e[0])
+                added_dependencies = self.character_dependencies(rm, ggm)
                 self.write_object('globalgamemanagers', o, rm)
+                log(f'Characters: {added_dependencies} objects of theirs listed in ResourceManager with what they load')
         log(f'Scripts: {renamed} MonoScripts renamed to MRB.Game/MRB.Firstpass, {len(added)} added for MrbCompat')
+
+    def external(self, sf, file: str):
+        """The fileID in sf of the game file file (by its name, as the file's own externals spell it)."""
+        for i, e in enumerate(sf.externals):
+            if self.file_named(e.path) == file:
+                return i + 1
+        return sf.external_index(file)
+
+    def character_dependencies(self, rm, ggm):
+        """ResourceManager.m_DependentAssets for the character prefabs, as Unity lists a Resources asset's: every
+        object they reach that references others gets an entry with the objects it references, in order, once each
+        (the game's own 2,530 entries follow this rule). Resources.Load reads them to load a prefab's objects
+        together. Returns the entries added."""
+        listed = {
+            (self.file_named(ggm.externals[d['m_Object']['m_FileID'] - 1].path), d['m_Object']['m_PathID'])
+            for d in rm['m_DependentAssets']
+            if d['m_Object']['m_FileID']
+        }
+        graph = self.reference_graph
+        reached = self.closure(graph, self.character_prefabs.values())
+        order = {f: i for i, f in enumerate(self.files)}
+        added = 0
+        for node in sorted(reached, key=lambda n: (order.get(n[0], 1 << 30), n[1])):
+            if node in listed or node[0] == 'globalgamemanagers':
+                continue
+            refs = [t for t in dict.fromkeys(graph.get(node, ())) if t[0] is not None and t != node]
+            if not refs:
+                continue
+            pptr = lambda n: {'m_FileID': self.external(ggm, n[0]), 'm_PathID': n[1]}  # noqa: E731
+            rm['m_DependentAssets'].append({'m_Object': pptr(node), 'm_Dependencies': [pptr(t) for t in refs]})
+            added += 1
+        return added
+
+    def ui_event_methods(self):
+        """The methods the game's UnityEvents call by name (their persistent calls: a button's OnClick, ...), as
+        {assembly: {type: [method]}}. They go into methods_pointedto_by_uievents.xml, which keeps the stripper from
+        removing them, as the editor's build does (it lists Menu's, CanvasGroup.set_alpha, Animator.SetTrigger and
+        EventSystem.SetSelectedGameObject)."""
+        from UnityPy.enums import ClassIDType
+
+        out = defaultdict(lambda: defaultdict(list))
+        calls = 0
+        for (f, _), value in list(self._read.items()):
+            if value is None:
+                continue
+            for call in persistent_calls(value):
+                method = call.get('m_MethodName')
+                file, pid = self.target(f, call['m_Target'])
+                if not method or file is None or pid not in self.files[file].objects:
+                    continue
+                o = self.files[file].objects[pid]
+                if o.class_id == MONO_BEHAVIOUR:
+                    script = self.script_of(file, o.data)
+                    if script is None:
+                        continue
+                    assembly = assembly_names.new_name(script[0].removesuffix('.dll'))
+                    out[assembly][script[1]].append(method)
+                else:
+                    out['UnityEngine'][f'UnityEngine.{ClassIDType(o.class_id).name}'].append(method)
+                calls += 1
+        self.ui_methods = {a: dict(t) for a, t in out.items()}
+        log(f'Code: {calls} UnityEvent calls by name, {sum(len(t) for t in out.values())} types kept for them')
 
     def runtime_initialize(self, value, loaded):
         """The [RuntimeInitializeOnLoadMethod] methods of the player's assemblies (MrbCompat's), after the game's."""

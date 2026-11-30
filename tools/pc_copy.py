@@ -29,8 +29,9 @@ DEFAULT_GAME = r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Ble
 
 
 def store_managers() -> list[Path]:
-    """The globalgamemanagers of every store install on this machine (Steam's and GOG's, tools/paths.py), and
-    MRB_GAME's: GOG's release has the same company and product, so the same PlayerPrefs key as Steam's."""
+    """The globalgamemanagers of every player of every store install on this machine (Steam's; GOG's windows_x64
+    and windows_x86; any other below the folder), and MRB_GAME's: GOG's release has the same company and product,
+    so the same PlayerPrefs key as Steam's."""
     import paths
 
     folders = list(paths.game_installs())
@@ -40,9 +41,9 @@ def store_managers() -> list[Path]:
         folders.append(Path(DEFAULT_GAME))
     out = []
     for folder in dict.fromkeys(folders):
-        player = paths.game_player(folder) or folder
-        out.append(player / 'Mother Russia Bleeds_Data' / 'globalgamemanagers')
-    return out
+        found = [*folder.glob('*_Data/globalgamemanagers'), *folder.glob('*/*_Data/globalgamemanagers')]
+        out += found or [(paths.game_player(folder) or folder) / 'Mother Russia Bleeds_Data' / 'globalgamemanagers']
+    return list(dict.fromkeys(out))
 
 
 def data_folder(path: Path) -> Path:
