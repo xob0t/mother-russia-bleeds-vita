@@ -23,6 +23,7 @@ using UnityEngine;
 //   -mrb-scene-dump <s>      cameras, image effects, lights, ambient, full-screen UI: what changed (DiagScene.cs)
 //   -mrb-disable-fx <A,B|all> keep these camera behaviour types disabled (DiagScene.cs)
 //   -mrb-fps <n>             cap the frame rate at n (a PC run at the emulator's pace)
+//   -mrb-cine-trace, -mrb-skip-once <dialog>[:<s>]   cinematic state changes; one Start press (DiagCinematics.cs)
 // Installed after the first scene loads where MrbCompat is a build's plugin (the PS Vita), and by the game's
 // GameManager.Awake and Toolbox.Awake (rewriter/DiagPasses.cs, HookDiagInstall), for the PC test copy, whose
 // player runs no RuntimeInitializeOnLoadMethod of MrbCompat.
@@ -38,7 +39,7 @@ namespace MrbCompat
         {
             "-mrb-heartbeat", "-mrb-level", "-mrb-sweep", "-mrb-autoplay", "-mrb-god", "-mrb-shots", "-mrb-phases",
             "-mrb-census", "-mrb-quit-after", "-mrb-fps", "-mrb-scene-dump", "-mrb-disable-fx", "-mrb-corpse-trace", "-mrb-corpse-pixels", "-mrb-tie-test", "-mrb-burst",
-            "-mrb-pivot-test",
+            "-mrb-pivot-test", "-mrb-cine-trace", "-mrb-skip-once",
         };
 
         public static bool Active { get; private set; }
@@ -52,6 +53,7 @@ namespace MrbCompat
             installed = true;
             try
             {
+                if (SharesSteamPrefs()) return;
                 if (!Platform.Vita) MenuTest.Install();  // -mrb-mute from the first frame, when the menus are skipped
                 string[] args = Platform.Args;
                 if (!Flags.Any(f => Array.IndexOf(args, f) >= 0)) return;
@@ -66,6 +68,21 @@ namespace MrbCompat
             {
                 Debug.LogError("MRB_DIAG install failed: " + exception);
             }
+        }
+
+        // A PC copy whose PlayerSettings still have the game's company name keeps its PlayerPrefs in the Steam
+        // game's registry key: the harness's level launch writes Bot1, Player1, Syringe1 and Init there and the
+        // copy's menu deletes Player1-4 and Bot1-4, under a Steam game that may be being played (its player 1 then
+        // spawns as the co-op bot: docs/diag.md, "On the PC copy"). tools/rewriter/pc_test.py renames the copy's
+        // company. A run with -mrb- flags in such a copy quits before it touches anything.
+        public static bool SharesSteamPrefs()
+        {
+            if (Platform.Vita || Application.companyName != "Le Cartel Studio") return false;
+            if (!Platform.Args.Any(a => a.StartsWith("-mrb-"))) return false;
+            Debug.LogError("MRB_DIAG this PC copy shares the Steam game's PlayerPrefs (company \"" + Application.companyName +
+                           "\"): rerun tools/rewriter/pc_test.py on it. Quitting.");
+            Application.Quit();
+            return true;
         }
 
         public static bool Has(string flag)

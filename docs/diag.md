@@ -186,7 +186,59 @@ uv run tools/run_player.py "<copy>/Mother Russia Bleeds.exe" work/diagpc/runs/ru
 
 The PC player runs no `RuntimeInitializeOnLoadMethod` of MrbCompat, so `HookDiagInstall` starts the harness from `GameManager.Awake` and `Toolbox.Awake`.
 The PC player's frames aren't synchronized on run_player's desktop (900 fps), so its frame times say nothing about the PS Vita; its use is checking that the flags work.
-The PC copy shares the real game's PlayerPrefs (the registry), as the game's own runs do; the menu deletes `Player1`-`4` and `Bot1`-`4` when it starts.
+The PC copy keeps its PlayerPrefs (the registry) apart from the Steam game's: `pc_test.py` renames the company in the copy's `globalgamemanagers` (PlayerSettings) from `Le Cartel Studio` to `MRB PC Test Copy`, so its key is `HKCU\Software\MRB PC Test Copy\Mother Russia Bleeds` (and its persistent data path is its own folder too). The copy's menu deletes `Player1`-`4` and `Bot1`-`4` when it starts.
+
+### Why: the Steam game's player turned into the bot (2026-11-30)
+
+The user played the Steam game (4-3, then 4-4) while another agent's PC copy ran `-mrb-sweep ... -mrb-autoplay` (03:53-03:56).
+In Level 4-4 the user's character dodged the trains by itself, and the pad did nothing.
+It looked like a broken cutscene skip, but the cause was that the copy and the Steam game used the same PlayerPrefs:
+
+- Before 2026-11-30 every copy had the game's company name, so both games read and wrote `HKCU\Software\Le Cartel Studio\Mother Russia Bleeds`.
+- The harness's launch (`DiagLevels`, `-mrb-level`, `-mrb-sweep`) writes `Player1`, `Syringe1` and `Init` there, and `Bot1` = 1 with `-mrb-autoplay` (it deletes `Bot1` without it).
+- The copy's menu deletes `Player1`-`4`, `Bot1`-`4` and `Syringe1`-`4`.
+- The copy's level ends write `Life1`, `Drug1`, the score keys and `BestScoreSTORY_<n>`, and its start writes the 960x544 window size.
+- The game reads `Bot<controller>` in Player's spawn coroutine at every level start, menu or not (`work/decomp/acs/Player.cs:3512`: `if (PlayerPrefs.GetInt(Global.string_bot + controller, 0) == 1) { is_bot = true; InitAI(); }`).
+  So the Steam game's next level, 4-4, spawned player 1 as the co-op bot. In 4-4 the bot runs `Player.CheckTrain`, which dodges the trains, and a bot ignores the pad.
+  The registry still held `Bot1` = 1 afterwards. The user's PC log (`output_log.txt` of the Steam game) has no exception.
+
+Repro (PC copy, `work/cskip` in the agent's worktree):
+
+- `-mrb-level 4-3 -mrb-scene-timeout 25 -mrb-cine-trace`, no `-mrb-autoplay`; 18 s into 4-3 another process sets `Bot1` = 1 in the copy's key.
+- At 4-4's spawn: `MRB_CINE ... Player1 is_bot False -> True`. That is the user's case, with `reg add` standing in for the other agent's run.
+- With the renamed copy, harness runs leave the Steam game's key as it was (`reg query` before and after: equal). The copy's own key gets `Bot1`, `Player1`, `Life1`, the scores and the window size.
+
+`DiagFlags.SharesSteamPrefs` (also called by `MenuTest.Install`) guards copies made before the rename: on the PC, with any `-mrb-` flag and the company still `Le Cartel Studio`, it logs `MRB_DIAG this PC copy shares the Steam game's PlayerPrefs ...: rerun tools/rewriter/pc_test.py on it. Quitting.` and quits before it writes anything.
+A copy patched before 2026-11-30 gets the rename the next time `pc_test.py` runs on it.
+
+### Cinematic skips (checked with the trace)
+
+How a skip works in the game (`work/decomp/acs/CinematicDialog.cs`):
+
+- A press of Start (`GameManager.IsStartPressed`) or Escape in an active dialog with `manage_skip` and no `skip_wait_destroy` left calls `EndRecursive`.
+- `EndRecursive` ends this dialog (`EndCinematic`, then `LaunchEnd`: the player's `DoEndCinematic`, its `activate_objects`, `deactivate_objects` and `destroy_objects`, `EndWait`) and sets `skip` on every `next_cinematic` after it.
+- Each of those then launches with `skip` set: it locks the player, runs its objects-on-start, and ends at once (`Launch`: `if (skip) { EndCinematic(); yield break; }`). Its `LaunchEnd` runs the same object lists as when it is watched.
+- A dialog whose `skip_wait_destroy` object still exists ends only once that object is gone (`WaitLaunchEnd`).
+
+The other skips are smaller and set no state of their own:
+
+- `CameraFollowing` (a travelling: it runs at 20 times the speed).
+- `Delirium` (10 times the transition speed).
+- `Level1Intro` (`EndLevel`).
+- `GameScore` and `Credits`.
+
+PC copy, Level 4-4, autoplay, `-mrb-skip off`, one press with `-mrb-skip-once` (below), `-mrb-cine-trace`:
+
+- The boss intro skipped at its first line (`DialogBubblePrefab:1`), at Vlad's (`DialogBubblePrefab2:0.5`) and at the ninja's last (`DialogBubblePrefab3:0.3`): the four dialogs end in 1-2 frames each. The Train, Boss4, LeaderBoss, the soldiers and CameraCheckpoint6 are activated as in the watched intro. The player is released and the fight is played.
+- The ending skipped 0.3 s and 4 s into `EndDialog1`: EndDialog2 to 7 end in a frame each, `CinematicEnd` runs, and 5-1 loads.
+- The harness's repeated skips (a press every 0.35 s): 4-4 is played through to 5-1.
+
+No skip left a dialog, the player or the train half-set.
+
+| Flag | What it does | Cost | File |
+| --- | --- | --- | --- |
+| `-mrb-cine-trace` | Every change of the cinematics' state, `MRB_CINE f=<frame> t=<scene time> <object> <field> <old> -> <new>`: each CinematicDialog (activated, launching, transition, skip, ended, text_index, sentence_ended, objects_checked), player 1 (is_bot, started, waiting, ended, controls, colliders, grounded, punched), the Train, the bosses, the camera's locks, the CameraCheckpoints left, GameManager's boss_death and scene_transition. | Reflection and `FindObjectsOfType` each frame: a test flag. | DiagCinematics.cs |
+| `-mrb-skip-once <dialog>[:<s>],...` | One press of Start (`IsStartPressed` true for one frame), s seconds after the named CinematicDialog's object becomes activated: a player's single skip, at a chosen moment. Give `-mrb-skip off` with it. `MRB_CINE skip press for <dialog> at f= t=`. | As the trace. | DiagCinematics.cs |
 
 ## Build indices
 

@@ -11,6 +11,12 @@ the PS Vita). Never point this at the Steam install: the copy is the one changed
   forces a rule on (-mrb-vita-menus: tools/compat/Menus.cs).
 - The copy's audio is off in its globalgamemanagers (AudioManager m_DisableAudio, m_Volume 0): a test run makes no
   sound from its first frame, whatever -mrb-mute and run_player.py's session mute catch.
+- The copy's company name in its globalgamemanagers (PlayerSettings) is COPY_COMPANY instead of the game's
+  "Le Cartel Studio", so its PlayerPrefs live in their own registry key (HKCU, Software, "MRB PC Test Copy", "Mother
+  Russia Bleeds") and its persistent data path in its own folder. With the game's name the copy and the Steam game
+  shared one key: a harness run wrote Bot1, Player1, Syringe1 and Init there (DiagLevels), and the copy's menu
+  deleted Player1-4 and Bot1-4, under a Steam game being played. The Steam game reads Bot1 at every level spawn
+  (Player's spawn coroutine), so its player 1 turned into the co-op bot (docs/diag.md, "On the PC copy").
 - The copy gets a Savegame.nekro that is windowed at 960x544 (the game's default save is full screen at the
   desktop's size, and Toolbox applies it over -screen-fullscreen 0); everything else in it is the game's default.
 Run the copy only through tools/run_player.py (its own desktop, muted, with a timeout); docs/menus.md.
@@ -78,6 +84,31 @@ def disable_audio(data: Path):
     print(f'audio off in {path}')
 
 
+GAME_COMPANY = b'Le Cartel Studio'
+COPY_COMPANY = b'MRB PC Test Copy'  # the same length: the string is replaced in place
+
+
+def separate_prefs(data: Path):
+    """Gives the copy a company name of its own, so its PlayerPrefs (the registry) aren't the Steam game's."""
+    import UnityPy
+
+    path = data / 'globalgamemanagers'
+    env = UnityPy.load(str(path))
+    settings = next(o for o in env.objects if o.type.name == 'PlayerSettings')
+    start, raw = settings.byte_start, settings.get_raw_data()
+    del env
+    if raw.count(struct.pack('<i', len(COPY_COMPANY)) + COPY_COMPANY) == 1:
+        return
+    old = struct.pack('<i', len(GAME_COMPANY)) + GAME_COMPANY
+    if raw.count(old) != 1:
+        sys.exit(f'PlayerSettings in {path} has no company name "{GAME_COMPANY.decode()}" to replace')
+    at = start + raw.index(old) + 4
+    blob = bytearray(path.read_bytes())
+    blob[at : at + len(COPY_COMPANY)] = COPY_COMPANY
+    path.write_bytes(blob)
+    print(f'company name "{COPY_COMPANY.decode()}" in {path}: PlayerPrefs apart from the Steam game\'s')
+
+
 def windowed_save(game: Path):
     save = game / 'Savegame.nekro'
     if save.exists():
@@ -102,6 +133,7 @@ def main():
         sys.exit(f'{target.parent.parent} has steam_api64.dll: the copy runs without Steam')
     rewrite.BIN.mkdir(parents=True, exist_ok=True)
     disable_audio(target.parent)
+    separate_prefs(target.parent)
     windowed_save(target.parent.parent)
     compat = rewrite.BIN / f'{assembly_names.COMPAT}.dll'
     rewriter = rewrite.BIN / 'MrbRewriter.exe'
