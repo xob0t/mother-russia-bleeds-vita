@@ -24,7 +24,7 @@ uv run build.py
 ```
 
 It sets everything up (Unity's files from its installers, the PS Vita SDK, AssetRipper), then builds `builds/mrb-vita.vpk`. Install it with VitaShell.
-It installs no Unity editor and needs no Unity license. A first build takes about 20 minutes, mostly downloads, and a rebuild takes 3-4 minutes.
+It installs no Unity editor and needs no Unity license. A first build takes about an hour, most of it converting the textures once, and a rebuild takes 3-4 minutes.
 
 - `--game <folder>` reads the game from that folder: Steam's and GOG's default folders are found by themselves.
 - `--unity` builds with the Unity 5.3.6p5 editor instead, which setup then installs.

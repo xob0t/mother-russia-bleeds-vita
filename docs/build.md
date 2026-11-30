@@ -88,7 +88,7 @@ uv run tools/lock.py run vita-build "me: what for" --wait 3600 -- uv run tools/p
 | Stage | What it does | Time |
 |---|---|---|
 | `rip` | AssetRipper exports the game as a 5.3.6p5 project (skipped while the export matches the game, AssetRipper and its settings). | 80 s, else 0 |
-| `project` | Assembles the Unity project from the export: the rewritten game DLLs (`tools/rewrite.py`), the budget rules' textures and audio settings, the translated shaders (`tools/shaders`), the scene rules. [pipeline.md](pipeline.md) lists them. | about 1 min |
+| `project` | Assembles the Unity project from the export: the rewritten game DLLs (`tools/rewrite.py`), the budget rules' textures and audio settings, the translated shaders (`tools/shaders`), the scene rules. [pipeline.md](pipeline.md) lists them. | about 1 min; 35-55 min after a new export, while it converts the 3,922 textures once (cached in `work/`) |
 | `build` | The builder makes the player folder `builds/mrb-vita` from the game's data and the project ([builder.md](builder.md)). With `--unity`, the editor imports the project and builds it. | builder: 2-3 min (12 min the first time); editor: 13 min, an hour for a first import |
 | `package` | `builds/mrb-vita.vpk` and its dated copy, with the LiveArea art. | 1 min |
 

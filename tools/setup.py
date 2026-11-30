@@ -373,7 +373,7 @@ def main():
     parser.add_argument('--unity', action='store_true', help='also install the editor and its PS Vita module')
     parser.add_argument('--vita-sdk', help='your own PS Vita SDK: an archive or a folder')
     parser.add_argument('--vita-sdk-dir', help=r'where to extract an SDK archive (default C:\vitasdk)')
-    parser.add_argument('--game', help="the game's folder, if it isn't in a Steam library")
+    parser.add_argument('--game', help="the game's folder, if it isn't Steam's or GOG's default one")
     parser.add_argument('--dry-run', action='store_true', help='say what would be done, change nothing')
     args = parser.parse_args()
     sys.exit(1 if Setup(args).run() else 0)
