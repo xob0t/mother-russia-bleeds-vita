@@ -15,6 +15,8 @@ import urllib.request
 from pathlib import Path
 
 from . import progress
+import paths
+
 from .common import ARTIFACTS, ASSETRIPPER, RIP, VERSION, game_data, log
 
 RIP_SETTINGS = {
@@ -104,9 +106,12 @@ def rip(game: Path, out: Path = RIP, force=False):
             if out.exists():
                 with progress.step('Removing the last export'):
                     shutil.rmtree(out)
-            log(f'AssetRipper: loading {game}')
+            # The player's folder: the game's own for Steam's, windows_x64 for GOG's (whose folder also holds the
+            # x86 player: loading both would export every asset twice)
+            player = paths.game_player(game) or game
+            log(f'AssetRipper: loading {player}')
             with progress.following('AssetRipper: loading', server_log):
-                post(base, '/LoadFolder', {'path': str(game)})
+                post(base, '/LoadFolder', {'path': str(player)})
             log(f'AssetRipper: exporting to {out}')
             with progress.following('AssetRipper: exporting', server_log, pattern=EXPORT_COUNT):
                 post(base, '/Export/UnityProject', {'path': str(out)})
