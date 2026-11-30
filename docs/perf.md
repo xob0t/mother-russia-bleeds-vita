@@ -2012,10 +2012,27 @@ The user's playtest (build `mrb-vita-20261129-1209-92c4836f`, master b85feb4) dr
   | `off` | 9.2-11.8 |
 
   Vita3K fps in Berserk: `game` 43.0-46.9, `merged` 57.0-59.8, the others 60.
-- **Delirium in 5-3** (`-mrb-light-alt 8` between `merged` and `game`, Berserk on top):
-  - The merged pass takes over (`SetPass True`, grid 40x22).
-  - While Berserk's merged pass is on, it stands aside (`PerfGpuBerserk is on after Wiggle ...; the game's passes while it is`), so the game's Wiggle and Grayscale run before Berserk's pass, in the game's order.
-  - The frames show no black or broken output.
+- **Delirium in 5-3, first (db1625b):** while Berserk's merged pass was on, Delirium stood aside, so the game's Grayscale and Wiggle ran and Berserk's ramp came after the grayscale. That is out of the game's order (ramp before Grayscale), so the grey was tinted red by about 10/255. It also brought back the game's 142-cycle Wiggle, so 5-3 with Berserk would drop to about 30 fps on the console.
+- **Fixed (37af3ef):**
+  - Berserk's pass is added at the camera's first render, so it comes before Delirium's in the component order.
+  - Delirium's `After()` leaves the lens blur to Berserk while `PerfGpuBerserk.WillTakeOver` says it takes it over, and skips Berserk's pass when it sits before its own.
+  - So both merged passes run: Berserk's (glitch, ramp, blur), then Delirium's (grayscale, wiggle, BCG). Only the blur and the wiggle trade places, and both only move pixels.
+- **What still falls back** (`PerfGpuBerserk.Foreign`): `merged` and `lite` keep the game's passes while another image effect between the ramp and the lens blur is on: Levels (a flashbang), Colorful's Glitch, RGBSplit (Nekro's ending), a picture-changing BrightnessContrastGamma, or AnalogTV.
+  - Delirium also stands aside for those, so both then draw the game's passes, in the game's order.
+  - Delirium's own Grayscale and Wiggle don't count while its switch takes them over. Grayscale counts only with Wiggle on: a player's death grayscale alone stays the game's.
+  - BrightnessContrastGamma's values are read every 30 frames, not boxed every frame.
+- **Vita3K, 5-3 standing in Delirium** (build `0446-1eeadad9`, six same-moment sets, GAMMA 100; `docs/img/berserk/53-v3k-delirium-game-merged-lite-tint-off.jpg`, left to right and down: game, merged, lite, tint, off):
+
+  | Mode | mean difference from `game` | chroma (`game` 14.4-15.2) | Vita3K frame mean in Berserk |
+  |---|--:|--:|--:|
+  | `game` | - | - | 24.4-24.8 ms |
+  | `merged` | 0.7-1.2 | 14.7-15.2 | 20.2 ms |
+  | `lite` | 0.7-1.8 | 14.5-15.2 | 18.5 ms |
+  | `tint` | 2.4-4.1 | 16.4-17.5 | 16.7 ms |
+  | `off` | 4.5-6.1 | 20.0-21.0 | 16.8 ms |
+
+  - `merged` keeps `game`'s chroma: the grade comes before the grayscale now.
+  - Delirium logged only the expected fallback during the `game` Berserk (`LensDistortionBlur is on after Wiggle`); it logs each type once.
   - No exceptions.
 
 **The playtest's low-fps stretch** (the same session, Level 3-2, about t=413-495 s, the player standing still before the Berserk at 496 s):
