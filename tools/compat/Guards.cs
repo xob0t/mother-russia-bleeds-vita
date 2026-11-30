@@ -33,17 +33,16 @@ namespace MrbCompat
 
         // collider.transform.parent.GetComponentInChildren<T>() where the hit collider has no parent: null, which the
         // callers skip (Player.DetectTarget continues, Character.CheckWeaponTouched returns). The first hit of each object
-        // at each site says what it is (MRB_GUARD parentless).
+        // at each site in each level says what it is (MRB_GUARD parentless).
         // Such hits come with friendly fire on (Toolbox.friendly_fire, the save's FRIENDLY FIRE): Character.IsEnemy then
         // accepts any object, Level 4-1's Birds too (root objects, Untagged, a trigger on the Interactible layer).
-        static readonly HashSet<string> described = new HashSet<string>();
-
         public static T InParent<T>(Transform child, string site)
         {
             Transform parent = child.parent;
             if (parent != null) return parent.GetComponentInChildren<T>();
-            Hit(site + " parentless hit");
-            Describe("parentless " + site, child);
+            Site entry = Of(parentless, site, " parentless hit", "parentless ");
+            Hit(entry.HitKey);
+            Describe(entry, child);
             return default(T);
         }
 
@@ -52,15 +51,41 @@ namespace MrbCompat
         // and the loop goes on to the next hit (MRB_GUARD no-character).
         public static void NoCharacter(Component hit, string site)
         {
-            Hit(site + " hit with no Character");
-            if (hit != null) Describe("no-character " + site, hit.transform);
+            Site entry = Of(noCharacter, site, " hit with no Character", "no-character ");
+            Hit(entry.HitKey);
+            if (hit != null) Describe(entry, hit.transform);
         }
 
-        static void Describe(string what, Transform child)
+        // Per kind and site: the Hit key and the log's label, made once, and the objects described in this level (at most
+        // DescribedPerLevel of them, cleared at each level start and checkpoint restart: PerfFind.LevelEpoch).
+        const int DescribedPerLevel = 16;
+
+        sealed class Site
         {
-            if (described.Count >= 32 || !described.Add(what + child.GetInstanceID())) return;
+            public string HitKey, Label;
+            public readonly HashSet<int> Described = new HashSet<int>();
+            public int Epoch = -1;
+        }
+
+        static readonly Dictionary<string, Site> parentless = new Dictionary<string, Site>(), noCharacter = new Dictionary<string, Site>();
+
+        static Site Of(Dictionary<string, Site> kind, string site, string hitSuffix, string labelPrefix)
+        {
+            Site entry;
+            if (!kind.TryGetValue(site, out entry)) kind[site] = entry = new Site { HitKey = site + hitSuffix, Label = labelPrefix + site };
+            return entry;
+        }
+
+        static void Describe(Site entry, Transform child)
+        {
+            if (entry.Epoch != PerfFind.LevelEpoch)
+            {
+                entry.Epoch = PerfFind.LevelEpoch;
+                entry.Described.Clear();
+            }
+            if (entry.Described.Count >= DescribedPerLevel || !entry.Described.Add(child.GetInstanceID())) return;
             GameObject go = child.gameObject;
-            Debug.Log("MRB_GUARD " + what + ": " + go.name + " tag=" + go.tag + " layer=" + LayerMask.LayerToName(go.layer) +
+            Debug.Log("MRB_GUARD " + entry.Label + ": " + go.name + " tag=" + go.tag + " layer=" + LayerMask.LayerToName(go.layer) +
                       " parent=" + (child.parent == null ? "-" : child.parent.name) + " scene=" + go.scene.name +
                       " at " + DiagFlags.F(child.position.x, 2) + "," + DiagFlags.F(child.position.y, 2) + " children=" + child.childCount +
                       " components=" + string.Join(",", go.GetComponents<Component>().Select(c => c == null ? "null" : c.GetType().Name).ToArray()));
