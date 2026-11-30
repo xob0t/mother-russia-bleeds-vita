@@ -327,11 +327,24 @@ class Data:
                 else:  # Resources/unity_builtin_extra: translated here from the game's Direct3D 9 programs
                     text = self.translate_builtin(t)
                 if text is None:
-                    t = {**t, 'm_Script': shaders.strip_programs(t['m_Script']), 'm_SubProgramBlob': b'',
-                         'decompressedSize': 4} if t['m_SubProgramBlob'] else t
+                    c = None
+                else:
+                    try:
+                        c = shaders.compile_shader(text, t['m_Name'], include, pool)
+                    except RuntimeError as error:
+                        if entry is not None:  # a translated game shader must compile
+                            raise
+                        # a built-in one the translation doesn't fit (the deferred and prepass lighting shaders,
+                        # which the PS Vita's forward rendering never uses): no PS Vita programs
+                        self.notes.append(f'Shader {t["m_Name"]} (unity_builtin_extra): no PS Vita programs '
+                                          f'({str(error).splitlines()[0][:120]})')
+                        c = None
+                if c is None:
+                    if t['m_SubProgramBlob']:
+                        t = {**t, 'm_Script': shaders.strip_programs(t['m_Script']), 'm_SubProgramBlob': b'',
+                             'decompressedSize': 4}
                     stripped += 1
                 else:
-                    c = shaders.compile_shader(text, t['m_Name'], include, pool)
                     t = {**t, 'm_Script': c.script, 'm_SubProgramBlob': c.blob, 'decompressedSize': c.size}
                     compiled += 1
                     if c.left_out:
@@ -408,7 +421,7 @@ class Data:
     def scene_names(self):
         """{levelN: scene name} from BuildSettings."""
         bs = next(o for o in self.files['globalgamemanagers'].objects.values() if o.class_id == BUILD_SETTINGS)
-        levels = objects.read(BUILD_SETTINGS, bs.data)['levels']
+        levels = objects.read(BUILD_SETTINGS, bs.data)['scenes']
         return {f'level{i}': Path(p).stem for i, p in enumerate(levels)}
 
     def mono_behaviours(self, full_name):
@@ -498,8 +511,8 @@ class Data:
         roots = []
         for f, o in self.mono_behaviours('GameManager'):
             value = self.read(f, o)
-            if 'player_prefabs' not in value:
-                continue
+            if 'player_prefabs' not in value or not any(value[f] for f in character_assets.FIELDS):
+                continue  # the menu's GameManager has no characters
             changed = False
             for column, field in enumerate(character_assets.FIELDS):
                 entries = value[field]

@@ -67,9 +67,18 @@ def fsb_info(bank: bytes):
     version = struct.unpack_from('<I', bank, 4)[0]
     header = 60 if version == 1 else 64
     (v,) = struct.unpack_from('<Q', bank, header)
-    rate = FSB_RATES[(v >> 1) & 0x0F]
+    rate = FSB_RATES.get((v >> 1) & 0x0F)
     channels = ((v >> 5) & 1) + 1
     samples = (v >> 34) & 0x3FFFFFFF
+    at, more = header + 8, v & 1
+    while more:  # extra chunks: 1 channels, 2 frequency
+        (c,) = struct.unpack_from('<I', bank, at)
+        more, size, kind = c & 1, (c >> 1) & 0xFFFFFF, (c >> 25) & 0x7F
+        if kind == 1:
+            channels = bank[at + 4]
+        elif kind == 2:
+            (rate,) = struct.unpack_from('<I', bank, at + 4)
+        at += 4 + size
     return channels, rate, samples
 
 
