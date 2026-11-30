@@ -183,6 +183,7 @@ namespace MrbCompat
         // GameManager.IsStartPressed, before it reads the pads: true makes it answer true.
         public static bool SkipPressed(string scene)
         {
+            if (DiagCinematics.SkipPressed()) return true;  // -mrb-skip-once
             return on && skip && scene != "Menu" && !ScoreHeld() && skipPulse.Now(0.35f);
         }
 

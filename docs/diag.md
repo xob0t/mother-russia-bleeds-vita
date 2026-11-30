@@ -36,6 +36,8 @@ The log is `ux0:data/MRB/log.txt` on the PS Vita (`tools/compat/Log.cs`) and `Mo
 | `-mrb-god` | The game's own `Cheats.invincible` (its F1 debug key): player characters lose no life to hits. Falls, the level's poison timer and scripted deaths still kill; a death restarts the checkpoint, as in the game. | | DiagLevels.cs |
 | `-mrb-touch-test` | Proof that the front-touch zones (docs/code.md, Touch zones) heal and go berserk. At player 1's first read of Life or Berserk in a level, its life is set to half and its syringe filled (`drug_quantity` to `drug_max_quantity`), logged `MRB_TOUCHTEST primed: life 5/10, drug 40/40 (slot 10)`. Then, for 5 s after each read that a touch made true, every change of the Player's `injected`, `injection_type`, `current_life`, `berserk` and the syringe's `drug_quantity` is logged (`MRB_TOUCHTEST frame n: injected True injection_type life life 5 berserk False drug 40`). A heal shows as `injection_type life`, then life up and drug down by a slot; Berserk as `berserk True`. Not a harness flag: use it with `-mrb-level`, and touch with vitacompanion's `press front-touch 0 <x 0-1919> <y 0-1087>` / `release front-touch 0`. | Reflection, only with the flag. | DiagTouch.cs |
 | `-mrb-skip off` | With `-mrb-level`, `-mrb-sweep` or `-mrb-autoplay`, `GameManager.IsStartPressed` answers true for one frame every 0.35 s of real time outside the Menu scene, which skips cinematics, camera travellings, the Level 1-Intro, Delirium and the score and credits screens. This keeps them. The loading screen's PRESS START and dialogs' next line (`IsNextPressed`, every 0.3 s) go on by themselves either way. (They were every 20th and 45th frame, which at Vita3K's 15-20 fps left Level 8-6's ending waiting on its dialogs.) | | DiagLevels.cs |
+| `-mrb-cine-trace` | Every change of the cinematics' state, `MRB_CINE f=<frame> t=<scene time> <object> <field> <old> -> <new>`: each CinematicDialog (activated, launching, transition, skip, ended, text_index, sentence_ended, objects_checked), player 1 (the Player with `controller` 1: is_bot, started, waiting, ended, controls_activated, boxes_activated, grounded, punched, lock_next_input), the Train, the bosses, the camera's locks, the CameraCheckpoints left, GameManager's boss_death and scene_transition. | Reflection and `FindObjectsOfType` each frame: a test flag. | DiagCinematics.cs |
+| `-mrb-skip-once <dialog>[:<s>],...` | One press of Start (`IsStartPressed` true for one frame), s seconds after the named CinematicDialog's object becomes activated: a player's single skip, at a chosen moment. Give `-mrb-skip off` with it. `MRB_CINE skip press for <dialog> at f= t=`. | As the trace. | DiagCinematics.cs |
 | `-mrb-shots <s>` | A screenshot every s seconds, `<dir>/t<seconds>-<scene>.png`. A word that isn't a number is MenuTest's `-mrb-shots <dir>`. | ReadPixels and a PNG encode per shot. | DiagShots.cs |
 | `-mrb-sweep-shots` | With `-mrb-sweep`, one screenshot as each scene's time ends, `<dir>/sweep-<index>-<scene>.png`. | | DiagShots.cs |
 | `-mrb-shots-dir <dir>` | Where (default `ux0:data/MRB/shots` on the PS Vita, `mrb-shots` beside the PC exe). | | DiagShots.cs |
@@ -186,7 +188,62 @@ uv run tools/run_player.py "<copy>/Mother Russia Bleeds.exe" work/diagpc/runs/ru
 
 The PC player runs no `RuntimeInitializeOnLoadMethod` of MrbCompat, so `HookDiagInstall` starts the harness from `GameManager.Awake` and `Toolbox.Awake`.
 The PC player's frames aren't synchronized on run_player's desktop (900 fps), so its frame times say nothing about the PS Vita; its use is checking that the flags work.
-The PC copy shares the real game's PlayerPrefs (the registry), as the game's own runs do; the menu deletes `Player1`-`4` and `Bot1`-`4` when it starts.
+The PC copy keeps its PlayerPrefs (the registry) apart from the Steam game's: `pc_test.py` renames the company in the copy's `globalgamemanagers` (PlayerSettings) from `Le Cartel Studio` to `MRB PC Test Copy`, so its key is `HKCU\Software\MRB PC Test Copy\Mother Russia Bleeds` (and its persistent data path is its own folder too). The copy's menu deletes `Player1`-`4` and `Bot1`-`4` when it starts.
+
+### Why: the Steam game's player turned into the bot (2026-11-30)
+
+The user played the Steam game (4-3, then 4-4) while another agent's PC copy ran `-mrb-sweep ... -mrb-autoplay` (03:53-03:56).
+In Level 4-4 the user's character dodged the trains by itself, and the pad did nothing.
+It looked like a broken cutscene skip, but the cause was that the copy and the Steam game used the same PlayerPrefs:
+
+- Before 2026-11-30 every copy had the game's company name, so both games read and wrote `HKCU\Software\Le Cartel Studio\Mother Russia Bleeds`.
+- The harness's launch (`DiagLevels`, `-mrb-level`, `-mrb-sweep`) writes `Player1`, `Syringe1` and `Init` there, and `Bot1` = 1 with `-mrb-autoplay` (it deletes `Bot1` without it).
+- The copy's menu deletes `Player1`-`4`, `Bot1`-`4` and `Syringe1`-`4`.
+- The copy's level ends write `Life1`, `Drug1`, the score keys and `BestScoreSTORY_<n>`, and its start writes the 960x544 window size.
+- The game reads `Bot<controller>` in Player's spawn coroutine at every level start, menu or not (`work/decomp/acs/Player.cs:3512`: `if (PlayerPrefs.GetInt(Global.string_bot + controller, 0) == 1) { is_bot = true; InitAI(); }`).
+  So the Steam game's next level, 4-4, spawned player 1 as the co-op bot. In 4-4 the bot runs `Player.CheckTrain`, which dodges the trains, and a bot ignores the pad.
+  The registry still held `Bot1` = 1 afterwards. The user's PC log (`output_log.txt` of the Steam game) has no exception.
+
+Repro (PC copy, `work/cskip` in the agent's worktree):
+
+- `-mrb-level 4-3 -mrb-scene-timeout 25 -mrb-cine-trace`, no `-mrb-autoplay`; 18 s into 4-3 another process sets `Bot1` = 1 in the copy's key.
+- At 4-4's spawn: `MRB_CINE ... Player1 is_bot False -> True`. That is the user's case, with `reg add` standing in for the other agent's run.
+- With the renamed copy, harness runs leave the Steam game's key as it was (`reg query` before and after: equal). The copy's own key gets `Bot1`, `Player1`, `Life1`, the scores and the window size.
+
+The rename is the protection. Three checks keep a run, or a write, away from the Steam game's files:
+
+- `tools/run_player.py` starts only a copy whose `globalgamemanagers` has `MRB PC Test Copy` exactly once and not `Le Cartel Studio` (`tools/pc_copy.py`, `refuse_shared`). It fails closed: a copy with the game's company, a missing or unreadable `globalgamemanagers`, or a player that isn't there is refused with a message and nothing is started. As CreateProcess does, a name without `.exe` gets it before the check. This covers copies with an old MrbCompat and copies made by an old branch's `pc_test.py`, when the run goes through this `run_player.py` or a later one.
+- `pc_test.py` renames first (`pc_copy.separate_prefs`), before `disable_audio` or anything else writes the copy, and replaces each DLL with a file of its own (unlink, then copy) rather than writing through a hard link.
+- The rename (`separate_prefs`, `refuse_steam`) refuses the Steam install, a file hard-linked to the Steam install's `globalgamemanagers` (copies are often hard-linked to each other, and a write in place changes every link), and a run where the Steam install's file isn't at `MRB_GAME` or Steam's default folder, since the hard-link check can't be made then.
+
+`DiagFlags.SharesSteamPrefs` (also called by `MenuTest.Install`) is a late fourth check, in a copy with the new MrbCompat but without the rename. On the PC, with any `-mrb-` flag and the company still `Le Cartel Studio`, it logs `MRB_DIAG this PC copy shares the Steam game's PlayerPrefs ...` and calls `Application.Quit` before the harness or MenuTest starts. That quit is late: the frame goes on, and Unity writes its window keys (`Screenmanager ...`) to the registry as it quits.
+
+`uv run tools/pc_copy.py check|rename <copy exe or folder>...` says which copies have PlayerPrefs of their own and renames the others, in place (16 bytes; a second rename changes nothing).
+On 2026-11-30 every existing copy under the main checkout's `work/` and the worktrees' `work/` was renamed once (21 copies, some sharing one file by hard links, while no player was running). The Steam install's file still has `Le Cartel Studio`.
+
+### Cinematic skips (checked with the trace)
+
+How a skip works in the game (`work/decomp/acs/CinematicDialog.cs`):
+
+- A press of Start (`GameManager.IsStartPressed`) or Escape in an active dialog with `manage_skip` and no `skip_wait_destroy` left calls `EndRecursive`.
+- `EndRecursive` ends this dialog (`EndCinematic`, then `LaunchEnd`: the player's `DoEndCinematic`, its `activate_objects`, `deactivate_objects` and `destroy_objects`, `EndWait`) and sets `skip` on every `next_cinematic` after it.
+- Each of those then launches with `skip` set: it locks the player, runs its objects-on-start, and ends at once (`Launch`: `if (skip) { EndCinematic(); yield break; }`). Its `LaunchEnd` runs the same object lists as when it is watched.
+- A dialog whose `skip_wait_destroy` object still exists ends only once that object is gone (`WaitLaunchEnd`).
+
+The other skips are smaller and set no state of their own:
+
+- `CameraFollowing` (a travelling: it runs at 20 times the speed).
+- `Delirium` (10 times the transition speed).
+- `Level1Intro` (`EndLevel`).
+- `GameScore` and `Credits`.
+
+PC copy, Level 4-4, autoplay, `-mrb-skip off`, one press with `-mrb-skip-once`, `-mrb-cine-trace` (both in the Flags table):
+
+- The boss intro skipped at its first line (`DialogBubblePrefab:1`), at Vlad's (`DialogBubblePrefab2:0.5`) and at the ninja's last (`DialogBubblePrefab3:0.3`): the four dialogs end in 1-2 frames each. The Train, Boss4, LeaderBoss, the soldiers and CameraCheckpoint6 are activated as in the watched intro. The player is released and the fight is played.
+- The ending skipped 0.3 s and 4 s into `EndDialog1`: EndDialog2 to 7 end in a frame each, `CinematicEnd` runs, and 5-1 loads.
+- The harness's repeated skips (a press every 0.35 s): 4-4 is played through to 5-1.
+
+No skip left a dialog, the player or the train half-set.
 
 ## Build indices
 

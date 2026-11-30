@@ -47,6 +47,7 @@ namespace MrbCompat
         {
             if (installed || Platform.Vita) return;
             installed = true;
+            if (DiagFlags.SharesSteamPrefs()) return;  // the Steam game's registry key: quits
             string[] args = Platform.Args;
             mute = Array.IndexOf(args, "-mrb-mute") >= 0;
             string script = Platform.Value("-mrb-menu-script");
