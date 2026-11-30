@@ -155,7 +155,7 @@ A touch that began during the pause stays ignored.
 The menu scene has no Player, so nothing reads the zones there.
 Each zone change is logged (`MRB_TOUCH Life pressed`).
 
-**The game's own null reads** (`GuardGameNulls`, 6 sites).
+**The game's own null reads** (`GuardGameNulls`, 7 sites).
 The PC game survives these as exceptions.
 Without IL2CPP's null checks, on the PS Vita they were page-0 reads: Vita3K answers 0, and the console aborts.
 With the checks, they throw as on the PC, but at a high IL2CPP exception cost.
@@ -176,7 +176,9 @@ Each guard does what the exception did and counts it (`MrbCompat.Guards`: `MRB_G
 - `Player.DetectTarget` (the bot's look ahead, twice) and `Character.Punch`'s coroutine (twice) read `collider.transform.parent.GetComponentInChildren<T>()` of a hit collider, and some hit colliders have no parent. Punch's own enemy path tests `transform.parent == null` first; these four don't.
   On the console that was an IL2CPP exception every frame for 3 s in Level 4-1 (the bot's lead to the camera lock) and a few in 0-1 (docs/perf.md, "The null checks in 4-1 and 0-1").
   - `DetectTarget`'s two and Punch's weapon touch go through `Guards.InParent`: null for no parent, which those callers skip (a null `Enemy`/`Player` continues, `CheckWeaponTouched` returns), and the object is logged once (`MRB_GUARD parentless <site>: <name> tag= layer= ...`).
-  - Punch's `char_script` read stays as it is: a null there goes on to `HurtReal`. Its gun path branched past the parent test; that branch now goes to the test, so a parentless hit continues there too.
+  - Punch's `char_script` read itself isn't wrapped: a null there falls into the loop's last `else`, whose `HurtReal` call is guarded (below). Its gun path branched past the parent test; that branch now goes to the test, so a parentless hit continues there too.
+  - A hit whose parent holds no `Character` (0-1's birds under `Decor`) leaves `char_script` null, and Punch's last `else` shakes the camera and calls `char_script.HurtReal(...)`: that call now starts with a null test that skips it (`Guards.NoCharacter`, `MRB_GUARD no-character ...`), and the loop goes on.
+  - All of these come with friendly fire on: `Character.IsEnemy` then accepts any object (the birds are `Untagged`). The console's save has had FRIENDLY FIRE on since 11-27; with it, the PC copy throws in `Player.DetectTarget` too.
 
 In a full PC sweep (all 45 scenes, 20 s each, autoplay) with the guards in, the player logged no exception at all (the mortar, Boss8 and BossWall ones under "Not patched" depend on timing and didn't come up).
 The guards fired about once per level load for the tips, plus the two dialogs.
