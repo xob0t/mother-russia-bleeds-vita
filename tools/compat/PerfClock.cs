@@ -27,8 +27,8 @@ using UnityEngine;
 // focus event, the system's 333/111/222/111 still in place), so each check is stamped with the time its wait ended,
 // before anything that can block (the Hold test, perf.txt's read), and each set first checks that the stamp is
 // under a second old by the wall clock (Stale). A suspend between that test and the system call itself can't be
-// ruled out from here. A check that throws (perf.txt unreadable while the card comes back) is skipped, logged once,
-// and the keeper goes on.
+// ruled out from here. A check that throws (perf.txt unreadable while the card comes back) is skipped and logged
+// (once per run of the same exception type), and the keeper goes on.
 // Lines: "keeper back after <s> s", "held (...)" once per hold, "check cut by a suspend", "reset" when it sets them.
 // Logs MRB_CLOCK lines at start and on each change.
 // Off the PS Vita: nothing.
@@ -169,7 +169,8 @@ namespace MrbCompat
         static void Keep()
         {
             DateTime last = DateTime.UtcNow;
-            bool held = false, failing = false;
+            bool held = false;
+            string failing = null;  // the exception type of the checks failing in a row, null while they work
             while (true)
             {
                 Thread.Sleep(2000);
@@ -203,7 +204,7 @@ namespace MrbCompat
                         Debug.Log("MRB_CLOCK check cut by a suspend at " + Clock() + ": no scePower call for " + PowerWatch.Settle.ToString("F0") + " s");
                         held = true;
                     }
-                    failing = false;
+                    failing = null;
                 }
                 catch (Exception exception)
                 {
@@ -214,8 +215,9 @@ namespace MrbCompat
                         PowerWatch.Resumed();
                         held = true;
                     }
-                    if (!failing) Debug.Log("MRB_CLOCK check failed at " + Clock() + " (" + exception.GetType().Name + ": " + exception.Message + "); trying again every 2 s");
-                    failing = true;
+                    string type = exception.GetType().Name;
+                    if (type != failing) Debug.Log("MRB_CLOCK check failed at " + Clock() + " (" + type + ": " + exception.Message + "); trying again every 2 s");
+                    failing = type;
                 }
             }
         }

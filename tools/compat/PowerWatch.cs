@@ -46,7 +46,8 @@ namespace MrbCompat
         }
 
         // True while the app is paused or unfocused, or within Settle seconds of coming back. A deadline more than
-        // Settle ahead means the wall clock stepped back since (a time sync once Wi-Fi is back): the hold is over.
+        // Settle ahead means the wall clock stepped back since (a time sync once Wi-Fi is back): the hold starts again
+        // from now, so a step back neither ends it early nor stretches it past Settle.
         public static bool Hold
         {
             get
@@ -55,8 +56,8 @@ namespace MrbCompat
                 long until = Interlocked.Read(ref holdUntil), now = DateTime.UtcNow.Ticks;
                 if (until - now > TimeSpan.FromSeconds(Settle).Ticks)
                 {
-                    Interlocked.CompareExchange(ref holdUntil, 0, until);
-                    return false;
+                    Interlocked.CompareExchange(ref holdUntil, now + TimeSpan.FromSeconds(Settle).Ticks, until);
+                    return true;
                 }
                 return now < until;
             }
