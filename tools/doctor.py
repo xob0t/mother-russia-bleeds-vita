@@ -44,6 +44,7 @@ UNITY_FILES = {
         r'Editor\Data\CGIncludes',
         r'Editor\Data\Managed',
         r'Editor\Data\Mono',
+        r'Editor\Data\MonoBleedingEdge\lib\mono\2.0',  # il2cpp.exe looks for this install
         r'Editor\Data\il2cpp',
         r'Editor\Data\Tools\UnusedByteCodeStripper2',
         r'Editor\Data\Tools\MapFileParser',
@@ -60,6 +61,7 @@ UNITY_FILES_CHECKED = [
     'Mono/bin/mono.exe',
     'Mono/lib/mono/2.0/gmcs.exe',
     'Mono/lib/mono/2.0/mscorlib.dll',
+    'MonoBleedingEdge/lib/mono/2.0/mscorlib.dll',
     'il2cpp/build/il2cpp.exe',
     'Tools/UnusedByteCodeStripper2/UnusedBytecodeStripper2.exe',
     'Tools/MapFileParser/MapFileParser.exe',
