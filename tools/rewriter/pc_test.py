@@ -11,6 +11,10 @@ the PS Vita). Never point this at the Steam install: the copy is the one changed
   forces a rule on (-mrb-vita-menus: tools/compat/Menus.cs).
 - The copy's audio is off in its globalgamemanagers (AudioManager m_DisableAudio, m_Volume 0): a test run makes no
   sound from its first frame, whatever -mrb-mute and run_player.py's session mute catch.
+- The copy's company name in its globalgamemanagers (PlayerSettings) is "MRB PC Test Copy", not the game's
+  "Le Cartel Studio" (tools/pc_copy.py), so its PlayerPrefs live in a registry key of their own and its
+  persistent data path in a folder of its own. With the game's name the copy and the Steam game shared one key,
+  and the Steam game's player 1 turned into the co-op bot (docs/diag.md, "On the PC copy").
 - The copy gets a Savegame.nekro that is windowed at 960x544 (the game's default save is full screen at the
   desktop's size, and Toolbox applies it over -screen-fullscreen 0); everything else in it is the game's default.
 Run the copy only through tools/run_player.py (its own desktop, muted, with a timeout); docs/menus.md.
@@ -26,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import assembly_names  # noqa: E402
 import paths  # noqa: E402
+import pc_copy  # noqa: E402
 import rewrite  # noqa: E402
 
 # A SaveData that SaveData(SerializationInfo, StreamingContext) reads: each value it lacks is logged and left at
@@ -101,6 +106,11 @@ def main():
     if (target.parent.parent / 'steam_api64.dll').exists():
         sys.exit(f'{target.parent.parent} has steam_api64.dll: the copy runs without Steam')
     rewrite.BIN.mkdir(parents=True, exist_ok=True)
+    # First, before anything here writes the copy's globalgamemanagers: separate_prefs refuses the Steam install's
+    # file and a hard link of it (disable_audio writes the same file in place).
+    if pc_copy.separate_prefs(target.parent):
+        company = pc_copy.COPY_COMPANY.decode()
+        print(f'company name "{company}" in {target.parent}: PlayerPrefs apart from the Steam game')
     disable_audio(target.parent)
     windowed_save(target.parent.parent)
     compat = rewrite.BIN / f'{assembly_names.COMPAT}.dll'
@@ -124,6 +134,7 @@ def main():
         sys.exit(f'rewriter failed ({result.returncode})')
     shutil.copy2(compat, out / compat.name)
     for dll in sorted(out.glob('*.dll')):
+        (target / dll.name).unlink(missing_ok=True)  # a hard-linked DLL (shared with another copy) gets its own file
         shutil.copy2(dll, target / dll.name)
     print('copied ' + ', '.join(p.name for p in sorted(out.glob('*.dll'))) + f' to {target}')
 

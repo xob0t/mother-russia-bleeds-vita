@@ -225,6 +225,7 @@ namespace MrbCompat
             DiagThrown.Flush();
             DiagScene.Update();
             DiagPivot.Update();
+            DiagCinematics.Update();
             if (quitAfter > 0f && t - started >= quitAfter)
             {
                 quitAfter = -1f;
