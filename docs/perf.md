@@ -1668,19 +1668,24 @@ Both are the game's own code. The only reads in them that can be null are `colli
 
 Only an AI player runs `DetectTarget` (`InitAI`, `UpdateAI`, `ManageAI`): the test bot, or a co-op bot added at PLAYER SELECTION. `Punch` runs for every character.
 
-**Not reproduced off the console.** The PC copy (`-mrb-level 4-1`, `-mrb-sweep-list 2,14`) and Vita3K (instance 37: `-mrb-level 4-1`, `-mrb-sweep-list 2-3,4-1`, and 4-1 with the re-sweep's exact flags) threw none. The 11-25 console run `long28` took the bot down the same path in 4-1 (leading at +6.1 s, the camera lock at x 18) with none either. So it depends on something the console has and they lack; the `MRB_GUARD parentless` lines below name the object.
+**Why only on the console: friendly fire is on in its save.** The PC copy (`-mrb-level 4-1`, `-mrb-sweep-list 2,14`) and Vita3K (instance 37, three ways) threw none, nor did the 11-25 console run `long28` on the same path in 4-1.
+- The guard's log on the console (below) names the hits: Level 4-1's `Bird`, `Bird (2)`, `(3)`, `(5)`, at x 5-18 along the bot's way. Each is a root object, `Untagged`, on the Interactible layer, with a trigger `BoxCollider2D`: the birds that fly off when someone comes near.
+- `Character.IsEnemy(go)` doesn't accept an `Untagged` object, except with `Toolbox.friendly_fire` (or versus), when a player takes anything for an enemy.
+- The console's `Savegame.nekro` has `friendly_fire = True` (read with a BinaryFormatter dump, `work/exc41/savedump`), from `sw1127-a` (11-27 05:16) on. Up to `thr-sweep2` (11-26 14:50) it was False, and so is the save of `long28`, of the PC copy and of Vita3K's instance 37. So FRIENDLY FIRE was turned on in the options between those runs, and the 0-1 exceptions start with `sw1127-a`.
+- On the PC copy with a save that has `friendly_fire` on (`work/exc41/savedump/SaveFF.cs`), master a486df6 throws 937 times in 4-1 (`at Player.DetectTarget ()`, Mono's stack; the PC's frame rate is far higher). So it is the game's: a player with friendly fire on and a co-op bot gets the same.
+- In 0-1, `Punch` hits the `Bird`s under `Decor`: they have a parent, but no `Character` in it. So `char_script` is null, and the loop's last `else` calls `char_script.HurtReal(...)` on it, after the camera shake.
 
 **The fix** (`GuardGameNulls` in tools/rewriter/Passes.cs, with `Guards.InParent` in tools/compat/Guards.cs):
 - Three of the four reads go through `Guards.InParent<T>(transform, site)`: both in `DetectTarget`, and `Punch`'s weapon touch. It returns the parent's component as before, and null for a collider with no parent. Each caller skips a null: `DetectTarget` continues on a null `Enemy` or `Player`, and `CheckWeaponTouched` returns on a null weapon.
 - `Punch`'s `char_script` read is not guarded, because a null there isn't skipped: it falls into the loop's last `else`, which shakes the camera and calls `char_script.HurtReal(...)`. Instead the gun path (a non-enemy hit by an enemy holding a gun), which branched past the game's own `parent == null` test, now branches to that test. A parentless hit then continues on both paths, as the game does for an enemy hit.
 - A guarded hit counts as `MRB_GUARD first <site> parentless hit`, and the first hit of each object at each site logs what it is: `MRB_GUARD parentless <site>: <name> tag= layer= scene= at x,y children= components=`. The gun path's parentless hits aren't logged: they take the game's test.
-- A hit collider whose parent exists but has no `Character` still reaches `HurtReal` on null on either path, as in the game; that wasn't seen and isn't changed.
+- In that `else`, the `char_script.HurtReal(...)` statement now starts with `if (char_script == null) { Guards.NoCharacter(collider, "Character.Punch"); skip it }`: the camera shake before it stays, the call is skipped, and the loop goes on to the next hit (`MRB_GUARD first Character.Punch hit with no Character`, `MRB_GUARD no-character Character.Punch: <name> ... parent=`). With the exception the game left the rest of the punch undone.
 
 **Also:**
 - with `-mrb-phases`, an uncaught exception now names the Unity message it left (`MRB_PHASES thrown in ...`);
 - `MRB_EXC_TRACE=1` / `-mrb-exc-trace` gives the full managed stack in a measurement build.
 
-**Survival 7's one** was not traced; it came once in `sw1129b-c` (1186.9 s, in a fight), and the confirmation run below includes Survival 7.
+**Survival 7's one** was not traced; it came once in `sw1129b-c` (1186.9 s, in a fight), and none in the confirmation run.
 
 **Runs and installs.**
 - Trace build `mrb-vita-20261129-1712-1f32424d.vpk` (a486df6 + the trace, `MRB_EXC_TRACE=1`), installed on .151 in the hold of `exc41-t1` (17:1x-17:31).
@@ -1689,4 +1694,14 @@ Only an AI player runs `DetectTarget` (`InitAI`, `UpdateAI`, `ManageAI`): the te
 - PC copy: `work/exc41/pc` (hard links of `work/pcgame/mrb`, with its own Managed, globalgamemanagers and save).
 - Scripts and logs: `work/exc41/`.
 
-**Confirmation on the console: not run yet.** The first fix build's install and run (`exc41-f1`: Tutorial into 0-1, 4-1, Survival 7, the re-sweep's flags) got the device lock three times from 18:05 to 18:46, and each time the install stopped at connect: vitacompanion answered neither FTP (1337) nor commands (1338). From 18:49 to 19:41 `vita.py status` gave `FTP 1337 answers; commands 1338: no answer` every 4 minutes. Nothing was installed, so the console still has the trace build `1f32424d`, the game closed, and args.txt empty (written in `exc41-t1`'s hold). At 20:1x it still answered no commands. The after-counts and the `MRB_GUARD parentless` lines need that run (`work/exc41/scripts/hold2.sh`, now with build `2009-f526a728`), once vitacompanion is restarted on the console.
+**Confirmation on the console** (2026-11-30, `exc41-f1`: build `mrb-vita-20261129-2045-3a86406d.vpk`, eaf605d, installed 03:28:24-03:40:55 and run in the same hold to 03:48; Tutorial into 0-1, 4-1, Survival 7, `-mrb-sweep 90 ... -mrb-difficulty 3`):
+
+| Scene | before (re-sweep / trace run) | after |
+|---|--:|--:|
+| Level 4-1 | 143-144 / 145 | **0**; `MRB_GUARD Player.DetectTarget parentless hit` 344 in that minute, on `Bird`, `Bird (2)`, `(3)`, `(5)` |
+| Level 0-1 | 5 / 4 | **8**, unchanged by that build: `Punch`'s `HurtReal` on the `Decor` birds (above), guarded only later |
+| Survival 7 | 1 / - | 0 |
+
+- The fix for 0-1 (the `HurtReal` guard) came after that run. On the PC copy with friendly fire on it turns 0-1's exceptions into `MRB_GUARD no-character Character.Punch: Bird (2..8) parent=Decor` (12 in a minute) and leaves none in the run.
+- The earlier tries (18:05-18:46 on 11-29) stopped at connect: vitacompanion answered no commands until the console was restarted.
+- After the run: args.txt empty, the game closed, the save at difficulty 3 (`Savegame.nekro` byte 0x570 = 3), friendly fire still on as it was.

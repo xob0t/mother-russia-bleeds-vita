@@ -32,8 +32,10 @@ namespace MrbCompat
         }
 
         // collider.transform.parent.GetComponentInChildren<T>() where the hit collider has no parent: null, which the
-        // game's code after it tests for, as it does in Character.Punch's own test (an enemy hit with no parent is
-        // skipped). The first hit of each object at each site says what it is (MRB_GUARD parentless).
+        // callers skip (Player.DetectTarget continues, Character.CheckWeaponTouched returns). The first hit of each object
+        // at each site says what it is (MRB_GUARD parentless).
+        // Such hits come with friendly fire on (Toolbox.friendly_fire, the save's FRIENDLY FIRE): Character.IsEnemy then
+        // accepts any object, Level 4-1's Birds too (root objects, Untagged, a trigger on the Interactible layer).
         static readonly HashSet<string> described = new HashSet<string>();
 
         public static T InParent<T>(Transform child, string site)
@@ -41,14 +43,27 @@ namespace MrbCompat
             Transform parent = child.parent;
             if (parent != null) return parent.GetComponentInChildren<T>();
             Hit(site + " parentless hit");
-            if (described.Count < 32 && described.Add(site + child.GetInstanceID()))
-            {
-                GameObject go = child.gameObject;
-                Debug.Log("MRB_GUARD parentless " + site + ": " + go.name + " tag=" + go.tag + " layer=" + LayerMask.LayerToName(go.layer) +
-                          " scene=" + go.scene.name + " at " + DiagFlags.F(child.position.x, 2) + "," + DiagFlags.F(child.position.y, 2) +
-                          " children=" + child.childCount + " components=" + string.Join(",", go.GetComponents<Component>().Select(c => c == null ? "null" : c.GetType().Name).ToArray()));
-            }
+            Describe("parentless " + site, child);
             return default(T);
+        }
+
+        // Character.Punch's last else: a hit IsEnemy accepted whose parent holds no Character (friendly fire on). The game
+        // shakes the camera and calls char_script.HurtReal on null; the rewriter keeps the shake and skips the call here,
+        // and the loop goes on to the next hit (MRB_GUARD no-character).
+        public static void NoCharacter(Component hit, string site)
+        {
+            Hit(site + " hit with no Character");
+            if (hit != null) Describe("no-character " + site, hit.transform);
+        }
+
+        static void Describe(string what, Transform child)
+        {
+            if (described.Count >= 32 || !described.Add(what + child.GetInstanceID())) return;
+            GameObject go = child.gameObject;
+            Debug.Log("MRB_GUARD " + what + ": " + go.name + " tag=" + go.tag + " layer=" + LayerMask.LayerToName(go.layer) +
+                      " parent=" + (child.parent == null ? "-" : child.parent.name) + " scene=" + go.scene.name +
+                      " at " + DiagFlags.F(child.position.x, 2) + "," + DiagFlags.F(child.position.y, 2) + " children=" + child.childCount +
+                      " components=" + string.Join(",", go.GetComponents<Component>().Select(c => c == null ? "null" : c.GetType().Name).ToArray()));
         }
 
         // Language.GetData(key) of a key the language data lacks.
