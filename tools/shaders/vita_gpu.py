@@ -1,7 +1,11 @@
-"""The overdraw counting SubShader, the merged Berserk pass and the merged Delirium pass (docs/gpu.md, docs/perf.md),
-added to the game's translated Sprites/Default, Hidden/Colorful/LensDistortionBlur and Hidden/Colorful/Wiggle.
+"""The overdraw counting SubShader (Sprites/Default), the Berserk passes (Hidden/Colorful/LensDistortionBlur) and
+the merged Delirium pass (Hidden/Colorful/Wiggle), added to the game's translated shaders (docs/gpu.md, docs/perf.md).
 
-The game's own SubShader gets `LOD 300` and stays first, so by default nothing changes. After it, at LOD 100, one
+Berserk: two Passes appended to the game's own SubShader of LensDistortionBlur (add_pass_to_game), drawn by pass index:
+pass 1 the merged pass, pass 2 the tint. Not a SubShader of their own chosen with Shader.maximumLOD: on the PS Vita player
+Blit and SetPass took the game's SubShader then (docs/perf.md, "the merged pass that never drew").
+
+Overdraw: the game's own SubShader gets `LOD 300` and stays first, so by default nothing changes. After it, at LOD 100, one
 pass that draws every fragment additively with 8/255 in each channel, with no depth test and no culling, tagged
 "MrbOverdraw"="1". MrbCompat's PerfGpuOverdraw (-mrb-gpu-overdraw) lowers this shader's maximumLOD to 100 and gives
 every renderer a material of it, so a pixel's grey level / 8 counts the draws that covered it. Only the game's copy
@@ -42,28 +46,32 @@ COUNTING = f'''SubShader {{
 '''
 
 
-# Berserk's three camera effects as one pass (MrbCompat PerfGpuBerserk, -mrb-gpu-berserk), a SubShader of the game's
-# Hidden/Colorful/LensDistortionBlur at LOD 100, chosen with Shader.maximumLOD for the renders it takes over:
+# Berserk's three camera effects as one pass (MrbCompat PerfGpuBerserk, -mrb-gpu-berserk merged|lite), a second Pass
+# (pass 1) appended to the game's own SubShader of Hidden/Colorful/LensDistortionBlur (the game uses pass 0), which
+# PerfGpuBerserk draws with Graphics.Blit(..., 1). The game's own LensDistortionBlur blitted without a pass index (every
+# pass); the rewriter (PerfGpuPasses.cs, PinLensBlurPass) gives that call pass 0, so the game's blur stays one pass:
 # - LensDistortionBlur: the game averages N taps (N = 8, Medium) at uv_k = lerp(0.5, uv, w_k), w_k = (1 + r^2 * k * (D/N
 #   + C/N * r)) * Scale, k = 0..N-1; here 3 taps at k = 0, (N-1)/2 and N-1 (MRB_BERSERK_LITE: the middle tap only);
 # - GlitchEffect: its displacement map is unset in every scene ("bump": no displacement), so what is left is red and
-#   blue from a tap shifted in x, times 1.2, while its filterRadius is positive (_MrbGlitch: x offset, gain, on);
+#   blue from a tap shifted by the same offset in u and v (GlitchShader: mad r0.xy, r0.x, c6.x, r1), times 1.2, while its
+#   filterRadius is positive (_MrbGlitch: offset, gain, on);
 # - ColorCorrectionRamp: each channel through the ramp texture (FxColorRamp), last, as one texture read per channel.
 # The game applies glitch, then ramp, then the blur; here the blur's average comes first, then the shift and the ramp.
+# (Until 2026-11-29 this was a SubShader of its own at LOD 100, chosen with Shader.maximumLOD. On the PS Vita player that
+# didn't select it: SetPass and Blit took the game's SubShader, so the "merged" pass drew the game's lens blur with these
+# parameters, without the ramp or the glitch: Vita3K showed no red grade, and PR #28 found the same for Delirium.)
 BERSERK_NAME, BERSERK_ASSET = 'Hidden/Colorful/LensDistortionBlur', 'LensDistortionBlur'
-BERSERK_LOD = 100  # PerfGpuBerserk.MergedLod
-BERSERK_PROPERTIES = ' _MrbRamp ("", 2D) = "grayscaleRamp" { }' + chr(10) + ' _MrbGlitch ("", Vector) = (0,1,0,0)' + chr(10)
+BERSERK_PASS, TINT_PASS = 1, 2  # PerfGpuBerserk.MergedPass, TintPass
+BERSERK_PROPERTIES = (' _MrbRamp ("", 2D) = "grayscaleRamp" { }' + chr(10) + ' _MrbGlitch ("", Vector) = (0,1,0,0)' + chr(10) +
+                      ' _MrbTint ("", Color) = (1,1,1,1)' + chr(10))
 
-BERSERK = f'''SubShader {{
- LOD {BERSERK_LOD}
- Tags {{ "MrbBerserk"="1" }}
- Pass {{
+BERSERK = ''' Pass {
   Name "MRB_BERSERK"
   ZTest Always
   ZWrite Off
   Cull Off
   CGPROGRAM
-  #pragma vertex vert_img
+  #pragma vertex mrb_vert
   #pragma fragment mrb_frag
   #pragma target 3.0
   #pragma multi_compile __ MRB_BERSERK_LITE
@@ -71,9 +79,22 @@ BERSERK = f'''SubShader {{
   sampler2D _MainTex;
   sampler2D _MrbRamp;
   float4 _Params;  // samples, distortion / samples, cubic / samples, scale (LensDistortionBlur's)
-  float4 _MrbGlitch;  // x offset, red and blue gain, on (0 or 1)
-  half4 mrb_frag(v2f_img i) : SV_Target
-  {{
+  float4 _MrbGlitch;  // offset (added to u and v), red and blue gain, on (0 or 1)
+  // full-precision uv (vert_img's v2f_img is half2: taps up to about 0.23 px off)
+  struct mrb_v2f
+  {
+      float4 pos : SV_POSITION;
+      float2 uv : TEXCOORD0;
+  };
+  mrb_v2f mrb_vert(appdata_img v)
+  {
+      mrb_v2f o;
+      o.pos = mul(UNITY_MATRIX_MVP, v.vertex);
+      o.uv = v.texcoord.xy;
+      return o;
+  }
+  half4 mrb_frag(mrb_v2f i) : SV_Target
+  {
       float2 d = i.uv - 0.5;
       float r2 = dot(d, d);
       float per = _Params.y + _Params.z * sqrt(r2);
@@ -87,16 +108,44 @@ BERSERK = f'''SubShader {{
       float2 um = 0.5 + d * w.y;
       half4 c = (tex2D(_MainTex, 0.5 + d * w.x) + tex2D(_MainTex, um) + tex2D(_MainTex, 0.5 + d * w.z)) * (1.0 / 3.0);
   #endif
-      half4 s = tex2D(_MainTex, um + float2(_MrbGlitch.x, 0.0));
+      half4 s = tex2D(_MainTex, um + _MrbGlitch.xx);
       c.rb = lerp(c.rb, s.rb * _MrbGlitch.y, _MrbGlitch.z);
       c.r = tex2D(_MrbRamp, c.rr).r;
       c.g = tex2D(_MrbRamp, c.gg).g;
       c.b = tex2D(_MrbRamp, c.bb).b;
       return c;
-  }}
+  }
   ENDCG
- }}
-}}
+ }
+'''
+
+
+# -mrb-gpu-berserk tint (PerfGpuBerserk): no image effect at all. The camera draws straight to its target as without
+# Berserk, and after it one full-screen triangle strip (GL immediate mode) multiplies the frame by a colour (Blend Zero
+# SrcColor): the ramp's red grade as a constant per channel (_MrbTint; fitted to the ramp over game frames: about 0.99,
+# 0.76, 0.79). No render texture, no copy, no texture read. A third Pass (pass 2) of the game's SubShader.
+TINT = ''' Pass {
+  Name "MRB_BERSERK_TINT"
+  ZTest Always
+  ZWrite Off
+  Cull Off
+  Blend Zero SrcColor
+  CGPROGRAM
+  #pragma vertex mrb_vert
+  #pragma fragment mrb_frag
+  #pragma target 2.0
+  #include "UnityCG.cginc"
+  fixed4 _MrbTint;
+  float4 mrb_vert(float4 vertex : POSITION) : SV_POSITION
+  {
+      return mul(UNITY_MATRIX_MVP, vertex);
+  }
+  fixed4 mrb_frag() : SV_Target
+  {
+      return _MrbTint;
+  }
+  ENDCG
+ }
 '''
 
 
@@ -200,10 +249,11 @@ DELIRIUM = ''' Pass {
 
 
 def add_subshaders(name, asset, source):
-    """source with the counting SubShader (the game's Sprites/Default), the Berserk SubShader (LensDistortionBlur) or
-    the Delirium SubShader (Wiggle); otherwise source unchanged."""
+    """source with the counting SubShader (the game's Sprites/Default), the Berserk passes (LensDistortionBlur) or
+    the Delirium pass (Wiggle); otherwise source unchanged. Both of the latter are passes appended to the game's own
+    SubShader (add_pass_to_game), never a SubShader of their own chosen by LOD."""
     if name == BERSERK_NAME and asset == BERSERK_ASSET:
-        return add_after_game(name, source, BERSERK, properties=BERSERK_PROPERTIES)
+        return add_pass_to_game(name, source, BERSERK + TINT, properties=BERSERK_PROPERTIES)
     if name == DELIRIUM_NAME and asset == DELIRIUM_ASSET:
         return add_pass_to_game(name, source, DELIRIUM, properties=DELIRIUM_PROPERTIES)
     if name != NAME or asset != ASSET:
@@ -239,5 +289,3 @@ def add_pass_to_game(name, source, extra, properties=''):
     # The SubShader's closing brace: the last line "}" before the Fallback (or before the shader's own closing brace).
     end = source.rindex('\n}', 0, fallback if fallback >= 0 else source.rstrip().rindex('\n}'))
     return source[: end + 1] + extra + source[end + 1 :]
-
-

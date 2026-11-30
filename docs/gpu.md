@@ -197,6 +197,8 @@ The `depth=1` in the lighting agent's 2-2 probe isn't Berserk's: none of the thr
 
 **Built (tools/compat/PerfGpuBerserk.cs, `-mrb-gpu-berserk game|merged|lite`, PS Vita default merged; `rewrite.py` exit 0):**
 
+> **2026-11-29: the SubShader route below didn't work on the PS Vita player.** `Shader.maximumLOD` didn't select the LOD 100 SubShader, and `Graphics.Blit` drew the game's lens blur instead (no ramp, no glitch). The merged pass is now pass 1 of the game's own SubShader; see docs/perf.md, "Berserk at about 25 fps, and the merged pass that never drew".
+
 - Just before the camera culls, while the game has ColorCorrectionRamp and LensDistortionBlur enabled, the three are disabled for that render and a component on the camera draws one pass; at the end of the frame (WaitForEndOfFrame) the game's enabled flags are put back, so CameraZoom always sees its own state. Not at onPostRender: a camera's OnRenderImage runs after it.
 - The pass is a SubShader at LOD 100 of the game's `Hidden/Colorful/LensDistortionBlur` (`tools/shaders/vita_gpu.py`, tag `MrbBerserk`), chosen by `Shader.maximumLOD` for that render only and put back at the end of the frame. If the build's shader lacks it (tag missing), the switch logs a warning and falls back to `game`.
 - merged: 3 blur taps at k = 0, (N-1)/2, N-1 of the game's N (instead of N), the glitch's red/blue shift and 1.2 gain from one more tap while its filterRadius is positive (GlitchEffect's random state machine is run in C# as its OnRenderImage would), then the ramp per channel. lite: the middle tap only (the zoom, no blur). Order differs from the game's (glitch, ramp, blur): blur average, shift, ramp.

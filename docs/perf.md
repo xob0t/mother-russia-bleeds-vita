@@ -1928,3 +1928,162 @@ The fix, `-mrb-gpu-delirium merged` (PerfGpuDelirium.cs, on by default on the PS
   - Runs: `work/perf/runs/s53-*`.
   - Scripts and pictures: `work/scene53/`. That is `console/hold1.sh`, `hold2.sh` and `run-hold2.sh`, `delirium.py`, `v3k-live.sh` for the live Vita3K A/Bs, and the folders `v3k/` and `pcruns/`.
 - **Vita3K:** instance 31, with the builds retitled MRBY00001 (`work/scene53/retitle.py`). Runs are in `/opt/vita3k/out/s53-*` on green.
+
+## Berserk at about 25 fps, and the merged pass that never drew (2026-11-29; console numbers pending)
+
+The user's playtest (build `mrb-vita-20261129-1209-92c4836f`, master b85feb4) dropped to about 25 fps in Berserk, in Levels 3-1 and 3-2. The log shows `MRB_GPU berserk merged on` for each of the two Berserks there (t=219.6 s and t=496.3 s, 10 s each).
+
+**What Berserk turns on** (`GameManager.ActiveBerserk`, `CameraZoom.ActiveBerserk`, `Player.ActivateBerserk`):
+- **Three camera effects:** GlitchEffect, ColorCorrectionRamp (the FxColorRamp grade) and LensDistortionBlur, whose Distortion swings between 0 and -0.2.
+  - The PS Vita default `-mrb-gpu-berserk merged` (PerfGpuBerserk.cs, docs/gpu.md) was meant to draw them as one pass of about 37 cycles a pixel.
+  - Either way, the camera renders into a texture, and a full-screen pass covers every pixel in every frame: about 5-7 ms of GPU by docs/gpu.md's estimate.
+  - In 3-1 and 3-2, whose frames already take 25-33 ms, that is the step to about 25 fps.
+- **The merged pass never drew on the PS Vita.** It was a SubShader of its own at LOD 100 of `Hidden/Colorful/LensDistortionBlur`, chosen with `Shader.maximumLOD`. The PS Vita player didn't select it: `Graphics.Blit` took the game's SubShader, so `merged` (and `lite`) drew the game's lens blur with the merged pass's parameters, without the ramp or the glitch.
+  - Vita3K shows it: no red grade in `merged` or `lite`, the green channel as high as with no effect at all (`docs/img/berserk/12-v3k-merged-before-after-fix.jpg`, left).
+  - PR #28 found the same route drawing a plain copy for Delirium (the memory note on custom passes).
+  - So master's Berserk on the console has most likely been the lens blur alone: no red, no glitch, at about the blur's cost. The playtest's 25 fps was that blur pass and the camera's copy.
+  - **Fixed here.** The merged pass is now a second Pass (pass 1) of the game's own SubShader, drawn with `Graphics.Blit(..., 1)`.
+  - **The game's own blur is pinned to pass 0.** `Colorful.LensDistortionBlur.OnRenderImage` blits without a pass index, which draws every pass of the shader. With the passes appended it drew the 8-tap blur, then the 3-tap merged pass over it, then the tint, so `game` mode (and every fallback to it) changed and cost about three passes (Vita3K, build `2018-744877bf`: 33.1 fps). The rewriter's `PinLensBlurPass` (PerfGpuPasses.cs) gives that call pass 0.
+  - **Order.** The merged pass runs last on the camera, after BrightnessContrastGamma and AnalogTV, where the game runs the ramp and glitch before them. While BrightnessContrastGamma changes the picture (GAMMA off 100) or AnalogTV is on (the CRT option), `merged` and `lite` keep the game's passes (`MRB_GPU berserk merged: ... is on, the game's passes this Berserk`). `tint` draws before every image effect, as the ramp does, so it stays.
+- **Smaller costs:**
+  - three afterimage sprites per player (`TrailEffect`, a coroutine a frame);
+  - the audio low-pass filter (`Toolbox.ActiveBerserk`) and the mixer snapshot;
+  - the characters' animation speed and tint.
+- No lights, particles or change of time scale.
+
+**The new modes** (`-mrb-gpu-berserk game|merged|lite|tint|off`, PerfGpuBerserk.cs; **the PS Vita default is `tint`**, the owner's choice on 2026-11-30 after the console results below; the others stay as flags):
+- **`tint`** draws none of the three effects, so the camera keeps drawing straight to the screen (no render texture, no copy).
+  - After the camera renders (`Camera.onPostRender`), one full-screen quad multiplies the frame by a constant colour.
+  - The colour is `-mrb-gpu-berserk-tint r,g,b`, default 0.99,0.76,0.79: the ramp fitted by least squares over ten game frames, within 3-4 levels a channel on average (8 for green without it).
+  - The quad's shader is a third Pass (pass 2) of the game's SubShader of `Hidden/Colorful/LensDistortionBlur` (`tools/shaders/vita_gpu.py`), with `Blend Zero SrcColor` and the colour from `_MrbTint`. It is drawn as a GL triangle strip (`Graphics.DrawMeshNow` draws nothing on the PS Vita player, PR #28), only when `SetPass` succeeds. Where the pass is missing, it falls back to `merged`, and where that is missing too (the PC copy), to `game`.
+  - **What `tint` loses:** the glitch's red/blue shift and the lens blur's pulsing zoom.
+- **`off`** draws none of the three effects and no tint: a measuring aid.
+
+**Test harness.** `-mrb-berserk-test <s>` makes player 1 go Berserk through the game's own `LaunchInject` every s seconds (at least 20) and logs `MRB_BERSERK n= mode= before= berserk= after= fps_before= fps_berserk= length_s= fx=`.
+- `-mrb-berserk-test-modes a,b,...` cycles the modes, one per Berserk (lower-cased; unknown names dropped).
+  - keep-rt sees the same set of effects in every mode (the game's flags stay on), so it learns only the first Berserk's textures. Put `game`, the mode with the most textures, first; otherwise that mode pays its texture stall each time.
+- `-mrb-berserk-hold <s>` freezes the moment 3 s in, once per mode, for same-moment pictures (`MRB_BERSERK hold`; Vita3K screenshots are taken from outside).
+
+**Look so far.**
+- **PC copy** (the `game` frame against `tint` through Unity's `Hidden/Internal-Colored` with the same multiply; `work/healpc/cmp/pc-berserk-game-tint-off.png`):
+  - `tint` keeps the red-brown grade: channel means (36.9, 31.8, 23.4) against `game`'s (36.6, 29.7, 22.0), with a mean difference of 4.8-6.2, against 7.5-10.1 without any effect.
+  - What differs is the zoom pulse.
+- **Vita3K, the LOD route** (build `1720-53e4e107`): `tint` drew black (the game's lens-blur pass with no `_MainTex`), and `merged` and `lite` had no red grade.
+- **Vita3K, the passes, before the pass-0 pin** (build `2018-744877bf`): every mode showed the grade, but `game` itself drew three passes then, so that comparison was against a changed `game`.
+- **Vita3K, the passes with the game's blur pinned to pass 0** (build `2134-8c030d93`, head 6c22e41; instance 35, GAMMA set to 100 with `-mrb-gpu-gamma-test 3:100` so BrightnessContrastGamma is off; four same-moment sets in 1-2; `docs/img/berserk/12-v3k-game-merged-lite-tint-off.jpg`, left to right and down: game, merged, lite, tint, off):
+
+  | Mode | mean difference from `game` | channel means (set 2; `game` 39.1, 29.6, 20.0) |
+  |---|--:|---|
+  | `merged` | 1.6-3.9 | 38.7, 29.3, 20.0 |
+  | `lite` | 1.5-6.2 | 38.8, 29.4, 20.1 |
+  | `tint` | 6.0-12.0 | 36.7, 29.7, 19.7 (no zoom, no glitch: every pixel shifts) |
+  | `off` | 8.8-14.8 | 36.8, 38.8, 24.9 |
+
+  - With GAMMA off 100 (instance 35's own save, build `2107-d4c51136`), `merged`, `lite` and `off` kept the game's passes as intended and matched `game` to 0.1-0.3; `tint` was the only one drawn.
+
+**Vita3K timings** (software rendering, relative only). Berserk in 1-2 ran at, in fps:
+
+| Mode | LOD route (`1720`; GAMMA off 100) | passes, game unpinned (`2018`; GAMMA off 100) | passes, game pinned (`2134`; GAMMA 100) |
+|---|--:|--:|--:|
+| `game` | 40.9-45.3 | 33.1 (three passes) | 43.5 |
+| `merged` | 53.7-55.7 (the game's blur) | 57.2 | 58.8 |
+| `lite` | 56.7 | - | 59.7 |
+| `tint` | 59.8 (black) | - | 59.9 |
+| `off` | - | - | 59.9 |
+
+**Pending (the console went down at 18:54-19:47 and needs a restart):**
+- Console screenshots of each mode at the same moment (done 2026-11-30, below).
+- The A/B in 3-2 and 1-1. The fixed `merged` is 3 blur taps, 1 glitch tap and 3 ramp reads a pixel, against the game's 8-tap blur loop that master actually drew; it needs its own numbers either way.
+- A standing-still run in 3-2 for the playtest's low-fps stretch (below).
+- The session is ready: `work/healpc/scripts/console-bz.sh <vpk>`, one lock hold, with the VPK kept at `work/healpc/vpk/mrb-vita-20261129-2134-8c030d93.vpk` (6c22e41: the review fixes; code-identical to the head apart from docs). Its modes run with `game` first (keep-rt).
+- Three earlier attempts failed on the console's side or because the VPK was pruned from `builds/`, never in a run.
+
+**After merging master with #28 (Delirium)** (build `mrb-vita-20261130-0352-c521d8bf`, db1625b; Vita3K only, no console):
+- **One route.** Berserk and Delirium are both passes appended to the game's own SubShader (`vita_gpu.add_pass_to_game`). Nothing goes through `add_after_game`'s LOD route except the overdraw view.
+- **`check_compile.py`:** 103 of 103 shaders, 0 errors, 560 programs.
+  - Its test project needed the compat files the GPU switches reference (PerfFind/PerfSpawn, the harness), and `-buildTarget psp2`. It had been failing before importing any shader.
+- **Berserk in 1-2** (seven same-moment sets, GAMMA 100). Against `game`, the mean differences are unchanged:
+
+  | Mode | mean difference from `game` |
+  |---|--:|
+  | `merged` | 1.4-2.5 |
+  | `lite` | 1.4-3.1 |
+  | `tint` | 6.3-8.8 |
+  | `off` | 9.2-11.8 |
+
+  Vita3K fps in Berserk: `game` 43.0-46.9, `merged` 57.0-59.8, the others 60.
+- **Delirium in 5-3, first (db1625b):** while Berserk's merged pass was on, Delirium stood aside, so the game's Grayscale and Wiggle ran and Berserk's ramp came after the grayscale. That is out of the game's order (ramp before Grayscale), so the grey was tinted red by about 10/255. It also brought back the game's 142-cycle Wiggle, so 5-3 with Berserk would drop to about 30 fps on the console.
+- **Fixed (37af3ef):**
+  - Berserk's pass is added at the camera's first render, so it comes before Delirium's in the component order.
+  - Delirium's `After()` leaves the lens blur to Berserk while `PerfGpuBerserk.WillTakeOver` says it takes it over, and skips Berserk's pass when it sits before its own.
+  - So both merged passes run: Berserk's (glitch, ramp, blur), then Delirium's (grayscale, wiggle, BCG). Only the blur and the wiggle trade places, and both only move pixels.
+- **What still falls back** (`PerfGpuBerserk.Foreign`): `merged` and `lite` keep the game's passes while another image effect between the ramp and the lens blur is on: Levels (a flashbang), Colorful's Glitch, RGBSplit (Nekro's ending), a picture-changing BrightnessContrastGamma, or AnalogTV.
+  - Delirium also stands aside for those, so both then draw the game's passes, in the game's order.
+  - Delirium's own Grayscale and Wiggle don't count while its switch takes them over. Grayscale counts only with Wiggle on: a player's death grayscale alone stays the game's.
+  - BrightnessContrastGamma's values are read every 30 frames, not boxed every frame.
+- **Vita3K, 5-3 standing in Delirium** (build `0446-1eeadad9`, six same-moment sets, GAMMA 100; `docs/img/berserk/53-v3k-delirium-game-merged-lite-tint-off.jpg`, left to right and down: game, merged, lite, tint, off):
+
+  | Mode | mean difference from `game` | chroma (`game` 14.4-15.2) | Vita3K frame mean in Berserk |
+  |---|--:|--:|--:|
+  | `game` | - | - | 24.4-24.8 ms |
+  | `merged` | 0.7-1.2 | 14.7-15.2 | 20.2 ms |
+  | `lite` | 0.7-1.8 | 14.5-15.2 | 18.5 ms |
+  | `tint` | 2.4-4.1 | 16.4-17.5 | 16.7 ms |
+  | `off` | 4.5-6.1 | 20.0-21.0 | 16.8 ms |
+
+  - `merged` keeps `game`'s chroma: the grade comes before the grayscale now.
+  - Delirium logged only the expected fallback during the `game` Berserk (`LensDistortionBlur is on after Wiggle`); it logs each type once.
+  - No exceptions.
+
+**On the console (2026-11-30, .151).**
+- **Build:** `mrb-vita-20261130-0446-1eeadad9` (37af3ef, code-identical to head), installed 05:05:40-05:18:21 and again 05:44:33-05:56:56, each in one hold with its runs.
+- **Flags:** `-mrb-difficulty 3 -mrb-god -mrb-fps-lock off`, and the bot (`-mrb-autoplay`) except in 5-3, where the player stands so the level stays in Delirium. `-mrb-berserk-test 22` cycles the modes, `game` first.
+- **Fps during Berserk** (frames per second over the Berserk's 10 s; just before each, every level ran at 58-60):
+
+  | Level | `game` | `merged` (default) | `lite` | `tint` | `off` |
+  |---|--:|--:|--:|--:|--:|
+  | 3-2 (`bz-32`) | 19.5-19.7 | 41.5 | 44.3-44.4 | 59.5 | 59.5 |
+  | 1-1 (`bz-11`) | 23.1 | 54.0 | 52.6 | 58.1 | 59.7 |
+  | 5-3 in Delirium (`bz-53`) | 15.0-15.2 | 54.6-55.1 | 59.3-59.5 | 59.8 | 59.8 |
+
+  - `game` is the game's three passes, with Delirium's two as well in 5-3.
+  - Master's old `merged` drew the game's 8-tap blur pass only; the playtest's 25 fps in 3-1/3-2 was that.
+- **Look, on the console** (the game's own `DiagShots` during `-mrb-berserk-hold 1`; `docs/img/berserk/12-console-game-merged-lite-tint-off.jpg` and `53-console-delirium-game-merged-lite-tint-off.jpg`, left to right and down: game, merged, lite, tint, off):
+
+  | Mode | 1-2: mean difference from `game` (3 sets) | 5-3 in Delirium (5 sets) |
+  |---|--:|--:|
+  | `merged` | 2.3-3.8 | 0.8-1.1 |
+  | `lite` | 2.6-5.2 | 0.9-1.5 |
+  | `tint` | 8.1-11.9 | 2.8-3.9 |
+  | `off` | 10.8-14.9 | 4.6-5.8 |
+
+  - `merged` now draws the red grade on the console (it didn't before this PR).
+  - `tint`'s colours are `game`'s: in 1-2 its channel means are within 1-4 levels and its chroma within 1-2. Most of its difference is the missing zoom pulse, which moves the whole picture.
+- **Problems:** no exception and no new crash dump. Afterwards the game was closed and args.txt empty (perf.py), with the save at difficulty 3 and friendly fire untouched.
+- **The default: `tint`** (the owner's choice, 2026-11-30). It is clearly cheaper where it matters: 3-2 gets 59.5 fps in Berserk against 41.5 with `merged`, and 5-3 59.8 against 54.6-55.1. Its colour is the game's. The cost is the zoom pulse and the red/blue glitch.
+  - `-mrb-gpu-berserk merged` stays the faithful option; `lite`, `game` and `off` stay as flags.
+- **Final changes** (33deac2):
+  - The pass component is added at the camera's first render in every mode, `game` too, so a later switch to `merged` still finds it before PerfGpuDelirium's.
+  - `Foreign` also holds `merged`/`lite` if a Delirium pass came first while Delirium takes over.
+  - Neither switch makes a string per frame: Berserk caches type names, and Delirium's once-per-type log set is keyed by `Type`.
+  - **Vita3K with `tint` as the default** (build `0628-069d0af0`, no mode flag, six same-moment sets each):
+    - **1-2:** `tint` against `game` differs by 5.2-10.2 on average, with colour means within 0.5-2 levels. Berserk frames average 16.7 ms against 22.0-24.5 with `game`.
+    - **5-3 in Delirium:** Delirium's merged pass takes over (`SetPass True`); its only fallback line came during a `game` Berserk. With `tint`, Berserk frames average 17.0-17.1 ms against 24.4-27.4, so Delirium kept its pass. The tint draws after the camera renders, before Delirium's pass, so the grade comes before the grayscale, as in the game. Against `game` it differs by 3.0-4.2 on average.
+    - No exceptions.
+
+**The playtest's low-fps stretch** (the same session, Level 3-2, about t=413-495 s, the player standing still before the Berserk at 496 s):
+- **The log can't show it.** The playtest ran with empty args, so there are no heartbeats or phases.
+- **Nothing else is logged in that window** apart from the 10-second crowd and script reports:
+  - no exception or guard line, no GC (held), no load, no clock change;
+  - no keep-rt read or remake;
+  - BCG off and the UI animator counts normal, so not the empty-registry state of #23.
+- **3-2's timed elements** are 4 RotatingSpotlights and the snow (4 systems as 28 tiles); it has no `Storm` (only 8-1 and 8-2 do).
+- **The guess, unproven:** 3-2's own GPU load, 32.8 fps on hard in the 11-29 sweep. The pending `lf-32` run (`-mrb-level 3-2 -mrb-god -mrb-heartbeat 1 -mrb-gpu-probe 10`, standing still) gives the per-second fps and the probe's fill to check it.
+- **On the console (2026-11-30), not reproduced.**
+  - `lf-32`, standing at the start of 3-2 (`-mrb-heartbeat 1 -mrb-gpu-probe 10`, vsync on as the user plays): 59.9-60.0 fps every second for 110 s.
+  - `lf-32b`, the bot from the start: it was stuck at the first grates from about 15 s in. There, 59.9-60.0 every second for 160 s.
+  - The snow's fill (2.2 screens, 430-660 particles) and the crowd counts stayed flat. Neither run reached the part of the level the user was in (66-148 s after its load, further right).
+  - **Single long frames, none of which moves the per-second fps:**
+    - 37-45 ms at each probe (`-mrb-gpu-probe`'s `FindObjectsOfType`; the measurement's own);
+    - 25-28 ms every other second, which matches the 2-s polls of `lights.txt`/`perf.txt` (PerfLights, PerfGpu, PerfCrowd, each a file read on the main thread).
+  - **Next:** a run that stops the bot further into 3-2 (`-mrb-autoplay-stop <x>`), or the user's own args (`-mrb-heartbeat 1`) the next time they play it.

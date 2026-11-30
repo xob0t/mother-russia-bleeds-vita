@@ -20,7 +20,8 @@ using UnityEngine;
 // AnalogTV, LensDistortionBlur (and LoFiPalette in 8-5). The merged pass runs last, so the effects before Grayscale (a
 // pulse's sun shafts, Blur and Fisheye) keep their place. It takes over only while no effect between or after them is
 // enabled; otherwise the game's passes run, and an MRB_GPU delirium line names the effect, once per type: Levels (a
-// flashbang), RGBSplit (Nekro's ending), LensDistortionBlur and PerfGpuBerserk's pass (Berserk), AnalogTV (the CRT
+// flashbang), RGBSplit (Nekro's ending), LensDistortionBlur and PerfGpuBerserk's pass (Berserk, unless PerfGpuBerserk
+// takes it over and its pass sits before this one: then both merged passes run, Berserk's first), AnalogTV (the CRT
 // option: a player with DISPLAY at CRT keeps the game's passes, and 30 fps, through Delirium). BrightnessContrastGamma
 // (on while the GAMMA option isn't 100) is applied in the pass instead, last, as the game does, and is disabled for that
 // render with the others.
@@ -33,8 +34,9 @@ using UnityEngine;
 // scene, tries again), and one MRB_GPU delirium line says why. A build whose Wiggle shader lacks the pass turns the
 // switch to game for the session, until lights.txt sets it again.
 // The pass is a third Pass in the game's own SubShader of Hidden/Colorful/Wiggle (tools/shaders/vita_gpu.py), drawn
-// with SetPass(2). (A SubShader of its own at a lower LOD, chosen with Shader.maximumLOD as PerfGpuBerserk does, drew
-// a plain copy in Vita3K: no wave, no grayscale.) The material is made once per camera and destroyed with the camera;
+// with SetPass(2). (A SubShader of its own at a lower LOD, chosen with Shader.maximumLOD, the route PerfGpuBerserk used
+// before 2026-11-29, drew a plain copy in Vita3K: no wave, no grayscale. Berserk's passes are now in the game's
+// SubShader of LensDistortionBlur too.) The material is made once per camera and destroyed with the camera;
 // the grid is drawn as triangle strips in GL's immediate mode, as Blit draws its quad.
 namespace MrbCompat
 {
@@ -52,7 +54,7 @@ namespace MrbCompat
         static FieldInfo grayRed, grayGreen, grayBlue, grayAmount;
         static FieldInfo bcgBrightness, bcgContrast, bcgCoeff, bcgGamma;
         static bool looked;
-        static readonly HashSet<string> skipped = new HashSet<string>();
+        static readonly HashSet<Type> skipped = new HashSet<Type>();  // the types a fallback was logged for
 
         class Taken
         {
@@ -150,6 +152,27 @@ namespace MrbCompat
             return effect;
         }
 
+        // Whether a comes before b among the behaviours (b missing: yes).
+        static bool Before(MonoBehaviour[] behaviours, MonoBehaviour a, MonoBehaviour b)
+        {
+            int ia = Array.IndexOf(behaviours, a), ib = Array.IndexOf(behaviours, b);
+            return ia >= 0 && (ib < 0 || ia < ib);
+        }
+
+        // PerfGpuBerserk: whether b is this camera's Wiggle, or its Grayscale with Wiggle on, and this switch is set to take
+        // them over (its pass then draws after Berserk's, in the game's order). A camera that fell back to the game's passes
+        // after an error (rest of the scene) isn't known here: Berserk's ramp then runs after the game's grayscale.
+        internal static bool TakesOver(MonoBehaviour b)
+        {
+            if (mode == "game" || b == null) return false;
+            Type type = b.GetType();
+            if (type == wiggleType) return true;
+            if (type != grayType || wiggleType == null) return false;
+            // Grayscale alone (a player's death) isn't taken over: only with Wiggle on (Delirium).
+            Behaviour wiggle = b.GetComponent(wiggleType) as Behaviour;
+            return wiggle != null && wiggle.enabled;
+        }
+
         // An enabled image effect after Wiggle (or after Grayscale, when that is on) in the camera's order: the merged
         // pass, which runs last, would change the order. Null when there is none. BrightnessContrastGamma after them is
         // taken into the pass instead (t.bcgOn).
@@ -178,6 +201,12 @@ namespace MrbCompat
                 MonoBehaviour b = t.behaviours[i];
                 if (b == null || ReferenceEquals(b, t.wiggle) || ReferenceEquals(b, t.gray) || ReferenceEquals(b, t.pass)) continue;
                 if (!b.enabled || !IsEffect(b.GetType())) continue;
+                // Berserk (PerfGpuBerserk) taking over: the game's lens blur doesn't draw this render, and Berserk's pass,
+                // added at the camera's first render, sits before this one, so it draws first: glitch and ramp, then this
+                // pass's grayscale, as the game orders them (only Berserk's blur and the wiggle trade places; both only move
+                // pixels). Berserk's pass after this one would apply the ramp after the grayscale: the game's passes then.
+                if (PerfGpuBerserk.IsLens(b) && PerfGpuBerserk.WillTakeOver(t.camera)) continue;
+                if (b is PerfGpuBerserk && (t.pass == null || Before(t.behaviours, b, t.pass))) continue;
                 if (ReferenceEquals(b, t.bcg))
                 {
                     t.bcgOn = true;
@@ -203,7 +232,7 @@ namespace MrbCompat
                 Behaviour after = After(t);
                 if (after != null)
                 {
-                    if (skipped.Add(after.GetType().Name))
+                    if (skipped.Add(after.GetType()))
                         Debug.Log("MRB_GPU delirium: " + after.GetType().Name + " is on after Wiggle on " + camera.name + "; the game's passes while it is");
                     return;
                 }

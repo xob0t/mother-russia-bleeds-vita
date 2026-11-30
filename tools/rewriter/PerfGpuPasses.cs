@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
@@ -48,5 +49,42 @@ partial class MrbRewriter
                 Instruction.Create(OpCodes.Starg, pulse.Parameters[0]));
         Count("gpu CameraZoom.Pulse heal hook", 1);
         return 1;
+    }
+
+    // PerfGpuBerserk: the merged and tint passes are passes 1 and 2 of the game's own SubShader of
+    // Hidden/Colorful/LensDistortionBlur (tools/shaders/vita_gpu.py). Colorful.LensDistortionBlur.OnRenderImage blits with
+    //   Graphics.Blit(source, destination, base.Material)
+    // which draws every pass of the shader (pass -1), so the game's own lens blur would draw the appended ones too. Here
+    // that call becomes Graphics.Blit(source, destination, base.Material, 0): the game's pass, as before. No such call is a
+    // NO MATCH.
+    static int PinLensBlurPass(ModuleDefinition module)
+    {
+        TypeDefinition lens = GameType(module, "Colorful.LensDistortionBlur");
+        if (lens == null) return 0;
+        MethodDefinition render = lens.Methods.FirstOrDefault(m => m.Name == "OnRenderImage" && m.HasBody);
+        if (render == null)
+        {
+            Count("gpu LensDistortionBlur.OnRenderImage Blit pass 0", 0);
+            return 0;
+        }
+        int count = 0;
+        ILProcessor il = render.Body.GetILProcessor();
+        foreach (Instruction call in render.Body.Instructions.ToArray())
+        {
+            MethodReference target = (call.OpCode == OpCodes.Call || call.OpCode == OpCodes.Callvirt) ? call.Operand as MethodReference : null;
+            if (target == null || target.Name != "Blit" || target.DeclaringType.FullName != "UnityEngine.Graphics" || target.Parameters.Count != 3 ||
+                target.Parameters[2].ParameterType.FullName != "UnityEngine.Material")
+                continue;
+            MethodDefinition withPass = target.DeclaringType.Resolve().Methods.FirstOrDefault(m => m.Name == "Blit" && m.Parameters.Count == 4 &&
+                m.Parameters[0].ParameterType.FullName == target.Parameters[0].ParameterType.FullName &&
+                m.Parameters[1].ParameterType.FullName == target.Parameters[1].ParameterType.FullName &&
+                m.Parameters[2].ParameterType.FullName == "UnityEngine.Material" && m.Parameters[3].ParameterType.FullName == "System.Int32");
+            if (withPass == null) throw new InvalidOperationException("UnityEngine.Graphics has no Blit(Texture, RenderTexture, Material, int)");
+            il.InsertBefore(call, Instruction.Create(OpCodes.Ldc_I4_0));
+            call.Operand = module.ImportReference(withPass);
+            count++;
+        }
+        Count("gpu LensDistortionBlur.OnRenderImage Blit pass 0", count);
+        return count;
     }
 }

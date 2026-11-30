@@ -13,9 +13,10 @@ using UnityEngine;
 //        while its settings are neutral (Brightness 0, Contrast 0, Gamma 1: the GAMMA option at 100). Then its
 //        OnRenderImage is a plain copy, and having it on makes the camera draw into a render texture and copy that to
 //        the screen. Re-enabled within 0.25 s when the option moves off 100. The picture is the same.
-//   -mrb-gpu-berserk game|merged|lite             (PerfGpuBerserk.cs; PS Vita default merged)
+//   -mrb-gpu-berserk game|merged|lite|tint|off    (PerfGpuBerserk.cs; PS Vita default tint)
 //        Berserk's GlitchEffect + ColorCorrectionRamp + LensDistortionBlur as one pass: merged (3 blur taps), lite (no
-//        blur, one tap), game (the game's three passes)
+//        blur, one tap), game (the game's three passes); tint: none of them, one multiplying quad over the frame instead
+//        (-mrb-gpu-berserk-tint r,g,b, default 0.99,0.76,0.79); off: none (measuring)
 //   -mrb-gpu-delirium game|merged|pixel        (PerfGpuDelirium.cs; PS Vita default merged)
 //        Delirium's Grayscale + Wiggle (Levels 5-3 and 8-2) as one pass: merged (the wave's offset per vertex of a
 //        grid, -mrb-gpu-delirium-grid <columns>, default 40), pixel (per pixel, as the game), game (the game's two)
@@ -67,6 +68,7 @@ namespace MrbCompat
         {
             public string bcg = "game", depth = "game";
             public string berserk = "game";  // PerfGpuBerserk.cs
+            public Color? berserkTint;  // -mrb-gpu-berserk-tint r,g,b
             public string delirium = "game";  // PerfGpuDelirium.cs
             public int deliriumGrid = PerfGpuDelirium.DefaultGrid;
             public string deliriumTestShader;  // test aid: another shader's pass 0 draws the grid (the PC copy)
@@ -107,8 +109,9 @@ namespace MrbCompat
                 // bcg auto: build 19's version left the effect off in the menu after GAMMA 100 -> 101 -> 100 -> 99;
                 // the stateless rework passed that exact sequence in Vita3K on build 20 (docs/gpu.md). About 2 ms a frame.
                 s.bcg = "auto";
-                // Berserk's three camera effects as one pass (PerfGpuBerserk.cs, docs/gpu.md).
-                s.berserk = "merged";
+                // Berserk's three camera effects replaced by one multiplying quad (PerfGpuBerserk.cs; docs/perf.md, Berserk):
+                // the owner's choice on 2026-11-30 (59.5 fps in 3-2's Berserk against 41.5 with merged).
+                s.berserk = "tint";
                 // Delirium's Grayscale and Wiggle as one pass, the wave per vertex (PerfGpuDelirium.cs): 5-3 was a flat
                 // 30 fps on the Wiggle pass alone (docs/perf.md, "Level 5-3's Delirium").
                 s.delirium = "merged";
@@ -126,7 +129,15 @@ namespace MrbCompat
             if ((v = Value(words, "-mrb-gpu-bcg")) != null) s.bcg = v.ToLowerInvariant();
             if ((v = Value(words, "-mrb-gpu-depth")) != null) s.depth = v.ToLowerInvariant();
             if ((v = Value(words, "-mrb-gpu-berserk")) != null) s.berserk = v.ToLowerInvariant();
-            if (s.berserk != "game" && s.berserk != "merged" && s.berserk != "lite") s.berserk = "game";
+            if (s.berserk != "game" && s.berserk != "merged" && s.berserk != "lite" && s.berserk != "tint" && s.berserk != "off") s.berserk = "game";
+            if ((v = Value(words, "-mrb-gpu-berserk-tint")) != null)
+            {
+                string[] parts = v.Split(',');
+                float r, g, b;
+                if (parts.Length == 3 && float.TryParse(parts[0], NumberStyles.Float, Inv, out r) && float.TryParse(parts[1], NumberStyles.Float, Inv, out g) &&
+                    float.TryParse(parts[2], NumberStyles.Float, Inv, out b))
+                    s.berserkTint = new Color(r, g, b, 1f);
+            }
             if ((v = Value(words, "-mrb-gpu-delirium")) != null) s.delirium = v.ToLowerInvariant();
             if (s.delirium != "game" && s.delirium != "merged" && s.delirium != "pixel") s.delirium = "game";
             int grid;
@@ -225,6 +236,7 @@ namespace MrbCompat
                 DontDestroyOnLoad(holder);
                 instance = holder.AddComponent<PerfGpu>();
                 PerfGpuHeal.InstallTest();
+                PerfGpuBerserkTest.Install();
             }
             catch (Exception exception)
             {

@@ -40,6 +40,12 @@ COMPAT = {'PerfLights.cs': 'Scripts', 'PerfLightList.cs': 'Scripts', 'PerfSprite
 # MrbCompat's GPU switches (docs/gpu.md), driven by the gpu scene.
 COMPAT.update({name: 'Scripts' for name in ('PerfGpu.cs', 'PerfGpuRes.cs', 'PerfGpuOverdraw.cs', 'PerfGpuProbe.cs', 'PerfGpuBerserk.cs', 'PerfGpuHeal.cs',
                                           'PerfGpuKeepRt.cs', 'PerfGpuDelirium.cs')})
+# What those reference in MrbCompat (the scene registries PerfFind/PerfSpawn, the test harnesses' flags, shots and
+# heartbeat, and what they reference in turn), found by compiling the set with gmcs until nothing is missing.
+COMPAT.update({name: 'Scripts' for name in ('PerfSpawn.cs', 'DiagShots.cs', 'PerfCost.cs', 'PerfGpuBerserkTest.cs', 'PerfSnow.cs', 'DiagFlags.cs',
+                                          'PerfCache.cs', 'DiagHeartbeat.cs', 'DiagLevels.cs', 'MenuTest.cs', 'DiagAutoplay.cs', 'DiagCorpses.cs',
+                                          'DiagPhases.cs', 'DiagPivot.cs', 'DiagScene.cs', 'DiagThrown.cs', 'PerfLoad.cs', 'Characters.cs',
+                                          'PerfLoadIo.cs', 'PerfLoadTable.cs', 'PerfLoadTimes.cs', 'DiagCinematics.cs')})
 GAME = Path(r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds\Mother Russia Bleeds_Data')
 # The game's RainDistortion particles (levels 6-1, 6-2, Survival 6) draw this texture with Custom/Distortion.
 RAIN_TEXTURE = ('sharedassets16.assets', 104)
@@ -105,6 +111,11 @@ def run_editor(editor: Path, target: str, development: bool, scene: str):
         str(editor / 'Unity.exe'), '-batchmode', '-quit', '-nographics', '-projectPath', str(PROJECT),
         '-logFile', str(log), '-executeMethod', 'ShaderTest.Run', '-target', target, '-out', str(out),
     ]  # fmt: skip
+    # The scripts compile for the target's profile from the start (the pipeline's build does the same), not first for the
+    # editor's default web profile, whose mscorlib lacks File.WriteAllBytes (MrbCompat's DiagShots, DiagCorpses).
+    build_target = {'psp2': 'psp2', 'windows': 'win64'}.get(target)
+    if build_target:
+        command[1:1] = ['-buildTarget', build_target]
     if development:
         command.append('-development')
     command += ['-scene', scene]
