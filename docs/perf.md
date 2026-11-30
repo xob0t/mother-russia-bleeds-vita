@@ -1951,7 +1951,7 @@ The user's playtest (build `mrb-vita-20261129-1209-92c4836f`, master b85feb4) dr
   - the characters' animation speed and tint.
 - No lights, particles or change of time scale.
 
-**The new modes** (`-mrb-gpu-berserk game|merged|lite|tint|off`, PerfGpuBerserk.cs; **the PS Vita default stays `merged`** until `tint` is checked on the console):
+**The new modes** (`-mrb-gpu-berserk game|merged|lite|tint|off`, PerfGpuBerserk.cs; **the PS Vita default is `tint`**, the owner's choice on 2026-11-30 after the console results below; the others stay as flags):
 - **`tint`** draws none of the three effects, so the camera keeps drawing straight to the screen (no render texture, no copy).
   - After the camera renders (`Camera.onPostRender`), one full-screen quad multiplies the frame by a constant colour.
   - The colour is `-mrb-gpu-berserk-tint r,g,b`, default 0.99,0.76,0.79: the ramp fitted by least squares over ten game frames, within 3-4 levels a channel on average (8 for green without it).
@@ -1992,7 +1992,7 @@ The user's playtest (build `mrb-vita-20261129-1209-92c4836f`, master b85feb4) dr
 | `off` | - | - | 59.9 |
 
 **Pending (the console went down at 18:54-19:47 and needs a restart):**
-- Console screenshots of each mode at the same moment. The default stays `merged`, now the real merged pass; `tint` becomes the default only if the console shows it close to `game` and cheaper.
+- Console screenshots of each mode at the same moment (done 2026-11-30, below).
 - The A/B in 3-2 and 1-1. The fixed `merged` is 3 blur taps, 1 glitch tap and 3 ramp reads a pixel, against the game's 8-tap blur loop that master actually drew; it needs its own numbers either way.
 - A standing-still run in 3-2 for the playtest's low-fps stretch (below).
 - The session is ready: `work/healpc/scripts/console-bz.sh <vpk>`, one lock hold, with the VPK kept at `work/healpc/vpk/mrb-vita-20261129-2134-8c030d93.vpk` (6c22e41: the review fixes; code-identical to the head apart from docs). Its modes run with `game` first (keep-rt).
@@ -2060,9 +2060,16 @@ The user's playtest (build `mrb-vita-20261129-1209-92c4836f`, master b85feb4) dr
   - `merged` now draws the red grade on the console (it didn't before this PR).
   - `tint`'s colours are `game`'s: in 1-2 its channel means are within 1-4 levels and its chroma within 1-2. Most of its difference is the missing zoom pulse, which moves the whole picture.
 - **Problems:** no exception and no new crash dump. Afterwards the game was closed and args.txt empty (perf.py), with the save at difficulty 3 and friendly fire untouched.
-- **Recommendation: `tint` as the PS Vita default.** It is clearly cheaper where it matters: 3-2 gets 59.5 fps in Berserk against 41.5, and 5-3 59.8 against 54.6-55.1. Its colour is the game's. The cost is the zoom pulse and the red/blue glitch.
-  - `merged` stays the faithful option (`-mrb-gpu-berserk merged`).
-  - The default is still `merged` until the owner chooses.
+- **The default: `tint`** (the owner's choice, 2026-11-30). It is clearly cheaper where it matters: 3-2 gets 59.5 fps in Berserk against 41.5 with `merged`, and 5-3 59.8 against 54.6-55.1. Its colour is the game's. The cost is the zoom pulse and the red/blue glitch.
+  - `-mrb-gpu-berserk merged` stays the faithful option; `lite`, `game` and `off` stay as flags.
+- **Final changes** (33deac2):
+  - The pass component is added at the camera's first render in every mode, `game` too, so a later switch to `merged` still finds it before PerfGpuDelirium's.
+  - `Foreign` also holds `merged`/`lite` if a Delirium pass came first while Delirium takes over.
+  - Neither switch makes a string per frame: Berserk caches type names, and Delirium's once-per-type log set is keyed by `Type`.
+  - **Vita3K with `tint` as the default** (build `0628-069d0af0`, no mode flag, six same-moment sets each):
+    - **1-2:** `tint` against `game` differs by 5.2-10.2 on average, with colour means within 0.5-2 levels. Berserk frames average 16.7 ms against 22.0-24.5 with `game`.
+    - **5-3 in Delirium:** Delirium's merged pass takes over (`SetPass True`); its only fallback line came during a `game` Berserk. With `tint`, Berserk frames average 17.0-17.1 ms against 24.4-27.4, so Delirium kept its pass. The tint draws after the camera renders, before Delirium's pass, so the grade comes before the grayscale, as in the game. Against `game` it differs by 3.0-4.2 on average.
+    - No exceptions.
 
 **The playtest's low-fps stretch** (the same session, Level 3-2, about t=413-495 s, the player standing still before the Berserk at 496 s):
 - **The log can't show it.** The playtest ran with empty args, so there are no heartbeats or phases.
