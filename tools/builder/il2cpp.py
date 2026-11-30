@@ -474,8 +474,10 @@ def main():
     lock.require_build_lock('tools/builder/il2cpp.py', 'builds the code in the shared work/builder/il2cpp')
     if args.managed == MANAGED_PATCHED:
         check_made_from(MANAGED_PATCHED, 'Code', legacy_ok=True)
+    from builder import data
+
     with progress.display():
-        build(args.out, args.development, force=args.force, managed=args.managed)
+        build(args.out, args.development, ui_methods=data.game_ui_methods(), force=args.force, managed=args.managed)
     progress.done(f'Done: {args.out}')
 
 

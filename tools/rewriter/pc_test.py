@@ -119,7 +119,7 @@ def main():
     compat = rewrite.BIN / f'{assembly_names.COMPAT}.dll'
     rewriter = rewrite.BIN / 'MrbRewriter.exe'
     rewrite.compile_compat(compat)
-    rewrite.compile_rewriter(rewriter)
+    rewriter = rewrite.compile_rewriter(rewriter)
     out = paths.LOCAL_WORK / 'pc-test-out'  # this checkout's patched DLLs
     if out.exists():
         shutil.rmtree(out)

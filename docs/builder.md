@@ -10,7 +10,7 @@ uv run tools/lock.py run vita-build "<you>: <why>" --wait 3600 -- uv run tools/b
 uv run tools/lock.py run vita-build "<you>: <why>" --wait 3600 -- uv run tools/builder/il2cpp.py
 ```
 
-`make.py` is the builder alone, after the project stage. It builds into `work/builder/make/mrb-vita` by default and refuses a folder in `builds/`, which is the pipeline's: `pipeline.py build` records whose build `builds/mrb-vita` is, and `package` and `vita.py install` read that record. `il2cpp.py` is the code step alone. Both share `work/builder` with the pipeline's builds, so both need the `vita-build` lock.
+`make.py` is the builder alone, after the project stage. It builds into `work/builder/make/mrb-vita` by default and refuses an `--out` or `--vpk` in `builds/`, which is the pipeline's: `pipeline.py build` records whose build `builds/mrb-vita` is, and `package` and `vita.py install` read that record. `il2cpp.py` is the code step alone, with the same UnityEvent methods read from the game's data. Both share `work/builder` with the pipeline's builds, so both need the `vita-build` lock.
 
 It reads Unity's files (the PS Vita player and module, IL2CPP, the class libraries, FSBTool, CGIncludes), which `tools/setup.py` extracts from Unity's two installers into `tools/external/unity-5.3.6p5`, and the PS Vita SDK.
 `MRB_UNITY_DATA` names another Unity `Data` folder; an installed editor's works too.
@@ -51,7 +51,7 @@ The `check_*.py` scripts compare one kind of output with the editor's build of t
 ```powershell
 uv run tools/builder/check_textures.py <editor build>/Media
 uv run tools/builder/check_sprites.py <editor build>/Media
-uv run tools/builder/check_shaders.py <editor build>/Media
+uv run tools/lock.py run vita-build "<you>: <why>" --wait 3600 -- uv run tools/builder/check_shaders.py <editor build>/Media
 uv run tools/builder/check_serialized.py          # read and write back every game file
 uv run tools/builder/check_objects.py             # every built-in object through its type tree
 uv run tools/builder/check_monobehaviours.py      # every MonoBehaviour through its script's model

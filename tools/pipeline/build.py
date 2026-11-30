@@ -58,6 +58,10 @@ def build(project: Path = PROJECT, output: Path = BUILD, development=False, scen
     elif scenes:
         sys.exit('--scenes is an editor build option (--unity)')
     check_project_owner(project)
+    if not unity:  # a refused build leaves the last build and its record as they are
+        from builder import make
+
+        make.check_inputs()
     # Whose build the folder is, and that it isn't finished, before anything in it changes: a sync or a package
     # during the build, or after it failed or was killed, refuses it (vita.py check_owner). A killed build stays
     # "building", which refuses it the same way.
@@ -68,8 +72,6 @@ def build(project: Path = PROJECT, output: Path = BUILD, development=False, scen
         if unity:
             build_player(project, output, development, scenes)
         else:
-            from builder import make
-
             for note in make.make(output, development):
                 log(f'Note: {note}')
     except BaseException:

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import os
 import re
 import shutil
 import struct
@@ -343,8 +344,12 @@ def compile_program(text: str, stage: str, entry: str, target: int, keywords, in
             gxp_bytes, sdb_text = _compile_in(tmp, source, stage, entry, profile, defines, include_dir)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-    gxp.write_bytes(gxp_bytes)
-    sdb.write_text(sdb_text, encoding='utf-8')
+    # Each written whole, then renamed into place: a killed build leaves no cut-off cache entry
+    tag = f'{os.getpid()}.{threading.get_ident()}.tmp'
+    for path, data in ((sdb, sdb_text.encode('utf-8')), (gxp, gxp_bytes)):
+        fresh = path.with_name(f'{path.name}.{tag}')
+        fresh.write_bytes(data)
+        os.replace(fresh, path)
     return gxp_bytes, sdb_text
 
 

@@ -112,10 +112,10 @@ def native_plugins(out: Path):
     log(f'Native plugins in {folder}: {", ".join(f for files in NATIVE_PLUGINS.values() for f in files)}')
 
 
-def make(out: Path, development=False, force_code=False):
-    """The build folder out (emptied first). Returns the notes of what differs from the editor's build."""
-    started = time.time()
-    log(f'Builder: Unity files from {unity.DATA}, PS Vita SDK {unity.SDK}')
+def check_inputs():
+    """Stop unless the builder can run: Unity's files and the SDK are there, and the patched DLLs and translated
+    shaders were made from the game this build reads. Changes nothing (pipeline build runs it before it marks the
+    build folder's record as building)."""
     for what, path in (
         ('PS Vita player', unity.PSP2_PLAYER / 'PSP2Player_Il2cpp.self'),
         ('IL2CPP', il2cpp.IL2CPP_EXE),
@@ -127,6 +127,22 @@ def make(out: Path, development=False, force_code=False):
             progress.fail(f'No {what} at {path}: run uv run tools/setup.py (docs/build.md)')
     check_made_from(MANAGED_PATCHED, 'Code', legacy_ok=True)
     check_made_from(SHADERS, 'Shaders', legacy_ok=True)
+
+
+def in_builds(path: Path):
+    """Whether path is builds/ or inside it: the shared one (paths.BUILDS) or this checkout's own."""
+    path = Path(path).resolve()
+    for builds in {paths.BUILDS.resolve(), (paths.CHECKOUT / 'builds').resolve()}:
+        if path == builds or builds in path.parents:
+            return True
+    return False
+
+
+def make(out: Path, development=False, force_code=False):
+    """The build folder out (emptied first). Returns the notes of what differs from the editor's build."""
+    started = time.time()
+    log(f'Builder: Unity files from {unity.DATA}, PS Vita SDK {unity.SDK}')
+    check_inputs()
     if out.exists():
         shutil.rmtree(out)
     (out / 'Media').mkdir(parents=True)
@@ -156,12 +172,12 @@ def main():
     import lock
 
     lock.require_build_lock('tools/builder/make.py', 'builds the PS Vita player')
-    out = args.out.resolve()
-    if out == paths.BUILDS.resolve() or paths.BUILDS.resolve() in out.parents:
-        sys.exit(
-            f'--out {args.out}: builds/ belongs to the pipeline, which records whose build each is. Build there with '
-            'uv run tools/pipeline.py build, or give make.py a folder outside builds/'
-        )
+    for option, path in (('--out', args.out), ('--vpk', args.vpk)):
+        if path and in_builds(path):
+            sys.exit(
+                f'{option} {path}: builds/ belongs to the pipeline, which records whose build and VPK each is. '
+                'Build there with uv run tools/pipeline.py build and package, or give make.py a path outside builds/'
+            )
     notes = make(args.out, args.development, args.force_code)
     for n in notes:
         log(f'Note: {n}')

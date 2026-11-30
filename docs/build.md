@@ -79,7 +79,7 @@ uv run tools/pipeline.py all [--unity] [--game <folder>] [--development]
 uv run tools/pipeline.py rip|project|build|package
 ```
 
-`build.py` runs `pipeline.py all` under the `vita-build` lock (`tools/lock.py`). Run the stages yourself the same way:
+`build.py` runs `pipeline.py all` under the `vita-build` lock (`tools/lock.py`). Run the stages yourself the same way: `build`, `package` and `all` refuse to run outside the lock.
 
 ```powershell
 uv run tools/lock.py run vita-build "me: what for" --wait 3600 -- uv run tools/pipeline.py all

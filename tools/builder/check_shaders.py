@@ -1,7 +1,10 @@
 """Compare the builder's PS Vita shaders (shaders.py, from the translated sources in work/shaders) with the editor's
 build: the text, and each program's keywords, GXP (but for its 4-byte source hash), uniforms, channels and samplers.
 
-    uv run tools/builder/check_shaders.py <editor build's Media folder> [<shader name>...]
+    uv run tools/lock.py run vita-build "<you>: <why>" --wait 3600 -- uv run tools/builder/check_shaders.py
+        <editor build's Media folder> [<shader name>...]
+
+It compiles into the builds' shader cache (work/builder/shaders), so it runs under the vita-build lock.
 """
 
 import collections
@@ -50,6 +53,10 @@ def norm_gxp(code):
 
 
 def main():
+    import lock
+
+    # it compiles into work/builder/shaders, the builds' shader cache and compile folders
+    lock.require_build_lock('tools/builder/check_shaders.py', "compiles into the builds' shader cache")
     media = Path(sys.argv[1])
     wanted = set(sys.argv[2:])
     ref = reference(media)

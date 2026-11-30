@@ -33,6 +33,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+import paths
 from pipeline import progress
 from pipeline.common import MANAGED_PATCHED, PROJECT, RIP, SHADERS, TOOLS, log
 
@@ -876,6 +877,21 @@ class Data:
                 (self.out / name).write_bytes(bytes(data))
                 step.advance()
         log(f'Data: written to {self.out} ({total / 2**20:.0f} MB of texture and audio streams)')
+
+
+def game_ui_methods():
+    """The UI-event methods of the game's data ({assembly: {type: [method]}}, Data.ui_event_methods), for il2cpp.py
+    run alone: the list make.py passes it. Reads the game's MonoBehaviours, about a minute; writes nothing."""
+    d = Data(paths.WORK / 'builder' / 'ui-methods-unused')
+    d.load()
+    with progress.step('Code: reading the UnityEvents', total=len(d.files)) as step:
+        for f, sf in d.files.items():
+            step.note(f)
+            step.advance()
+            for o in sf.by_class(MONO_BEHAVIOUR):
+                d.read(f, o)
+    d.ui_event_methods()
+    return d.ui_methods
 
 
 def file_count(media: Path):

@@ -73,6 +73,11 @@ def main():
     os.environ['MRB_GAME'] = args.game
     log(f'Game: {common.GAME} ({common.SOURCE}); export {common.RIP.name}, project {common.PROJECT.name}')
     stages = list(STAGES) if args.stage == 'all' else [args.stage]
+    if {'build', 'package'} & set(stages):
+        import lock
+
+        # builds/ and the builder's caches in work/builder are shared by every checkout: one build at a time
+        lock.require_build_lock(f'tools/pipeline.py {args.stage}', 'writes builds/ and the shared build caches')
     for name in stages:
         log(f'== {name}')
         STAGES[name](args)
