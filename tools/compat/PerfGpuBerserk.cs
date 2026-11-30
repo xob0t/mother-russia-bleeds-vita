@@ -60,6 +60,11 @@ namespace MrbCompat
             public float cubic, scale, intensity;
             public Texture ramp_texture;
             public string held;  // why the game's passes are kept for this Berserk ("" none)
+            // the camera's behaviours (read again every 30 frames: components are added at run time) and
+            // BrightnessContrastGamma's values (every 30 frames, as PerfGpuDelirium does: reflection boxes each read)
+            public readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>();
+            public int behavioursAt = -1000, bcgAt = -1000;
+            public bool bcgChanges;
         }
 
         static readonly Dictionary<int, Taken> cameras = new Dictionary<int, Taken>();
@@ -163,19 +168,92 @@ namespace MrbCompat
         }
 
         // BrightnessContrastGamma that changes the picture (the GAMMA option off 100): -mrb-gpu-bcg auto disables it
-        // while it is neutral, but -mrb-gpu-bcg game leaves a neutral one enabled, a plain copy.
-        static bool Changes(Behaviour bcg)
+        // while it is neutral, but -mrb-gpu-bcg game leaves a neutral one enabled, a plain copy. Its values are read every
+        // 30 frames (each read boxes a float).
+        static bool Changes(Taken t)
         {
+            Behaviour bcg = t.bcg;
             if (bcg == null || !bcg.enabled) return false;
+            if (Time.frameCount - t.bcgAt >= 30)
+            {
+                t.bcgAt = Time.frameCount;
+                try
+                {
+                    t.bcgChanges = bcgBrightness == null || (float)bcgBrightness.GetValue(bcg) != 0f || (float)bcgContrast.GetValue(bcg) != 0f ||
+                                   (float)bcgGamma.GetValue(bcg) != 1f;
+                }
+                catch (Exception)
+                {
+                    t.bcgChanges = true;
+                }
+            }
+            return t.bcgChanges;
+        }
+
+        // Why merged and lite would draw out of the game's order, or null. The merged pass runs at its place among the camera's
+        // components (added at the camera's first render, after the game's own), where the game runs the glitch and ramp at
+        // theirs (before Grayscale, Levels, Wiggle, Colorful's Glitch, RGBSplit, BrightnessContrastGamma, AnalogTV) and the
+        // lens blur last. So any other image effect enabled between the ramp and the lens blur would see the ramp too late:
+        // then the game's passes run. Except PerfGpuDelirium's Grayscale and Wiggle while its switch takes them over: its pass
+        // comes after this one (its component is added later), so ramp then grayscale, as the game has it; only the blur and
+        // the wiggle trade places, and both only move pixels. And BrightnessContrastGamma only while it changes the picture.
+        static string Foreign(Taken t)
+        {
+            if (Time.frameCount - t.behavioursAt >= 30)
+            {
+                t.behavioursAt = Time.frameCount;
+                t.camera.GetComponents(t.behaviours);
+            }
+            int from = -1;
+            for (int i = 0; i < t.behaviours.Count; i++)
+            {
+                MonoBehaviour b = t.behaviours[i];
+                if (ReferenceEquals(b, t.ramp))
+                {
+                    from = i;
+                    continue;
+                }
+                if (from < 0) continue;
+                if (ReferenceEquals(b, t.lens)) break;
+                if (b == null || !b.enabled || ReferenceEquals(b, t.glitch) || ReferenceEquals(b, t.pass) || !PerfGpuProbe.IsEffect(b.GetType())) continue;
+                if (ReferenceEquals(b, t.bcg))
+                {
+                    if (Changes(t)) return "BrightnessContrastGamma";
+                    continue;
+                }
+                if (b is PerfGpuDelirium) continue;
+                if (PerfGpuDelirium.TakesOver(b)) continue;
+                return b.GetType().Name;
+            }
+            // AnalogTV sits after the lens blur in some scenes' order and before it in others; the CRT lines would get the
+            // grade either way.
+            if (t.analog != null && t.analog.enabled) return "AnalogTV";
+            return null;
+        }
+
+        // Whether this render's Berserk effects are taken over (PerfGpuDelirium.After asks, so it can leave the lens blur
+        // and this pass to it): the same tests as PreCull, without its side effects.
+        internal static bool WillTakeOver(Camera camera)
+        {
+            if (mode == "game" || camera == null) return false;
             try
             {
-                return bcgBrightness == null || (float)bcgBrightness.GetValue(bcg) != 0f || (float)bcgContrast.GetValue(bcg) != 0f ||
-                       (float)bcgGamma.GetValue(bcg) != 1f;
+                LookUp();
+                if (rampType == null || lensType == null || lensShader == null) return false;
+                Taken t = For(camera);
+                if (t.ramp == null || t.lens == null || !t.ramp.enabled || !t.lens.enabled) return false;
+                if ((mode == "merged" || mode == "lite") && Foreign(t) != null) return false;
+                return true;
             }
             catch (Exception)
             {
-                return true;
+                return false;
             }
+        }
+
+        internal static bool IsLens(Behaviour b)
+        {
+            return b != null && lensType != null && b.GetType() == lensType;
         }
 
         static void PreCull(Camera camera)
@@ -211,13 +289,11 @@ namespace MrbCompat
                     t.ramp_texture = rampTexture != null ? rampTexture.GetValue(t.ramp) as Texture : null;
                     t.held = "";
                 }
-                // The merged pass runs last on the camera (AddComponent), so it would come after BrightnessContrastGamma
-                // and AnalogTV, where the game's lens blur comes after them but its ramp and glitch before. While either
-                // changes the picture, merged and lite keep the game's passes (tint draws before every image effect, as the
-                // ramp does, so it stays; off draws nothing).
-                if ((mode == "merged" || mode == "lite") && (Changes(t.bcg) || (t.analog != null && t.analog.enabled)))
+                // merged and lite keep the game's passes while another image effect would see the ramp out of order
+                // (Foreign). tint draws before every image effect, as the ramp does, so it stays; off draws nothing.
+                string why = mode == "merged" || mode == "lite" ? Foreign(t) : null;
+                if (why != null)
                 {
-                    string why = t.analog != null && t.analog.enabled ? "AnalogTV" : "BrightnessContrastGamma";
                     if (t.held != why)
                     {
                         t.held = why;
