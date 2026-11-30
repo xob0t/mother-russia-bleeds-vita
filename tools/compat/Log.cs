@@ -28,7 +28,8 @@ namespace MrbCompat
         static string last;
         static int repeats;
         static long written;
-        static bool full;
+        static bool full, stopped;
+        static long dropped;  // lines received after the writer stopped
         static string path;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -66,6 +67,11 @@ namespace MrbCompat
                 : type + ": " + message + "\n" + stack;
             lock (gate)
             {
+                if (stopped)
+                {
+                    dropped++;
+                    return;
+                }
                 if (full) return;
                 if (entry == last)
                 {
@@ -104,7 +110,16 @@ namespace MrbCompat
                     pending.Clear();
                 }
                 if (lines.Count == 0) continue;
-                if (!Write(lines)) return;  // the card is gone or full: nothing left to report to
+                if (!Write(lines))
+                {
+                    // The card is gone or full: nothing left to report to. Stop queuing (Received counts the lines).
+                    lock (gate)
+                    {
+                        stopped = true;
+                        pending.Clear();
+                    }
+                    return;
+                }
                 lines.Clear();
             }
         }

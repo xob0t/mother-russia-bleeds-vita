@@ -13,17 +13,22 @@ using UnityEngine;
 //   -mrb-cpu-mhz <n>    the ARM clock to keep (PS Vita default 444; 0 leaves the power mode's). Only raised.
 //   -mrb-gpu-mhz <n>    the GPU core clock to keep (PS Vita default 222; 0 leaves the power mode's)
 //   -mrb-xbar-mhz <n>   the GPU crossbar clock to keep (default 0: left as it is)
-//   -mrb-clock off      no MrbClock at all: the plugin isn't loaded, no keeper thread, perf.txt's clock flags unread;
-//                       the clocks are the power mode's (or whatever an earlier app left: docs/perf.md)
+//   -mrb-clock off      PerfClock leaves the clocks alone: it doesn't load MrbClock, starts no keeper thread and reads
+//                       no perf.txt clock flags; the clocks are the power mode's (or whatever an earlier app left:
+//                       docs/perf.md). PerfThreads (-mrb-threads) still loads MrbClock for its own probes.
 // The same flags in ux0:data/MRB/perf.txt (read every 2 s while the game runs, as PerfLights' lights.txt) set the
 // clocks exactly, lower ones included, for A/B runs without a restart (tools/perf.py run --live).
 // Sleep and resume (docs/vita.md): the keeper makes no scePower call (and reads no perf.txt) while PowerWatch.Hold
 // says the app is paused, unfocused or less than -mrb-clock-settle seconds (default 5) past a resume, and a 2 s wait
 // that took much longer by the wall clock (a suspend) starts that wait itself. The system restores the clocks on its
 // own as it resumes; a hang of the whole console after a wake (2026-11-30) left the keeper's call there as the
-// suspect. A suspend can also freeze the keeper part way through a check (on 2026-11-30 it set the clocks 10 ms
-// before Unity's focus event, the system's 333/111/222/111 still in place), so each set first checks that its
-// check started under a second ago by the wall clock (Stale), and the perf.txt read comes before the checks.
+// suspect. Its own wake test is tighter than PowerWatch's: a 2 s wait more than KeeperGap (1 s) late counts. A
+// suspend can also freeze the keeper part way through a check (on 2026-11-30 it set the clocks 10 ms before Unity's
+// focus event, the system's 333/111/222/111 still in place), so each check is stamped with the time its wait ended,
+// before anything that can block (the Hold test, perf.txt's read), and each set first checks that the stamp is
+// under a second old by the wall clock (Stale). A suspend between that test and the system call itself can't be
+// ruled out from here. A check that throws (perf.txt unreadable while the card comes back) is skipped, logged once,
+// and the keeper goes on.
 // Lines: "keeper back after <s> s", "held (...)" once per hold, "check cut by a suspend", "reset" when it sets them.
 // Logs MRB_CLOCK lines at start and on each change.
 // Off the PS Vita: nothing.
@@ -55,7 +60,7 @@ namespace MrbCompat
             started = true;
             if (Platform.Value("-mrb-clock") == "off")
             {
-                Debug.Log("MRB_CLOCK off (-mrb-clock off): MrbClock not loaded, the clocks left to the system");
+                Debug.Log("MRB_CLOCK off (-mrb-clock off): no keeper, the clocks left to the system");
                 return;
             }
             arm = Mhz("-mrb-cpu-mhz", MaxArm);
@@ -157,19 +162,24 @@ namespace MrbCompat
             Debug.Log("MRB_CLOCK live (perf.txt): targets arm " + arm + " gpu " + gpu);
         }
 
+        // The keeper's 2 s wait this much late (by the wall clock) counts as a wake: Stale's limit. A false one costs
+        // a hold of -mrb-clock-settle seconds.
+        const double KeeperGap = 1.0;
+
         static void Keep()
         {
             DateTime last = DateTime.UtcNow;
-            bool held = false;
+            bool held = false, failing = false;
             while (true)
             {
                 Thread.Sleep(2000);
                 DateTime now = DateTime.UtcNow;
                 double gap = (now - last).TotalSeconds - 2.0;
                 last = now;
+                checkStarted = now.Ticks;
                 try
                 {
-                    if (gap >= PowerWatch.GapSeconds)
+                    if (gap >= KeeperGap)
                     {
                         PowerWatch.Resumed();
                         Debug.Log("MRB_CLOCK keeper back after " + gap.ToString("F1") + " s at " + Clock() + ": no scePower call for " +
@@ -186,16 +196,27 @@ namespace MrbCompat
                     if (held) Debug.Log("MRB_CLOCK hold over at " + Clock() + ", checking the clocks");
                     held = false;
                     Live();
-                    checkStarted = DateTime.UtcNow.Ticks;
-                    Apply(false);
+                    if (!Stale()) Apply(false);
                     if (Stale())
                     {
                         PowerWatch.Resumed();
                         Debug.Log("MRB_CLOCK check cut by a suspend at " + Clock() + ": no scePower call for " + PowerWatch.Settle.ToString("F0") + " s");
                         held = true;
                     }
+                    failing = false;
                 }
-                catch (Exception) { return; }
+                catch (Exception exception)
+                {
+                    // Skipped; the next pass tries again. A check that failed across a wake (the card not back yet)
+                    // starts a hold.
+                    if (Stale())
+                    {
+                        PowerWatch.Resumed();
+                        held = true;
+                    }
+                    if (!failing) Debug.Log("MRB_CLOCK check failed at " + Clock() + " (" + exception.GetType().Name + ": " + exception.Message + "); trying again every 2 s");
+                    failing = true;
+                }
             }
         }
 
