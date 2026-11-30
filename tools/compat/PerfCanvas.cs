@@ -30,6 +30,18 @@ namespace MrbCompat
             Canvas.willRenderCanvases += First;
         }
 
+        // The PC copy, whose player runs no RuntimeInitializeOnLoadMethod of MrbCompat (DiagFlags.Install calls this):
+        // uGUI's registry has registered by then, so First goes in front of it through the event's backing field.
+        public static void InstallLate()
+        {
+            if (on || Platform.Vita || Array.IndexOf(Platform.Args, "-mrb-canvas-time") < 0) return;
+            var field = typeof(Canvas).GetField("willRenderCanvases", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            if (field == null) return;
+            on = true;
+            field.SetValue(null, Delegate.Combine(new Canvas.WillRenderCanvases(First), (Delegate)field.GetValue(null)));
+            Late();
+        }
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Late()
         {
@@ -42,9 +54,56 @@ namespace MrbCompat
             host.AddComponent<PerfCanvas>();
         }
 
+        // The last frame's split, in ms, for MenuTest's per-press lines (-1 until -mrb-canvas-time has measured one).
+        public static float FrameRebuildMs = -1f, FrameAfterMs = -1f;
+        // And the uGUI rebuild queues' lengths at the start of that frame's rebuild (layout, graphic), and what was
+        // queued, grouped by path: only while Sample is on, which DiagMenuPress sets for the frames of a press it measures.
+        public static int FrameLayouts = -1, FrameGraphics = -1;
+        public static bool Sample;
+        public static string FrameSample;
+        static System.Reflection.FieldInfo layoutQueue, graphicQueue;
+        static System.Reflection.PropertyInfo countProperty, itemProperty;
+
         static void First()
         {
             first = clock.ElapsedTicks;
+            if (!Sample) return;
+            try
+            {
+                if (layoutQueue == null)
+                {
+                    var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                    layoutQueue = typeof(UnityEngine.UI.CanvasUpdateRegistry).GetField("m_LayoutRebuildQueue", flags);
+                    graphicQueue = typeof(UnityEngine.UI.CanvasUpdateRegistry).GetField("m_GraphicRebuildQueue", flags);
+                    countProperty = layoutQueue.FieldType.GetProperty("Count");
+                }
+                object registry = UnityEngine.UI.CanvasUpdateRegistry.instance;
+                object layouts = layoutQueue.GetValue(registry), graphics = graphicQueue.GetValue(registry);
+                FrameLayouts = (int)countProperty.GetValue(layouts, null);
+                FrameGraphics = (int)countProperty.GetValue(graphics, null);
+                var names = new System.Text.StringBuilder();
+                if (itemProperty == null) itemProperty = graphicQueue.FieldType.GetProperty("Item");
+                var counts = new System.Collections.Generic.Dictionary<string, int>();
+                for (int i = 0; i < FrameGraphics; i++)
+                {
+                    var e = itemProperty.GetValue(graphics, new object[] { i }) as UnityEngine.UI.ICanvasElement;
+                    Transform t = e != null ? e.transform : null;
+                    // Grouped by the path's second and third names under the root.
+                    string key = "?";
+                    if (t != null)
+                    {
+                        var path = new System.Collections.Generic.List<string>();
+                        for (Transform u = t; u != null; u = u.parent) path.Insert(0, u.name);
+                        key = string.Join("/", path.GetRange(0, Math.Min(3, path.Count)).ToArray()) + ":" + e.GetType().Name;
+                    }
+                    int c;
+                    counts.TryGetValue(key, out c);
+                    counts[key] = c + 1;
+                }
+                foreach (var kv in counts) names.Append(kv.Key).Append('=').Append(kv.Value).Append('|');
+                FrameSample = names.ToString();
+            }
+            catch (Exception) { Sample = false; }
         }
 
         static void Last()
@@ -52,6 +111,7 @@ namespace MrbCompat
             last = clock.ElapsedTicks;
             rebuildSum += last - first;
             lastFrame = Time.frameCount;
+            FrameRebuildMs = (float)((last - first) * 1000.0 / Stopwatch.Frequency);
         }
 
         static void PreCull(Camera camera)
@@ -59,7 +119,9 @@ namespace MrbCompat
             int frame = Time.frameCount;
             if (frame == preCullFrame || frame != lastFrame) return;
             preCullFrame = frame;
-            afterSum += clock.ElapsedTicks - last;
+            long after = clock.ElapsedTicks - last;
+            afterSum += after;
+            FrameAfterMs = (float)(after * 1000.0 / Stopwatch.Frequency);
             frames++;
         }
 

@@ -45,7 +45,8 @@ COMPAT.update({name: 'Scripts' for name in ('PerfGpu.cs', 'PerfGpuRes.cs', 'Perf
 COMPAT.update({name: 'Scripts' for name in ('PerfSpawn.cs', 'DiagShots.cs', 'PerfCost.cs', 'PerfGpuBerserkTest.cs', 'PerfSnow.cs', 'DiagFlags.cs',
                                           'PerfCache.cs', 'DiagHeartbeat.cs', 'DiagLevels.cs', 'MenuTest.cs', 'DiagAutoplay.cs', 'DiagCorpses.cs',
                                           'DiagPhases.cs', 'DiagPivot.cs', 'DiagScene.cs', 'DiagThrown.cs', 'PerfLoad.cs', 'Characters.cs',
-                                          'PerfLoadIo.cs', 'PerfLoadTable.cs', 'PerfLoadTimes.cs', 'DiagCinematics.cs')})
+                                          'PerfLoadIo.cs', 'PerfLoadTable.cs', 'PerfLoadTimes.cs', 'DiagCinematics.cs',
+                                          'DiagMenuPress.cs', 'PerfCanvas.cs')})
 GAME = (paths.game_player(paths.find_game()[0] or paths.STEAM_GAME) or paths.STEAM_GAME) / 'Mother Russia Bleeds_Data'
 # The game's RainDistortion particles (levels 6-1, 6-2, Survival 6) draw this texture with Custom/Distortion.
 RAIN_TEXTURE = ('sharedassets16.assets', 104)

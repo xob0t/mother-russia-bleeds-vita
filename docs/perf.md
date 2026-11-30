@@ -2087,3 +2087,54 @@ The user's playtest (build `mrb-vita-20261129-1209-92c4836f`, master b85feb4) dr
     - 37-45 ms at each probe (`-mrb-gpu-probe`'s `FindObjectsOfType`; the measurement's own);
     - 25-28 ms every other second, which matches the 2-s polls of `lights.txt`/`perf.txt` (PerfLights, PerfGpu, PerfCrowd, each a file read on the main thread).
   - **Next:** a run that stops the bot further into 3-2 (`-mrb-autoplay-stop <x>`), or the user's own args (`-mrb-heartbeat 1`) the next time they play it.
+
+## The achievements screen: a left/right press dropped the frame rate (2026-11-30)
+
+The user's playtest on the console: on the main menu's ACHIEVEMENTS, each left or right press made the fps drop.
+
+**What a press does.**
+- `Menu.Update` calls `SwitchAchievement(dir)`: it sets `transition` and plays a sound.
+- Then, every frame for a third of a second (`transition_speed` 3), `Menu.DoAchievementTransition` sets `Achievements/List`'s `anchoredPosition`, sliding all 33 achievements by one page of 1920 units.
+- Nothing is loaded, made or destroyed.
+- `BuildAchievementsList` makes the 33 items, six to a page, once when the screen opens. Each item has an Image, two Texts and a layout group.
+
+**The cause: a Pixel Perfect canvas.**
+- The `Achievements` canvas (Screen Space - Camera) has Pixel Perfect on.
+- On a pixel-perfect canvas, moving a RectTransform re-dirties every RectTransform under it (their pixel-snapped rects change): `OnRectTransformDimensionsChange` reaches every Graphic and layout group.
+- So in every frame of the slide uGUI rebuilt all 33 achievements: 66 Text meshes, 33 Images and the 33 layout groups. Only the two pages in view can show.
+- Measured with `-mrb-menu-press -mrb-canvas-time` (DiagMenuPress.cs; docs/diag.md): the frame's graphic rebuild queue held 99 of the list's elements plus the menu's ~27 animated ones, and the layout queue 33.
+- On the PC copy, with only the canvas's `pixelPerfect` turned off, a slide queues none of them and its frames cost what the screen does at rest.
+- MrbCompat's own changes don't add to it: the list's items have no Animator, so PerfMenu doesn't touch them, and the `pixelPerfect` test above removes the whole extra cost with everything else unchanged.
+
+**The change: `-mrb-ach-slide on|pages|game`** (PerfAchievements.cs; the rewriter's `HookAchievementPages` calls it at the end of `BuildAchievementsList` and `DoAchievementTransition`).
+- `pages`: only the items of the page shown are active, plus those of the page coming in while a slide runs. The others lie wholly off the screen whenever they are inactive.
+- `on` (the PS Vita's default): `pages`, and pixel snapping off on the whole Achievements canvas while a slide runs. That is the root canvas, so it also covers the screen's title, back panel and image and the two arrows, which inherit the setting. Snapping comes back in the slide's last frame, so a slide rebuilds the canvas twice (at its start and end) instead of in every frame.
+- `game`: as shipped (the default off the PS Vita).
+- **Visual cost:** for the third of a second of the slide nothing on the Achievements canvas is snapped to whole pixels: the moving achievements, and also the title, back panel, image and arrows, which stand still. That is a shift of under a pixel. At rest the screen is the game's.
+  - The PC copy's and Vita3K's screenshots at rest (`ach0`, after 5 rights, after 5 lefts) match `game` pixel for pixel, apart from the animated arrow.
+  - A Vita3K shot in the middle of a slide draws both pages whole.
+
+**Per press, from the press to 0.6 s after** (`MRB_PRESS` of build ee005c6d's tracer: the slowest frame, the average frame, and the average over the half second before; medians of 20-21 presses, alternating five rights and five lefts):
+
+| where | mode | longest frame ms | average frame ms | at rest ms | graphics / layouts rebuilt in the worst frame |
+|---|---|--:|--:|--:|--:|
+| PC copy, uncapped | game | 8.1 | 2.0 | 1.1 | 126 / 33 |
+| PC copy, uncapped | pages | 6.3 | 1.5 | 1.1 | 63 / 12 |
+| PC copy, uncapped | on | 5.9 | 1.1 | 1.1 | 64 / 13 |
+| Vita3K (instance 36) | game | 97.3 (86-139) | 66.7 (41-101) | 16.7 | 105 / 33 |
+| Vita3K (instance 36) | on | 30.2 (22-34) | 15.9 (15.7-16.1) | 16.7 | 25 / 13 |
+| console .151 (build ee005c6d, ARM 444) | game | 216 (211-238) | 206 (205-219) | 16.7 | 105 / 33 |
+| console .151 (build ee005c6d, ARM 444) | on | 60 (41-66; one 163) | 15.9 (15.6-20.1) | 16.7 | 25 / 13 |
+- **On the console** (2026-11-30, runs `work/ach/console/game` and `on`; `-mrb-difficulty 3 -mrb-fps-lock off -mrb-menu-press -mrb-canvas-time -mrb-heartbeat 1`, presses by vitacompanion):
+  - `game`: every frame of a slide took about 205 ms, so the third-of-a-second slide took about 1.6 s at 5 fps. The heartbeat's `MRB_HITCH` lines (frames over 100 ms) show 7-9 of them in each of the 20 presses, about 1.64 s in all per press. uGUI's rebuild was 182 ms of each.
+  - `on`: the slide's frames average 15.9 ms (60 fps) and its last frame (snapping back) takes 41-66 ms.
+  - 12 of the 20 presses had no frame over 100 ms. 8 had one of 100-113 ms at the press, the frame where the incoming page's six items are enabled and the shown ones rebuilt unsnapped. One frame of 163 ms in press 17 came mid-slide with uGUI at 0.5 ms, so not from the menu's UI.
+  - That first frame is missing from the table's `on` row: the tracer of that build started its window a frame after the press. `DiagMenuPress` now counts that frame and keeps the window open until the slide's last render.
+  - Opening the screen: 507 ms (`game`) and 338 ms (`on`) for the frame that builds the list.
+- Vita3K's times are its own, but it shows the same thing: `game` slides at about 15 fps, `on` holds 60 apart from one frame.
+- What `on` leaves are two frames a slide: its first, where up to 12 items rebuild (unsnapped, and the incoming page enabled), and its last, where snapping comes back and the shown page's 6 rebuild. A cheaper first frame would need the incoming page built ahead of time; not done.
+
+**How to run it.**
+- PC copy: `-mrb-vita-menus -mrb-menu-press -mrb-canvas-time -mrb-ach-slide <mode>` with MenuTest's `ach:1`/`ach:-1` steps (docs/menus.md), in a private copy made by `pc_test.py` and run through `tools/run_player.py`.
+- Vita3K: the same flags in `args.txt`, with `vita3k key` presses (Start, Down, Cross, then Right/Left 2.5 s apart).
+- The console: `vita.py do "press right; wait 150ms; release right"`.

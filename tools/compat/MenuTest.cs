@@ -19,6 +19,8 @@ using UnityEngine.UI;
 //                               confirm, cancel         the selected item's submit or cancel event
 //                               switch:<1|-1>  the selected option's right or left (the menu's SwitchOptions,
 //                                          as its Update calls it)
+//                               ach:<1|-1> the achievements screen's right or left page (the menu's
+//                                          SwitchAchievement and its arrows, as its Update does on a press)
 //                               pause      PauseMenu.Pause(1): the pause menu (over the main menu in the Menu
 //                                          scene); the next steps use its event system
 //                               shot:<name>  Application.CaptureScreenshot to <-mrb-shots dir>/<name>.png
@@ -132,6 +134,9 @@ namespace MrbCompat
                     options.GetType().GetMethod("SwitchOptions", BindingFlags.Instance | BindingFlags.NonPublic)
                            .Invoke(options, new object[] { Events().currentSelectedGameObject, int.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture) });
                     break;
+                case "ach":
+                    Achievement(Game("Menu"), int.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture));
+                    break;
                 case "pause":
                     MonoBehaviour pause = Game("PauseMenu");
                     pause.GetType().GetMethod("Pause").Invoke(pause, new object[] { 1 });
@@ -144,6 +149,18 @@ namespace MrbCompat
                     Debug.LogWarning("MRB_TEST unknown step " + step);
                     break;
             }
+        }
+
+        // Menu.Update's left/right on the achievements screen, from its transition check on.
+        static void Achievement(MonoBehaviour menu, int dir)
+        {
+            if ((int)Field(menu, "transition") != 0) return;
+            bool moved = (bool)menu.GetType().GetMethod("SwitchAchievement", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(menu, new object[] { dir });
+            if (!moved) return;
+            GameObject hide = (GameObject)Field(menu, dir > 0 ? "achievements_left_arrow" : "achievements_right_arrow");
+            GameObject select = (GameObject)Field(menu, dir > 0 ? "achievements_right_arrow" : "achievements_left_arrow");
+            hide.GetComponent<CanvasGroup>().alpha = 0f;
+            select.GetComponent<Animator>().SetTrigger("Select");
         }
 
         void Navigate(string direction)

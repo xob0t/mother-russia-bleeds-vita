@@ -219,6 +219,34 @@ partial class MrbRewriter
         return count;
     }
 
+    // PerfAchievements (-mrb-ach-slide): Menu.BuildAchievementsList ends with
+    //   PerfAchievements.Built(this.achievements, this.current_achievement_page);
+    // and Menu.DoAchievementTransition (each frame of a left/right page slide) with
+    //   PerfAchievements.Slide(this.achievements, this.current_achievement_page, this.transition);
+    static int HookAchievementPages(ModuleDefinition module)
+    {
+        TypeDefinition menu = GameType(module, "Menu");
+        if (menu == null) return 0;
+        Func<string, FieldDefinition> field = name => menu.Fields.Single(f => f.Name == name && !f.IsStatic);
+        FieldDefinition achievements = field("achievements"), page = field("current_achievement_page"), transition = field("transition");
+        MethodReference built = CompatMethod(module, "PerfAchievements", "Built"), slide = CompatMethod(module, "PerfAchievements", "Slide");
+        int count = BeforeRets(MenuMethod(menu, "BuildAchievementsList"), () => new[]
+        {
+            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, achievements),
+            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, page),
+            Instruction.Create(OpCodes.Call, built),
+        });
+        count += BeforeRets(MenuMethod(menu, "DoAchievementTransition"), () => new[]
+        {
+            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, achievements),
+            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, page),
+            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, transition),
+            Instruction.Create(OpCodes.Call, slide),
+        });
+        Count("perf Menu achievements pages", count);
+        return count;
+    }
+
     // PerfCorpse (-mrb-corpse-rest): Corpse.FixedUpdate starts with
     //   if (PerfCorpse.SkipStep(this, this.ejected, this.slide_speed, this.ground_body)) return;
     // and Corpse.LateUpdate with

@@ -55,6 +55,8 @@ namespace MrbCompat
             {
                 if (SharesSteamPrefs()) return;
                 if (!Platform.Vita) MenuTest.Install();  // -mrb-mute from the first frame, when the menus are skipped
+                DiagMenuPress.Install();  // -mrb-menu-press: its own flag, here for the PC copy
+                PerfCanvas.InstallLate();
                 string[] args = Platform.Args;
                 if (!Flags.Any(f => Array.IndexOf(args, f) >= 0)) return;
                 if (Has("-mrb-shots") && Number("-mrb-shots", -1f) <= 0f && Flags.Count(f => Array.IndexOf(args, f) >= 0) == 1)
