@@ -28,9 +28,10 @@ from __future__ import annotations
 import hashlib
 import itertools
 import re
+import shutil
 import struct
 import subprocess
-import tempfile
+import threading
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -44,7 +45,7 @@ from builder import unity
 VERSION = 201509030
 VERTEX, FRAGMENT = 25, 26  # ShaderGpuProgramType: PSP2 vertex and fragment programs
 CACHE = paths.WORK / 'builder' / 'shaders'
-CACHE_VERSION = 1
+CACHE_VERSION = 2  # 2: compiled at a path that depends only on the program (the GXP hashes it)
 JOBS = 4
 BELOW_NORMAL = 0x4000
 UPPER_TAGS = {'queue', 'ignoreprojector', 'lightmode', 'shadowsupport', 'forcenoshadowcasting', 'disablebatching',
@@ -331,48 +332,71 @@ def compile_program(text: str, stage: str, entry: str, target: int, keywords, in
         return gxp.read_bytes(), sdb.read_text(encoding='utf-8')
     CACHE.mkdir(parents=True, exist_ok=True)
     source = text
-    with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
-        for _ in range(16):
-            src = Path(tmp) / 'program.cg'
-            src.write_text(source, encoding='utf-8')
-            out, out_sdb = Path(tmp) / 'out.gxp', Path(tmp) / 'out.sdb.xml'
-            command = [
-                str(unity.PSP2CGC),
-                str(src),
-                '-profile',
-                profile,
-                '-entry',
-                entry,
-                '-fastmath',
-                '-o',
-                str(out),
-                '-xmlsdb',
-                str(out_sdb),
-                *(f'-D{d}' for d in defines),
-                f'-I{include_dir}',
-                f'-I{unity.CGINCLUDES}',
-            ]
-            r = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                errors='replace',
-                env=unity.environment(),
-                creationflags=BELOW_NORMAL,
-                check=False,
-            )
-            if r.returncode == 0 and out.exists():
-                break
-            # psp2cgc stops at a call two overloads fit equally; the editor's build of the same source gets the
-            # first one's program, which an explicit cast to its parameter types gives (LensDistortionBlur's
-            # Berserk pass: lerp(half2, float2, float)).
-            fixed = resolve_ambiguity(source, r.stdout + r.stderr)
-            if fixed is None or fixed == source:
-                raise RuntimeError(f'psp2cgc {stage} {entry} {keywords}: {r.stdout}{r.stderr}'[-3000:])
-            source = fixed
-        out.replace(gxp)
-        out_sdb.replace(sdb)
-    return gxp.read_bytes(), sdb.read_text(encoding='utf-8')
+    # psp2cgc writes a hash of the source file's path into the GXP: a path that depends only on the program (not on
+    # a random temporary name, nor on the include folder) gives the same bytes on every build and from either store.
+    name = hashlib.sha1(repr((text, stage, entry, defines)).encode()).hexdigest()[:16]
+    with _source_lock(name):
+        tmp = CACHE / 'src' / name
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True)
+        try:
+            gxp_bytes, sdb_text = _compile_in(tmp, source, stage, entry, profile, defines, include_dir)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    gxp.write_bytes(gxp_bytes)
+    sdb.write_text(sdb_text, encoding='utf-8')
+    return gxp_bytes, sdb_text
+
+
+_locks: dict = {}
+_locks_guard = threading.Lock()
+
+
+def _source_lock(name):
+    with _locks_guard:
+        return _locks.setdefault(name, threading.Lock())
+
+
+def _compile_in(tmp: Path, source, stage, entry, profile, defines, include_dir):
+    """psp2cgc on source in the folder tmp: (GXP bytes, SDB XML text)."""
+    src, out, out_sdb = tmp / 'program.cg', tmp / 'out.gxp', tmp / 'out.sdb.xml'
+    for _ in range(16):
+        src.write_text(source, encoding='utf-8')
+        command = [
+            str(unity.PSP2CGC),
+            str(src),
+            '-profile',
+            profile,
+            '-entry',
+            entry,
+            '-fastmath',
+            '-o',
+            str(out),
+            '-xmlsdb',
+            str(out_sdb),
+            *(f'-D{d}' for d in defines),
+            f'-I{include_dir}',
+            f'-I{unity.CGINCLUDES}',
+        ]
+        r = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            errors='replace',
+            env=unity.environment(),
+            creationflags=BELOW_NORMAL,
+            check=False,
+        )
+        if r.returncode == 0 and out.exists():
+            return out.read_bytes(), out_sdb.read_text(encoding='utf-8')
+        # psp2cgc stops at a call two overloads fit equally; the editor's build of the same source gets the first
+        # one's program, which an explicit cast to its parameter types gives (LensDistortionBlur's Berserk pass:
+        # lerp(half2, float2, float)).
+        fixed = resolve_ambiguity(source, r.stdout + r.stderr)
+        if fixed is None or fixed == source:
+            raise RuntimeError(f'psp2cgc {stage} {entry} {defines[4:]}: {r.stdout}{r.stderr}'[-3000:])
+        source = fixed
+    raise RuntimeError(f'psp2cgc {stage} {entry} {defines[4:]}: too many ambiguous calls')
 
 
 # ------------------------------------------------------------------ bindings
