@@ -219,7 +219,7 @@ partial class MrbRewriter
         return count;
     }
 
-    // PerfAchievements (-mrb-ach-pages): Menu.BuildAchievementsList ends with
+    // PerfAchievements (-mrb-ach-slide): Menu.BuildAchievementsList ends with
     //   PerfAchievements.Built(this.achievements, this.current_achievement_page);
     // and Menu.DoAchievementTransition (each frame of a left/right page slide) with
     //   PerfAchievements.Slide(this.achievements, this.current_achievement_page, this.transition);

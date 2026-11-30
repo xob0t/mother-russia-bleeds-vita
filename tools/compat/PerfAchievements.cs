@@ -3,14 +3,20 @@ using UnityEngine;
 // The main menu's achievements screen (docs/perf.md, "The achievements screen"). Menu.BuildAchievementsList makes
 // all 33 achievements at once under Achievements/List, six to a page, the pages 1920 units apart, and a left or
 // right press slides List by one page over a third of a second (Menu.DoAchievementTransition sets its
-// anchoredPosition every frame). Moving a RectTransform sends OnRectTransformDimensionsChange to everything under
-// it, so in every frame of the slide uGUI rebuilt all 33 achievements: 66 Texts and 33 Images re-made their
-// meshes and the 33 Texts' layout groups ran again, though only the two pages in view can show.
-//   -mrb-ach-pages on|game
-//        on (the PS Vita's default): only the achievements of the page shown are active, and of the page coming in
-//           while a slide runs; the others are inactive, so a move neither reaches them nor batches them. They lie
-//           wholly off the screen whenever they are inactive, so nothing on the screen changes.
-//        game: as the game has it (the default off the PS Vita; `on` there too, to compare).
+// anchoredPosition every frame). The Achievements canvas is Pixel Perfect, so moving List sends
+// OnRectTransformDimensionsChange to every RectTransform under it (their pixel-snapped rects change): in every
+// frame of the slide uGUI rebuilt all 33 achievements, 66 Texts' and 33 Images' meshes and the 33 Texts' layout
+// groups, though only the two pages in view can show.
+//   -mrb-ach-slide on|pages|game
+//        pages: only the achievements of the page shown are active, and of the page coming in while a slide runs.
+//               The others are inactive, so a move neither reaches them nor batches them. They lie wholly off the
+//               screen whenever they are inactive, so nothing on the screen changes.
+//        on (the PS Vita's default): pages, and the canvas's pixel snapping is off while a slide runs, so the
+//               moves rebuild nothing. Its cost: during the third of a second of the slide the achievements are
+//               drawn where they are, not snapped to whole pixels (a shift of under a pixel); snapping comes back
+//               in the slide's last frame. Switching it off and on rebuilds the canvas once each, instead of in
+//               every frame.
+//        game: as the game has it (the default off the PS Vita; the other modes work there too, to compare).
 // The rewriter (PerfPasses.cs, HookAchievementPages) calls Built at the end of BuildAchievementsList and Slide at
 // the end of DoAchievementTransition, with the menu's achievements object, page and transition.
 namespace MrbCompat
@@ -19,28 +25,31 @@ namespace MrbCompat
     {
         const float PageWidth = 1920f;  // DoAchievementTransition's step and BuildAchievementsList's page offset
 
-        static int mode = -1;
+        static int mode = -1;  // 0 game, 1 pages, 2 on
         static Transform list;
         static int shownPage = int.MinValue, shownNext = int.MinValue;
+        static Canvas unsnapped;  // the canvas whose pixel snapping this turned off, until it turns it back on
 
-        static bool On
+        static int Mode
         {
             get
             {
                 if (mode < 0)
                 {
-                    string value = Platform.Value("-mrb-ach-pages") ?? (Platform.Vita ? "on" : "game");
-                    mode = value == "game" ? 0 : 1;
-                    if (mode == 1) Debug.Log("MRB_ACH pages: only the achievements in view are active (-mrb-ach-pages on)");
+                    string value = Platform.Value("-mrb-ach-slide") ?? (Platform.Vita ? "on" : "game");
+                    mode = value == "game" ? 0 : value == "pages" ? 1 : 2;
+                    if (mode > 0) Debug.Log("MRB_ACH slide " + (mode == 1 ? "pages" : "on") + ": only the achievements in view active" +
+                                            (mode == 2 ? ", no pixel snapping while a page slides" : ""));
                 }
-                return mode == 1;
+                return mode;
             }
         }
 
         // The end of Menu.BuildAchievementsList: new items (the old ones are destroyed at the end of the frame).
         public static void Built(GameObject achievements, int page)
         {
-            if (!On || achievements == null) return;
+            if (Mode == 0 || achievements == null) return;
+            Snap();
             list = null;
             shownPage = shownNext = int.MinValue;
             Show(achievements, page, page);
@@ -50,8 +59,26 @@ namespace MrbCompat
         // and 0 in its last frame, where page is already the new one.
         public static void Slide(GameObject achievements, int page, int transition)
         {
-            if (!On || achievements == null) return;
+            if (Mode == 0 || achievements == null) return;
             Show(achievements, page, page + transition);
+            if (Mode != 2) return;
+            if (transition == 0)
+            {
+                Snap();
+                return;
+            }
+            if (unsnapped != null) return;
+            Canvas canvas = achievements.GetComponent<Canvas>();
+            if (canvas == null || !canvas.pixelPerfect) return;
+            canvas.pixelPerfect = false;
+            unsnapped = canvas;
+        }
+
+        static void Snap()
+        {
+            if ((object)unsnapped == null) return;
+            if (unsnapped != null) unsnapped.pixelPerfect = true;
+            unsnapped = null;
         }
 
         static void Show(GameObject achievements, int page, int next)
