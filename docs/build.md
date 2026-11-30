@@ -132,12 +132,13 @@ On green ([diag.md](diag.md), "A sweep in Vita3K"):
 scp builds/mrb-vita-<...>.vpk green:/opt/vita3k/apps/mrb-vita.vpk
 ssh green 'rm -rf /opt/vita3k/data/Vita3K/ux0/app/MRBV00001'        # the old install, so no stale file stays
 ssh green 'vita3k -n 31 shot /opt/vita3k/apps/mrb-vita.vpk 240 1'   # installs, then runs
-ssh green 'du -sb /opt/vita3k/data/Vita3K/ux0/app/MRBV00001; unzip -l /opt/vita3k/apps/mrb-vita.vpk | tail -1'
+ssh green 'find /opt/vita3k/data/Vita3K/ux0/app/MRBV00001 -type f -printf "%s\n" | awk "{s+=\$1} END {print s}"'
+python -c "import zipfile; print(sum(i.file_size for i in zipfile.ZipFile('builds/mrb-vita-<...>.vpk').infolist()))"
 ssh green 'cd /opt/vita3k/data/Vita3K/ux0/app/MRBV00001/Media/Modules && ln -sf il2CppAssemblies.suprx Il2CppAssemblies.suprx'
 ssh green 'VITA3K_IMG=vita3k-headless-rw vita3k -n 31 shot MRBV00001 60 4'
 ```
 
-Remove the old app folder first. Give the install run a few minutes: a short run can stop the install part-way and leave files cut short. Then compare the installed size (`du -sb`) with the VPK's unpacked size (`unzip -l`'s total): they should be within a few KB (the folders' own sizes). If they aren't, install again.
+Remove the old app folder first. Give the install run a few minutes: a short run can stop the install part-way and leave files cut short. Then compare the installed files' total size (the `find` line) with the VPK's unpacked size (the `python` line): they must be equal. If they aren't, remove the folder and install again.
 
 ## When something fails
 

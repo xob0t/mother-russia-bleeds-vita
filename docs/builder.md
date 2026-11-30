@@ -65,19 +65,21 @@ What they showed for master 04ff2ae (`mrb-vita-20261130-0823-f316e766.vpk`):
 - **Audio.** FSBTool's banks are byte-identical to the editor's.
 - **Shaders.** 460 of 464 programs are identical, but for psp2cgc's 4-byte hash of the source file's name; 101 of 103 texts are identical but for the program IDs.
 - **Preload lists.** The levels' lists come out within a few entries of the editor's.
+- **UI events.** The builder's `methods_pointedto_by_uievents.xml` lists every method the editor's does, and also PauseMenu's (Resume, RestartLevel, ReturnToMenu, LoadLastCheckpoint) and two more of Menu's. Those are events in the levels' pause menus. Keeping more methods only stops the stripper removing them.
+- **Characters in ResourceManager.** The editor moves the eight prefabs into `resources.assets` and lists 283 of their objects as `mrbplayers/...` entries. The builder leaves them where the game has them, lists each prefab once, and adds dependency lists for 2,421 of their objects (above). In Vita3K, Level 1-1's character load matched the editor's build: from the preload to the level's start 4.3 s (builder) against 4.2 s (editor), the prefab ready in 28 ms against 23 ms.
 
-The VPKs have the same 212 files. The builder's is 3 MB bigger: the characters' prefabs stay in the `sharedassets` files, where the editor moves them into `resources.assets`.
+The VPKs have the same 212 files. The builder's is about 3 MB bigger, because the characters' prefabs stay in the `sharedassets` files.
 
-The builder is deterministic: two Steam builds of the same commit, an hour apart, gave the same VPK (sha256 `ffaf337a...`).
+The builder is deterministic. Steam builds at 538e2ad and d714511, two commits that changed only docs and setup, gave the same VPK (sha256 `ffaf337a...`). At 22bb680, GOG's build compiled its shaders afresh (its shaders folder missed the cache), and every shader file came out byte-identical to the Steam build's.
 
 ## GOG against Steam
 
-At d714511, a GOG build and a Steam build have the same 212 file names, except one pair (below). 155 files are identical. The 55 that differ follow the games' own differences:
+At 22bb680, a GOG build and a Steam build have the same 212 file names, except one pair (below). 155 files are identical. The 55 that differ follow the games' own differences:
 - the code (`il2CppAssemblies.suprx`, `global-metadata.dat`, `SymbolMap`), because GOG's Assembly-CSharp differs in 9 methods;
 - the 49 levels and `globalgamemanagers`, because GOG's differ;
 - `sharedassets47` and `sharedassets48`, because GOG swaps the Credits and Loading scenes. Steam's 47 is GOG's 48, byte for byte. Steam's 48 is GOG's 47, except for the name of its `.resS` file inside it.
 
-In Vita3K both play Level 1-1 with the bot (`-mrb-autoplay`) at a median 60 fps with no exceptions, and both look the same in Level 3-1.
+In Vita3K both play Level 1-1 with the bot (`-mrb-autoplay`) at a median 60 fps with no exceptions, as the editor's build does. In Level 3-1 they look the same at the same moment.
 
 ## What the editor still does that the builder doesn't
 
