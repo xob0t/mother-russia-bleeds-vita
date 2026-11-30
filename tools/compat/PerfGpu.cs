@@ -13,7 +13,7 @@ using UnityEngine;
 //        while its settings are neutral (Brightness 0, Contrast 0, Gamma 1: the GAMMA option at 100). Then its
 //        OnRenderImage is a plain copy, and having it on makes the camera draw into a render texture and copy that to
 //        the screen. Re-enabled within 0.25 s when the option moves off 100. The picture is the same.
-//   -mrb-gpu-berserk game|merged|lite|tint|off    (PerfGpuBerserk.cs; PS Vita default merged)
+//   -mrb-gpu-berserk game|merged|lite|tint|off    (PerfGpuBerserk.cs; PS Vita default tint)
 //        Berserk's GlitchEffect + ColorCorrectionRamp + LensDistortionBlur as one pass: merged (3 blur taps), lite (no
 //        blur, one tap), game (the game's three passes); tint: none of them, one multiplying quad over the frame instead
 //        (-mrb-gpu-berserk-tint r,g,b, default 0.99,0.76,0.79); off: none (measuring)
@@ -109,8 +109,9 @@ namespace MrbCompat
                 // bcg auto: build 19's version left the effect off in the menu after GAMMA 100 -> 101 -> 100 -> 99;
                 // the stateless rework passed that exact sequence in Vita3K on build 20 (docs/gpu.md). About 2 ms a frame.
                 s.bcg = "auto";
-                // Berserk's three camera effects as one pass (PerfGpuBerserk.cs, docs/gpu.md).
-                s.berserk = "merged";
+                // Berserk's three camera effects replaced by one multiplying quad (PerfGpuBerserk.cs; docs/perf.md, Berserk):
+                // the owner's choice on 2026-11-30 (59.5 fps in 3-2's Berserk against 41.5 with merged).
+                s.berserk = "tint";
                 // Delirium's Grayscale and Wiggle as one pass, the wave per vertex (PerfGpuDelirium.cs): 5-3 was a flat
                 // 30 fps on the Wiggle pass alone (docs/perf.md, "Level 5-3's Delirium").
                 s.delirium = "merged";

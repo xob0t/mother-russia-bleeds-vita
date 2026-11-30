@@ -54,7 +54,7 @@ namespace MrbCompat
         static FieldInfo grayRed, grayGreen, grayBlue, grayAmount;
         static FieldInfo bcgBrightness, bcgContrast, bcgCoeff, bcgGamma;
         static bool looked;
-        static readonly HashSet<string> skipped = new HashSet<string>();
+        static readonly HashSet<Type> skipped = new HashSet<Type>();  // the types a fallback was logged for
 
         class Taken
         {
@@ -152,9 +152,7 @@ namespace MrbCompat
             return effect;
         }
 
-        // An enabled image effect after Wiggle (or after Grayscale, when that is on) in the camera's order: the merged
-        // pass, which runs last, would change the order. Null when there is none. BrightnessContrastGamma after them is
-        // taken into the pass instead (t.bcgOn).
+        // Whether a comes before b among the behaviours (b missing: yes).
         static bool Before(MonoBehaviour[] behaviours, MonoBehaviour a, MonoBehaviour b)
         {
             int ia = Array.IndexOf(behaviours, a), ib = Array.IndexOf(behaviours, b);
@@ -175,6 +173,9 @@ namespace MrbCompat
             return wiggle != null && wiggle.enabled;
         }
 
+        // An enabled image effect after Wiggle (or after Grayscale, when that is on) in the camera's order: the merged
+        // pass, which runs last, would change the order. Null when there is none. BrightnessContrastGamma after them is
+        // taken into the pass instead (t.bcgOn).
         static Behaviour After(Taken t)
         {
             // The camera's behaviours, read again once a second (components are added at run time: this pass, Berserk's).
@@ -231,7 +232,7 @@ namespace MrbCompat
                 Behaviour after = After(t);
                 if (after != null)
                 {
-                    if (skipped.Add(after.GetType().Name))
+                    if (skipped.Add(after.GetType()))
                         Debug.Log("MRB_GPU delirium: " + after.GetType().Name + " is on after Wiggle on " + camera.name + "; the game's passes while it is");
                     return;
                 }

@@ -7,9 +7,10 @@ using UnityEngine;
 // pass, or none.
 // CameraZoom.ActiveBerserk turns on three image effects on the main camera, each a full-screen pass with its own render
 // texture: GlitchEffect (a flickering red/blue shift), ColorCorrectionRamp (the colour ramp FxColorRamp) and Colorful's
-// LensDistortionBlur (a radial zoom blur of 8 taps, its Distortion swinging between 0 and -0.2). merged (the PS Vita's
-// default) draws all three as one pass: 3 blur taps instead of 8, the glitch's shifted red/blue from one more tap, then
-// the ramp. lite: one tap (the zoom without the blur). game: the game's three passes.
+// LensDistortionBlur (a radial zoom blur of 8 taps, its Distortion swinging between 0 and -0.2). tint (the PS Vita's
+// default, the owner's choice on 2026-11-30) draws none of them, below. merged draws all three as one pass: 3 blur taps
+// instead of 8, the glitch's shifted red/blue from one more tap, then the ramp. lite: one tap (the zoom without the blur).
+// game: the game's three passes.
 // How: just before the camera culls (Camera.onPreCull), while the game has both ColorCorrectionRamp and
 // LensDistortionBlur enabled (Berserk), the three are disabled for that render and this component, added to the camera,
 // draws the merged pass; at the end of the frame (WaitForEndOfFrame, after every camera and its image effects) the
@@ -21,8 +22,12 @@ using UnityEngine;
 // GlitchEffect's per-frame random
 // parameters are computed here as its OnRenderImage would (it doesn't run), on the game's clock. The materials are made once
 // and destroyed with the component; the ramp is the game's texture, and the render textures are Unity's image-effect chain.
-// While BrightnessContrastGamma (changing the picture) or AnalogTV is on, merged and lite keep the game's passes: the merged
-// pass, added last to the camera, would run after them, where the game's ramp and glitch run before.
+// The pass component is added at the camera's first render (in every mode), after the game's own effects and before
+// PerfGpuDelirium's (added at its first take-over), so the merged pass runs where the lens blur would. merged and lite
+// keep the game's passes while another image effect between the ramp and the lens blur is on (Foreign: Levels, Colorful's
+// Glitch, RGBSplit, a picture-changing BrightnessContrastGamma, AnalogTV), which would see the ramp too late; Delirium's
+// Grayscale and Wiggle don't count while it takes them over (its pass then runs after this one), unless its pass came
+// first on the camera.
 // The game's own LensDistortionBlur blits with pass 0 (rewriter PerfGpuPasses.cs, PinLensBlurPass): it called Blit without a
 // pass index, which draws every pass of the shader, the two appended ones too.
 // tint: none of the three is drawn, so the camera draws straight to its target as without Berserk (no render texture,
@@ -205,6 +210,7 @@ namespace MrbCompat
                 t.camera.GetComponents(t.behaviours);
             }
             int from = -1;
+            bool delirium = false;
             for (int i = 0; i < t.behaviours.Count; i++)
             {
                 MonoBehaviour b = t.behaviours[i];
@@ -222,9 +228,22 @@ namespace MrbCompat
                     continue;
                 }
                 if (b is PerfGpuDelirium) continue;
-                if (PerfGpuDelirium.TakesOver(b)) continue;
-                return b.GetType().Name;
+                if (PerfGpuDelirium.TakesOver(b))
+                {
+                    delirium = true;
+                    continue;
+                }
+                return NameOf(b.GetType());
             }
+            // Delirium's pass draws after this one only if it comes later on the camera. One that came first (its camera
+            // rendered without this pass, or a pass made again) would draw the grayscale before the ramp.
+            if (delirium)
+                for (int i = 0; i < t.behaviours.Count; i++)
+                {
+                    MonoBehaviour b = t.behaviours[i];
+                    if (ReferenceEquals(b, t.pass)) break;
+                    if (b is PerfGpuDelirium) return "PerfGpuDelirium (its pass before this one)";
+                }
             // AnalogTV sits after the lens blur in some scenes' order and before it in others; the CRT lines would get the
             // grade either way.
             if (t.analog != null && t.analog.enabled) return "AnalogTV";
@@ -251,6 +270,16 @@ namespace MrbCompat
             }
         }
 
+        // A type's name, made once (Type.Name makes a string each call).
+        static readonly Dictionary<Type, string> names = new Dictionary<Type, string>();
+
+        static string NameOf(Type type)
+        {
+            string name;
+            if (!names.TryGetValue(type, out name)) names[type] = name = type.Name;
+            return name;
+        }
+
         internal static bool IsLens(Behaviour b)
         {
             return b != null && lensType != null && b.GetType() == lensType;
@@ -259,7 +288,6 @@ namespace MrbCompat
         static void PreCull(Camera camera)
         {
             if (depthAuto) Depth(camera);
-            if (mode == "game") return;
             Taken t = null;
             try
             {
@@ -268,12 +296,14 @@ namespace MrbCompat
                 t = For(camera);
                 if (t.lens != null && t.pass == null)
                 {
-                    // Added (disabled) at the camera's first render, not at the first Berserk, so code that caches the
-                    // camera's components (PR #28's PerfGpuDelirium, 60 frames) sees it from the scene's start.
+                    // Added (disabled) at the camera's first render, in every mode (game too, so a switch to merged later
+                    // still finds it before PerfGpuDelirium's pass), not at the first Berserk: code that caches the camera's
+                    // components (PerfGpuDelirium, 60 frames) sees it from the scene's start.
                     t.pass = camera.gameObject.AddComponent<PerfGpuBerserk>();
                     t.pass.hideFlags = HideFlags.HideAndDontSave;
                     t.pass.enabled = false;
                 }
+                if (mode == "game") return;
                 if (t.ramp == null || t.lens == null || !t.ramp.enabled || !t.lens.enabled) return;
                 Shader shader = lensShader.GetValue(t.lens) as Shader;
                 if (shader == null) return;
