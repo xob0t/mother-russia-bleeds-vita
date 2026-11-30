@@ -8,18 +8,22 @@ using Debug = UnityEngine.Debug;
 
 // -mrb-menu-press: frame times around each left/right press in the main menu's paged screens (docs/perf.md,
 // "The achievements screen"). The Menu's Update starts a page change by setting its field `transition` to -1 or 1
-// (SwitchAchievement, SwitchGameMode, the level select, the leaderboards); this watches that field and, from the
-// frame before it changes to Window seconds after, logs one line per press:
-//   MRB_PRESS n= on=<the selected object> dir= page=<achievement page before the press> frames= max=<ms>
-//             avg=<ms> first=<the press frame's ms> before=<average ms over the half second before>
-//             rebuild_max= after_max=<-mrb-canvas-time's split of the slowest frame, ms; -1 without it>
+// (SwitchAchievement, SwitchGameMode, the level select, the leaderboards) and ends it by setting it back to 0; this
+// watches that field and logs one line per press, over the frames from the one where it changes (whichever of the
+// Menu's Update and this one runs first, the press's own work and its first render are in) to Tail frames after it
+// is 0 again (the last frame's render), at most Cap seconds:
+//   MRB_PRESS n= on=<the selected object> dir= page=<achievement page before the press> frames= ms=<the window's
+//             length> max=<ms> avg=<ms> first=<the window's first two frames, ms> before=<average ms over the half
+//             second before> rebuild_max= after_max=<-mrb-canvas-time's split of the slowest frame, ms; -1 without
+//             it> layouts_max= graphics_max= graphics=<the most uGUI layout and graphic rebuilds queued in one frame>
 // Frame times are wall-clock between this object's Updates, as the heartbeat's. Works with real presses (Vita3K's
 // key, vitacompanion's press) and with MenuTest's ach:<dir> step on the PC copy. Nothing runs without the flag.
 namespace MrbCompat
 {
     public class DiagMenuPress : MonoBehaviour
     {
-        const float Window = 0.6f;
+        const float Cap = 3f;
+        const int Tail = 2;
         const BindingFlags Fields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
         static bool installed;
@@ -36,8 +40,8 @@ namespace MrbCompat
 
         // The press being measured.
         bool open;
-        float openUntil, maxMs, sumMs, firstMs, beforeMs, rebuildMax, afterMax;
-        int frames, presses, dir, page, layoutsMax, graphicsMax;
+        float openAt, maxMs, sumMs, firstMs, beforeMs, rebuildMax, afterMax;
+        int frames, presses, dir, page, layoutsMax, graphicsMax, tail;
         string sample;
         string on;
 
@@ -65,14 +69,13 @@ namespace MrbCompat
             ringAt[ringNext] = t;
             ringNext = (ringNext + 1) % ring.Length;
 
-            if (open) Add(ms, t);
-
             string active = SceneManager.GetActiveScene().name;
             if (active != scene)
             {
                 scene = active;
                 menu = null;
                 lastTransition = 0;
+                open = false;
             }
             if (scene != "Menu") return;
             if (menu == null && !Find()) return;
@@ -80,6 +83,10 @@ namespace MrbCompat
             int transition = (int)transitionField.GetValue(menu);
             if (transition != 0 && lastTransition == 0 && !open) Begin(transition, t);
             lastTransition = transition;
+            if (!open) return;
+            Add(ms);
+            if (transition == 0) tail++;
+            if (tail > Tail || t - openAt > Cap) End(t);
         }
 
         bool Find()
@@ -107,12 +114,12 @@ namespace MrbCompat
             EventSystem events = eventsField != null ? eventsField.GetValue(menu) as EventSystem : null;
             GameObject selected = events != null ? events.currentSelectedGameObject : null;
             on = selected != null ? selected.name : "(nothing)";
-            openUntil = t + Window;
-            frames = 0;
+            openAt = t;
+            frames = tail = 0;
             maxMs = sumMs = rebuildMax = afterMax = 0f;
             layoutsMax = graphicsMax = -1;
             sample = "";
-            firstMs = -1f;
+            firstMs = 0f;
             // The half second before this frame (this frame's own time is in the ring's last slot).
             float sum = 0f;
             int n = 0;
@@ -126,11 +133,11 @@ namespace MrbCompat
             beforeMs = n > 0 ? sum / n : -1f;
         }
 
-        // ms is the frame that ended at this Update: the press frame's own work shows in the next one.
-        void Add(float ms, float t)
+        // ms is the frame that ended at this Update.
+        void Add(float ms)
         {
             frames++;
-            if (firstMs < 0f) firstMs = ms;
+            if (frames <= 2) firstMs = Math.Max(firstMs, ms);
             sumMs += ms;
             if (PerfCanvas.FrameGraphics > graphicsMax)
             {
@@ -144,12 +151,15 @@ namespace MrbCompat
                 rebuildMax = PerfCanvas.FrameRebuildMs;
                 afterMax = PerfCanvas.FrameAfterMs;
             }
-            if (t < openUntil) return;
+        }
+
+        void End(float t)
+        {
             open = false;
             Debug.Log("MRB_PRESS n=" + presses + " on=" + on + " dir=" + dir + " page=" + page + " frames=" + frames +
-                      " max=" + DiagFlags.F(maxMs, 1) + " avg=" + DiagFlags.F(sumMs / frames, 1) + " first=" + DiagFlags.F(firstMs, 1) +
-                      " before=" + DiagFlags.F(beforeMs, 1) + " rebuild_max=" + DiagFlags.F(rebuildMax, 1) + " after_max=" + DiagFlags.F(afterMax, 1) +
-                      " layouts_max=" + layoutsMax + " graphics_max=" + graphicsMax + " graphics=" + sample);
+                      " ms=" + DiagFlags.F((t - openAt) * 1000f, 0) + " max=" + DiagFlags.F(maxMs, 1) + " avg=" + DiagFlags.F(sumMs / frames, 1) +
+                      " first=" + DiagFlags.F(firstMs, 1) + " before=" + DiagFlags.F(beforeMs, 1) + " rebuild_max=" + DiagFlags.F(rebuildMax, 1) +
+                      " after_max=" + DiagFlags.F(afterMax, 1) + " layouts_max=" + layoutsMax + " graphics_max=" + graphicsMax + " graphics=" + sample);
         }
     }
 }

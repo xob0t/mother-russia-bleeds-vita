@@ -96,6 +96,7 @@ No input reaches the PC's desktop.
 `tools/compat/MenuTest.cs` drives the menus from inside the game, and only off the PS Vita: `-mrb-menu-script "wait:15,start,down,confirm,shot:options,..."` and `-mrb-shots <dir>` (`Application.CaptureScreenshot`).
 Each step is logged as MRB_TEST with the item it selected.
 `switch:1` and `switch:-1` are the selected option's right and left (the menu's `SwitchOptions`).
+`ach:1` and `ach:-1` are the achievements screen's right and left page (the menu's `SwitchAchievement` and its arrows, as a press does).
 The PC game keeps PlayerPrefs in the registry. A copy made by `pc_test.py` since 2026-11-30 has its own key, `HKCU\Software\MRB PC Test Copy\Mother Russia Bleeds`, not the Steam game's `Le Cartel Studio` one (docs/diag.md, "On the PC copy"), so a test that changes the 30 FPS LOCK leaves `mrb_fps_lock_h3019664886` only there.
 The PC player runs no `RuntimeInitializeOnLoadMethod` of MrbCompat (it isn't one of the build's assemblies), so `Menus.MainMenu` and `PauseMenu` start the test driver.
 The PC player writes its log to `Mother Russia Bleeds_Data/output_log.txt`, not to run_player's log.
