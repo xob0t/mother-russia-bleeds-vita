@@ -56,8 +56,8 @@ namespace MrbCompat
 
         // The last frame's split, in ms, for MenuTest's per-press lines (-1 until -mrb-canvas-time has measured one).
         public static float FrameRebuildMs = -1f, FrameAfterMs = -1f;
-        // And the uGUI rebuild queues' lengths at the start of that frame's rebuild (layout, graphic), and a sample of
-        // what was queued (DiagMenuPress asks for it).
+        // And the uGUI rebuild queues' lengths at the start of that frame's rebuild (layout, graphic), and what was
+        // queued, grouped by path: only while Sample is on, which DiagMenuPress sets for the frames of a press it measures.
         public static int FrameLayouts = -1, FrameGraphics = -1;
         public static bool Sample;
         public static string FrameSample;

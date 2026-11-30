@@ -28,7 +28,7 @@ import paths  # noqa: E402
 OUT = paths.LOCAL_WORK / 'native' / 'clock'  # built from this checkout's sources (tools/paths.py)
 SDK = Path(os.environ.get('SCE_PSP2_SDK_DIR') or r'C:\vitasdk\sdk')
 BIN = SDK / 'host_tools' / 'build' / 'bin'
-MODULES = Path(os.environ['LOCALAPPDATA']) / 'Unity' / 'Editors' / '5.3.6p5' / 'Editor' / 'Data' / 'PlaybackEngines' / 'PSP2Player' / 'Data' / 'Modules'
+MODULES = paths.unity_data() / 'PlaybackEngines' / 'PSP2Player' / 'Data' / 'Modules'
 SOURCES = [HERE / 'clock.c', HERE / 'prof.c']
 NAME = 'MrbClock'
 OUTPUTS = [f'{NAME}.suprx', f'{NAME}.suprx.b.suprx']

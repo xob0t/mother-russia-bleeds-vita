@@ -36,7 +36,8 @@ namespace MrbCompat
         MonoBehaviour menu;
         FieldInfo transitionField, pageField, eventsField;
         int lastTransition;
-        string scene;
+        int sceneIndex = -2;  // the active scene's build index: no string a frame
+        bool inMenu;
 
         // The press being measured.
         bool open;
@@ -55,7 +56,6 @@ namespace MrbCompat
             host.hideFlags = HideFlags.HideAndDontSave;
             DontDestroyOnLoad(host);
             host.AddComponent<DiagMenuPress>();
-            PerfCanvas.Sample = true;
             Debug.Log("MRB_PRESS tracing the menu's left/right page changes");
         }
 
@@ -69,15 +69,17 @@ namespace MrbCompat
             ringAt[ringNext] = t;
             ringNext = (ringNext + 1) % ring.Length;
 
-            string active = SceneManager.GetActiveScene().name;
-            if (active != scene)
+            int active = SceneManager.GetActiveScene().buildIndex;
+            if (active != sceneIndex)
             {
-                scene = active;
+                sceneIndex = active;
+                inMenu = SceneManager.GetActiveScene().name == "Menu";
                 menu = null;
                 lastTransition = 0;
                 open = false;
+                PerfCanvas.Sample = false;
             }
-            if (scene != "Menu") return;
+            if (!inMenu) return;
             if (menu == null && !Find()) return;
 
             int transition = (int)transitionField.GetValue(menu);
@@ -109,6 +111,10 @@ namespace MrbCompat
         {
             open = true;
             presses++;
+            // PerfCanvas samples uGUI's rebuild queues only while a press is measured.
+            PerfCanvas.FrameLayouts = PerfCanvas.FrameGraphics = -1;
+            PerfCanvas.FrameSample = "";
+            PerfCanvas.Sample = true;
             dir = direction;
             page = pageField != null ? (int)pageField.GetValue(menu) : -1;
             EventSystem events = eventsField != null ? eventsField.GetValue(menu) as EventSystem : null;
@@ -156,6 +162,7 @@ namespace MrbCompat
         void End(float t)
         {
             open = false;
+            PerfCanvas.Sample = false;
             Debug.Log("MRB_PRESS n=" + presses + " on=" + on + " dir=" + dir + " page=" + page + " frames=" + frames +
                       " ms=" + DiagFlags.F((t - openAt) * 1000f, 0) + " max=" + DiagFlags.F(maxMs, 1) + " avg=" + DiagFlags.F(sumMs / frames, 1) +
                       " first=" + DiagFlags.F(firstMs, 1) + " before=" + DiagFlags.F(beforeMs, 1) + " rebuild_max=" + DiagFlags.F(rebuildMax, 1) +

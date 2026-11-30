@@ -25,7 +25,7 @@ sys.path.insert(0, str(HERE))
 import assembly_names  # noqa: E402
 import paths  # noqa: E402
 
-EDITOR = Path(os.environ['LOCALAPPDATA']) / 'Unity' / 'Editors' / '5.3.6p5' / 'Editor' / 'Data'
+EDITOR = paths.unity_data()  # Unity's files: extracted by tools/setup.py, or an installed editor's
 MONO = EDITOR / 'Mono'
 CLASS_LIBRARIES = MONO / 'lib' / 'mono' / '2.0'
 EDITOR_ENGINE = EDITOR / 'Managed' / 'UnityEngine.dll'
@@ -116,20 +116,39 @@ def reproducible_assembly(path: Path):
 def compile_compat_reproducibly(out: Path):
     """compile_compat, made reproducible; out is rewritten only when its bytes change, so its time stamp stays too.
     The compile goes to a folder of its own under out's name: gmcs names the assembly after its file."""
-    fresh = out.parent / 'compat.new' / out.name
+    fresh = out.parent / f'compat.new.{os.getpid()}' / out.name  # this run's own: two runs at once don't collide
     fresh.parent.mkdir(parents=True, exist_ok=True)
-    compile_compat(fresh)
-    reproducible_assembly(fresh)
-    if out.exists() and out.read_bytes() == fresh.read_bytes():
-        fresh.unlink()
-    else:
-        fresh.replace(out)
+    try:
+        compile_compat(fresh)
+        reproducible_assembly(fresh)
+        if not (out.exists() and out.read_bytes() == fresh.read_bytes()):
+            fresh.replace(out)
+    finally:
+        shutil.rmtree(fresh.parent, ignore_errors=True)
 
 
 def compile_rewriter(out: Path):
+    """The rewriter at out, compiled when its sources changed; returns the exe to run. Two runs at once don't
+    collide: each compiles to a file of its own and renames it into place, and when the other run's rewriter is
+    running from out (Windows keeps it open), this run uses its own file."""
     sources = sorted((HERE / 'rewriter').glob('*.cs'))
-    shutil.copy2(CECIL, out.parent / CECIL.name)  # beside the rewriter, which loads it at run time
-    run([CSC, '/nologo', '/warnaserror+', f'/r:{CECIL}', f'/out:{out}', *sources], 'Compiling the rewriter')
+    cecil = out.parent / CECIL.name  # beside the rewriter, which loads it at run time
+    if not cecil.exists() or cecil.read_bytes() != CECIL.read_bytes():
+        fresh_cecil = cecil.with_name(f'{cecil.name}.{os.getpid()}.tmp')
+        shutil.copy2(CECIL, fresh_cecil)
+        os.replace(fresh_cecil, cecil)
+    digest = hashlib.sha256(b''.join(p.name.encode() + p.read_bytes() for p in sources)).hexdigest()
+    stamp = out.with_name(out.name + '.sources')
+    if out.exists() and stamp.exists() and stamp.read_text(encoding='utf-8') == digest:
+        return out
+    fresh = out.with_name(f'{out.stem}.{os.getpid()}.exe')
+    run([CSC, '/nologo', '/warnaserror+', f'/r:{CECIL}', f'/out:{fresh}', *sources], 'Compiling the rewriter')
+    try:
+        os.replace(fresh, out)
+    except PermissionError:
+        return fresh
+    stamp.write_text(digest, encoding='utf-8')
+    return out
 
 
 def main():
@@ -143,7 +162,7 @@ def main():
     compat = BIN / f'{assembly_names.COMPAT}.dll'
     rewriter = BIN / 'MrbRewriter.exe'
     compile_compat_reproducibly(compat)
-    compile_rewriter(rewriter)
+    rewriter = compile_rewriter(rewriter)
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
@@ -156,6 +175,8 @@ def main():
         text=True,
         check=False,
     )
+    if rewriter.name != 'MrbRewriter.exe':  # this run's own compile (the shared one was in use)
+        rewriter.unlink(missing_ok=True)
     print(result.stdout, end='')
     print(result.stderr, end='', file=sys.stderr)
     if result.returncode:

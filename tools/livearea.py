@@ -48,9 +48,9 @@ import paths
 
 OUT = paths.WORK / 'livearea'
 PREVIEW = OUT / 'preview'
-GAME = Path(os.environ.get('MRB_GAME') or r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds')
+GAME = paths.find_game()[0] or paths.STEAM_GAME  # MRB_GAME, Steam's install, else GOG's
 STEAM_APP = '361300'
-STEAM_LOGO = Path(os.environ.get('MRB_STEAM_LOGO') or GAME.parents[2] / 'appcache' / 'librarycache' / STEAM_APP / 'logo.png')
+STEAM_LOGO = Path(os.environ.get('MRB_STEAM_LOGO') or paths.STEAM_GAME.parents[2] / 'appcache' / 'librarycache' / STEAM_APP / 'logo.png')
 ASSETS = 'sharedassets0.assets'  # the main menu scene's assets; its textures' pixels are in the .resS
 TEXTURES = ['Fond', 'Logo_Titre', 'Logo_Coin', 'Cover_Story', 'Background_Level_7_TheArena']
 FILES = ['icon0.png', 'pic0.png', 'bg0.png', 'gate.png']
@@ -67,7 +67,7 @@ def log(message):
 
 
 def data_folder():
-    data = next(GAME.glob('*_Data'), None)
+    data = next((paths.game_player(GAME) or GAME).glob('*_Data'), None)
     if data is None:
         raise RuntimeError(f'no <name>_Data folder in {GAME} (set MRB_GAME)')
     return data

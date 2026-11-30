@@ -2108,9 +2108,9 @@ The user's playtest on the console: on the main menu's ACHIEVEMENTS, each left o
 
 **The change: `-mrb-ach-slide on|pages|game`** (PerfAchievements.cs; the rewriter's `HookAchievementPages` calls it at the end of `BuildAchievementsList` and `DoAchievementTransition`).
 - `pages`: only the items of the page shown are active, plus those of the page coming in while a slide runs. The others lie wholly off the screen whenever they are inactive.
-- `on` (the PS Vita's default): `pages`, and the Achievements canvas's pixel snapping off while a slide runs. It comes back in the slide's last frame, so a slide rebuilds the canvas twice (at its start and end) instead of in every frame.
+- `on` (the PS Vita's default): `pages`, and pixel snapping off on the whole Achievements canvas while a slide runs. That is the root canvas, so it also covers the screen's title, back panel and image and the two arrows, which inherit the setting. Snapping comes back in the slide's last frame, so a slide rebuilds the canvas twice (at its start and end) instead of in every frame.
 - `game`: as shipped (the default off the PS Vita).
-- **Visual cost:** for the third of a second of the slide the achievements aren't snapped to whole pixels, a shift of under a pixel while they move. At rest the screen is the game's.
+- **Visual cost:** for the third of a second of the slide nothing on the Achievements canvas is snapped to whole pixels: the moving achievements, and also the title, back panel, image and arrows, which stand still. That is a shift of under a pixel. At rest the screen is the game's.
   - The PC copy's and Vita3K's screenshots at rest (`ach0`, after 5 rights, after 5 lefts) match `game` pixel for pixel, apart from the animated arrow.
   - A Vita3K shot in the middle of a slide draws both pages whole.
 

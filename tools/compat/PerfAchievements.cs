@@ -11,10 +11,12 @@ using UnityEngine;
 //        pages: only the achievements of the page shown are active, and of the page coming in while a slide runs.
 //               The others are inactive, so a move neither reaches them nor batches them. They lie wholly off the
 //               screen whenever they are inactive, so nothing on the screen changes.
-//        on (the PS Vita's default): pages, and the canvas's pixel snapping is off while a slide runs, so the
-//               moves rebuild nothing. Its cost: during the third of a second of the slide the achievements are
-//               drawn where they are, not snapped to whole pixels (a shift of under a pixel); snapping comes back
-//               in the slide's last frame. Switching it off and on rebuilds the canvas once each, instead of in
+//        on (the PS Vita's default): pages, and pixel snapping is off on the whole Achievements canvas while a
+//               slide runs, so the moves rebuild nothing. That is the root canvas: the screen's title, back panel,
+//               image and arrows lose their snapping for those frames too (their nested canvases inherit it). Its
+//               cost: during the third of a second of the slide everything on that canvas is drawn where it is,
+//               not snapped to whole pixels (a shift of under a pixel); snapping comes back in the slide's last
+//               frame. Switching it off and on rebuilds the canvas once each, instead of in
 //               every frame.
 //        game: as the game has it (the default off the PS Vita; the other modes work there too, to compare).
 // The rewriter (PerfPasses.cs, HookAchievementPages) calls Built at the end of BuildAchievementsList and Slide at

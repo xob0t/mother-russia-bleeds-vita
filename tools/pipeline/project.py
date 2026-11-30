@@ -28,11 +28,14 @@ from .common import (
     RIP,
     SHADER_NAME,
     SHADERS,
+    STORE_SUFFIX,
     TOOLS,
     expect,
     folder_meta,
     game_data,
+    game_identity,
     log,
+    made_from,
     meta_of,
     require,
     run,
@@ -159,12 +162,18 @@ def plugin_dlls(game: Path, reuse_code=False):
     if REWRITE.exists():
         if reuse_code:
             check_reused_code()
+            if made_from(MANAGED_PATCHED) not in (None, paths.game_identity(game)):
+                sys.exit(f'--reuse-code: {MANAGED_PATCHED} was made from another release of the game than {game}; '
+                         'run the project stage without --reuse-code')
             log(f'Code: reusing the last tools/rewrite.py output in {MANAGED_PATCHED} (--reuse-code)')
         else:
             fresh = MANAGED_PATCHED.with_name(MANAGED_PATCHED.name + '.new')
             if fresh.exists():
                 shutil.rmtree(fresh)
             run('Patching the game DLLs (tools/rewrite.py)', ['uv', 'run', REWRITE, managed, fresh], 'rewrite')
+            # The game the DLLs came from, which the builder checks (common.check_made_from)
+            record = paths.stamp(game=paths.game_identity(game))
+            (fresh / paths.STAMP).write_text(json.dumps(record, indent=1), encoding='utf-8', newline='\n')
             if MANAGED_PATCHED.exists():
                 shutil.rmtree(MANAGED_PATCHED)
             fresh.rename(MANAGED_PATCHED)
@@ -391,26 +400,36 @@ GPU_SHADER_FILE_ID = 4800000  # a .shader asset's main object in a material's m_
 
 
 def current_shaders(game: Path):
-    """In a worktree, translate its tools/shaders into its own work/shaders when that is missing or stale: the stamp
-    (translate.py's .mrb-source.json) holds the hash of the sources it was made from, and a partial run (shader
-    names given) doesn't count. About 5-10 s. The main checkout uses its work/shaders as it is, the shader agent's
-    last published translation, exactly as before worktrees."""
-    if not paths.IN_WORKTREE:
-        return
+    """Translate the shaders into this checkout's work/shaders[-gog] when they are missing, made from another release
+    of the game, or (in a worktree) from other sources: the stamp (translate.py's .mrb-source.json) holds the hash of
+    the sources and the game it read, and a partial run (shader names given) doesn't count. About 5-10 s. The main
+    checkout's Steam work/shaders, the shader agent's last published translation, is used as it is unless it records
+    another game."""
     sys.path.insert(0, str(TOOLS / 'shaders'))
     import translate
 
     record = paths.read_stamp(SHADERS / paths.STAMP)
-    if record and record.get('digest') == translate.source_digest() and not record.get('names'):
+    current = game_identity()
+    other_game = bool(record and record.get('game')) and made_from(SHADERS) != current
+    if not paths.IN_WORKTREE and SHADERS.is_dir() and not other_game and (record or not STORE_SUFFIX):
         return
-    why = 'from other sources' if record else 'missing or unstamped'
-    log(f'Shaders: {SHADERS} is {why}; translating this worktree\'s tools/shaders')
+    fresh_enough = record and record.get('game') and record.get('digest') == translate.source_digest()
+    if fresh_enough and not other_game and not record.get('names'):
+        return
+    if other_game:
+        why = f'made from the {record["game"].get("source")} release'
+    else:
+        why = 'from other sources' if record else 'missing or unstamped'
+    log(f"Shaders: {SHADERS} is {why}; translating this checkout's tools/shaders")
     fresh = SHADERS.with_name(SHADERS.name + '.new')
     if fresh.exists():
         shutil.rmtree(fresh)
     data = game_data(game)
-    run('Translating the shaders (tools/shaders/translate.py)',
-        ['uv', 'run', TOOLS / 'shaders' / 'translate.py', '--game', data, '--out', fresh], 'translate')
+    run(
+        'Translating the shaders (tools/shaders/translate.py)',
+        ['uv', 'run', TOOLS / 'shaders' / 'translate.py', '--game', data, '--out', fresh],
+        'translate',
+    )
     if SHADERS.exists():
         shutil.rmtree(SHADERS)
     fresh.rename(SHADERS)

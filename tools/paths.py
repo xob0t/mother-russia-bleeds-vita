@@ -17,6 +17,7 @@ project stage puts in the shared project (work/managed, work/shaders). Two check
 In the main checkout it is WORK.
 """
 
+import functools
 import hashlib
 import json
 import os
@@ -247,6 +248,169 @@ def digest(files):
     return total.hexdigest()
 
 
+UNITY_VERSION = '5.3.6p5'
+
+
+def unity_data() -> Path:
+    """Unity 5.3.6p5's Data folder, for the files the tools read from it (the PS Vita player and module, IL2CPP, the
+    class libraries and UnityEngine.dll, FSBTool, CGIncludes): MRB_UNITY_DATA, else the files tools/setup.py extracts
+    from Unity's installers (tools/external/unity-5.3.6p5/Editor/Data, no editor install), else an installed editor's
+    (%LOCALAPPDATA%/Unity/Editors/5.3.6p5/Editor/Data). docs/build.md."""
+    if os.environ.get('MRB_UNITY_DATA'):
+        return Path(os.environ['MRB_UNITY_DATA'])
+    extracted = EXTERNAL / f'unity-{UNITY_VERSION}' / 'Editor' / 'Data'
+    installed = Path(os.environ.get('LOCALAPPDATA', '')) / 'Unity' / 'Editors' / UNITY_VERSION / 'Editor' / 'Data'
+    for folder in (extracted, installed):
+        if (folder / 'PlaybackEngines' / 'PSP2Player' / 'PSP2Player_Il2cpp.self').exists():
+            return folder
+    return extracted
+
+
+# The game: Steam's (app 361300) or GOG's (game 1230154140), read only. MRB_GAME (or a tool's --game) names another
+# folder. GOG keeps the player in windows_x64 (and windows_x86) under its folder.
+STEAM_GAME = Path(r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds')
+GOG_GAME = Path(r'C:\GOG Games\Mother Russia Bleeds')
+GOG_ID = '1230154140'
+GAME_EXE = 'Mother Russia Bleeds.exe'
+
+
+def _steam_libraries():
+    roots = [STEAM_GAME.parents[2]]
+    if os.name == 'nt':
+        import winreg
+
+        for key, sub, name in ((winreg.HKEY_CURRENT_USER, r'Software\Valve\Steam', 'SteamPath'),
+                               (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\WOW6432Node\Valve\Steam', 'InstallPath')):
+            try:
+                with winreg.OpenKey(key, sub) as handle:
+                    roots.append(Path(winreg.QueryValueEx(handle, name)[0]))
+            except OSError:
+                pass
+    libraries = []
+    for root in roots:
+        libraries.append(root)
+        vdf = root / 'steamapps' / 'libraryfolders.vdf'
+        try:
+            text = vdf.read_text(errors='replace')
+        except OSError:
+            continue
+        libraries += [Path(p.replace('\\\\', '\\')) for p in re.findall(r'"path"\s+"([^"]+)"', text)]
+    return list(dict.fromkeys(libraries))
+
+
+def _gog_folders():
+    folders = []
+    if os.name == 'nt':
+        import winreg
+
+        for sub in (rf'SOFTWARE\WOW6432Node\GOG.com\Games\{GOG_ID}', rf'SOFTWARE\GOG.com\Games\{GOG_ID}'):
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub) as handle:
+                    folders.append(Path(winreg.QueryValueEx(handle, 'path')[0]))
+            except OSError:
+                pass
+    return [*folders, GOG_GAME]
+
+
+def game_player(folder: Path):
+    """The folder of a game install that holds the player exe and its _Data folder: the folder itself (Steam, a
+    copy), or GOG's windows_x64 (then windows_x86) below it. None if neither has one."""
+    folder = Path(folder)
+    for candidate in (folder, folder / 'windows_x64', folder / 'windows_x86'):
+        if any(candidate.glob('*_Data')):
+            return candidate
+    return None
+
+
+# The releases the rules were written for, by the sha256 of their Assembly-CSharp.dll: (store, release).
+GAME_RELEASES = {
+    '903b5fb5378c6a09da97263436c344cd111b28511053698579367be62fb41390': ('Steam', 'Steam build 1390163'),
+    'c951810b75ed6b14e40fc31ca7d7f762c081319dd0fb4324969872e32d15661f': ('GOG', 'GOG'),
+}
+
+
+def game_data_folder(folder: Path):
+    """The <name>_Data folder of a game install (game_player's), or None."""
+    player = game_player(folder)
+    return next(player.glob('*_Data'), None) if player else None
+
+
+@functools.cache
+def _cached_sha256(path: str, size: int, mtime: float):  # noqa: ARG001 (the key: a changed file is hashed again)
+    return file_sha256(Path(path))
+
+
+def cached_sha256(path: Path):
+    """A file's sha256, hashed once per process for each size and time."""
+    st = Path(path).stat()
+    return _cached_sha256(str(Path(path).resolve()), st.st_size, st.st_mtime)
+
+
+def game_identity(folder: Path):
+    """What the game's own files are, by content: {'source', 'release', 'code', 'managers'}, the last two the
+    sha256 of Managed/Assembly-CSharp.dll and globalgamemanagers. A tool's outputs made from the game record it, and
+    the builder refuses outputs made from another release (Steam's against GOG's, or before a game update)."""
+    data = game_data_folder(folder)
+    if data is None:
+        return None
+    code = data / 'Managed' / 'Assembly-CSharp.dll'
+    managers = data / 'globalgamemanagers'
+    code_hash = cached_sha256(code) if code.exists() else None
+    store, release = GAME_RELEASES.get(code_hash, (None, None))
+    if store is None:  # another release: the folder's markers say which store it came from
+        if any(Path(folder).glob('goggame-*.info')) or any(Path(folder).parent.glob('goggame-*.info')):
+            store = 'GOG'
+        elif 'steamapps' in str(folder).lower() or (game_player(folder) / 'steam_api64.dll').exists():
+            store = 'Steam'
+        else:
+            store = 'a copy'
+    return {
+        'source': store,
+        'release': release,
+        'code': code_hash,
+        'managers': cached_sha256(managers) if managers.exists() else None,
+    }
+
+
+def game_source(folder: Path):
+    """'GOG', 'Steam' or 'a copy' for a game folder: by its Assembly-CSharp.dll when it is a release the rules know
+    (a copy of GOG's install is GOG's), else by the store's files in the folder."""
+    identity = game_identity(folder)
+    return identity['source'] if identity else 'a copy'
+
+
+def store_suffix(folder: Path):
+    """The suffix of the work folders made from this game (export, project, patched code, shaders): '' for Steam's
+    release, '-gog' for GOG's, '-<8 hex>' of the code for any other, so each release keeps its own."""
+    identity = game_identity(folder)
+    if identity is None or identity['release'] is None:
+        return f'-{(identity or {}).get("code") or "unknown"}'[:9]
+    return '' if identity['source'] == 'Steam' else '-gog'
+
+
+def find_game():
+    """(folder, how it was found): MRB_GAME, else Steam's install (any library), else GOG's. (None, reason) when
+    there is none."""
+    value = os.environ.get('MRB_GAME')
+    if value:
+        return Path(value), 'MRB_GAME'
+    for library in _steam_libraries():
+        candidate = library / 'steamapps' / 'common' / 'Mother Russia Bleeds'
+        if game_player(candidate) and (game_player(candidate) / GAME_EXE).exists():
+            return candidate, 'Steam'
+    for candidate in _gog_folders():
+        if game_player(candidate) and (game_player(candidate) / GAME_EXE).exists():
+            return candidate, 'GOG'
+    return None, "not found in a Steam library or GOG's folder (set MRB_GAME or pass --game)"
+
+
+def game_installs():
+    """The store installs on this machine (Steam's, GOG's), which tools must never write or run: [folder]."""
+    found = [lib / 'steamapps' / 'common' / 'Mother Russia Bleeds' for lib in _steam_libraries()]
+    found += _gog_folders()
+    return [f for f in dict.fromkeys(found) if f.exists()]
+
+
 def describe():
     return {
         'CHECKOUT': CHECKOUT,
@@ -256,6 +420,8 @@ def describe():
         'BUILDS': BUILDS,
         'EXTERNAL': EXTERNAL,
         'LOCAL_WORK': LOCAL_WORK,
+        'UNITY_DATA': unity_data(),
+        'GAME': '{} ({})'.format(*find_game()),
     }
 
 

@@ -47,7 +47,7 @@ COMPAT.update({name: 'Scripts' for name in ('PerfSpawn.cs', 'DiagShots.cs', 'Per
                                           'DiagPhases.cs', 'DiagPivot.cs', 'DiagScene.cs', 'DiagThrown.cs', 'PerfLoad.cs', 'Characters.cs',
                                           'PerfLoadIo.cs', 'PerfLoadTable.cs', 'PerfLoadTimes.cs', 'DiagCinematics.cs',
                                           'DiagMenuPress.cs', 'PerfCanvas.cs')})
-GAME = Path(r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds\Mother Russia Bleeds_Data')
+GAME = (paths.game_player(paths.find_game()[0] or paths.STEAM_GAME) or paths.STEAM_GAME) / 'Mother Russia Bleeds_Data'
 # The game's RainDistortion particles (levels 6-1, 6-2, Survival 6) draw this texture with Custom/Distortion.
 RAIN_TEXTURE = ('sharedassets16.assets', 104)
 BELOW_NORMAL_PRIORITY_CLASS = 0x4000

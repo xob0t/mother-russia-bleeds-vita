@@ -13,7 +13,6 @@ the main checkout's own work/shaders, .mrb-source.json: the checkout, commit and
 
 import argparse
 import json
-import os
 import re
 import sys
 from pathlib import Path
@@ -28,8 +27,8 @@ import vita_lit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/: paths.py
 import paths
 
-GAME = Path(r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds\Mother Russia Bleeds_Data')
-EDITOR = Path(os.environ.get('LOCALAPPDATA', '')) / 'Unity' / 'Editors' / '5.3.6p5' / 'Editor'
+GAME = (paths.game_player(paths.find_game()[0] or paths.STEAM_GAME) or paths.STEAM_GAME) / 'Mother Russia Bleeds_Data'
+EDITOR = paths.unity_data().parent  # Unity's Editor folder: the extracted files' or an installed editor's
 # Shaders that Unity 5.3.6p5 has built in under the same name. The game carries its own copies (compiled
 # from the built-in source of its time); see docs/shaders.md for which to use.
 BUILTIN = {
@@ -146,11 +145,11 @@ def main():
     )
     (args.out / 'report.txt').write_text('\n'.join([summary, '', *report]), encoding='utf-8', newline='\n')
     (args.out / 'index.json').write_text(json.dumps(index, indent=1), encoding='utf-8', newline='\n')
-    # The stamp is for worktrees (the project stage's current_shaders); the main checkout's own work/shaders stays
-    # exactly as before worktrees.
-    if paths.IN_WORKTREE or args.out.resolve() != (paths.WORK / 'shaders').resolve():
-        record = paths.stamp(digest=source_digest(), names=args.names, failed=counts['failed'])
-        (args.out / STAMP).write_text(json.dumps(record, indent=1), encoding='utf-8', newline='\n')
+    # The stamp: what the project stage's current_shaders checks in a worktree (the sources' digest), and the game
+    # the shaders were read from, which the builder checks (pipeline.common.check_made_from).
+    game = paths.game_identity(args.game.resolve().parent)
+    record = paths.stamp(digest=source_digest(), names=args.names, failed=counts['failed'], game=game)
+    (args.out / STAMP).write_text(json.dumps(record, indent=1), encoding='utf-8', newline='\n')
     print(summary)
     print(f'Wrote {args.out}')
     sys.exit(1 if counts['failed'] else 0)
