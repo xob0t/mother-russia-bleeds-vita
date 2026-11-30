@@ -76,8 +76,13 @@ def pptrs(value, out):
 
 
 class Data:
-    def __init__(self, out_media: Path, project: Path = PROJECT, managed: Path = MANAGED_PATCHED,
-                 shaders_dir: Path = paths.LOCAL_WORK / 'shaders'):
+    def __init__(
+        self,
+        out_media: Path,
+        project: Path = PROJECT,
+        managed: Path = MANAGED_PATCHED,
+        shaders_dir: Path = paths.LOCAL_WORK / 'shaders',
+    ):
         self.out = out_media
         self.project = project
         self.managed = managed
@@ -112,7 +117,7 @@ class Data:
         if tf is None or pid not in self.game.files[tf].objects:
             return None
         t = objects.read(MONO_SCRIPT, self.game.files[tf].objects[pid].data)
-        return t['m_AssemblyName'], f"{t['m_Namespace']}.{t['m_ClassName']}" if t['m_Namespace'] else t['m_ClassName']
+        return t['m_AssemblyName'], f'{t["m_Namespace"]}.{t["m_ClassName"]}' if t['m_Namespace'] else t['m_ClassName']
 
     def read(self, file, o):
         """An object of the game as UnityPy's dict (MonoBehaviours through their script's tree)."""
@@ -166,14 +171,20 @@ class Data:
                 self.files[name] = sf
                 step.advance()
         self.scripts = monobehaviour.Scripts(self.game.folder / 'Managed')
-        log(f'Data: {len(self.files)} files of {self.game.folder}, {sum(len(f.objects) for f in self.files.values())} '
-            'objects')
+        log(
+            f'Data: {len(self.files)} files of {self.game.folder}, {sum(len(f.objects) for f in self.files.values())} '
+            'objects'
+        )
 
     def textures_and_sprites(self):
         amap = assetmap.load(self.game)
         textures_map = amap['textures']
-        items = [(f, o) for f, sf in self.files.items() for o in sf.by_class(TEXTURE)
-                 if f != 'Resources/unity default resources']
+        items = [
+            (f, o)
+            for f, sf in self.files.items()
+            for o in sf.by_class(TEXTURE)
+            if f != 'Resources/unity default resources'
+        ]
         imported = {}
         hits = sum(1 for f, o in items if f'{f}:{o.path_id}' in textures_map)
         with progress.step(f'Textures: importing {hits} images', total=len(items), eta=True) as step:
@@ -201,8 +212,11 @@ class Data:
                 result = imported.get((f, o.path_id))
                 if result is None:  # the game's own (font textures, a built-in particle): its pixels as they are
                     kept += 1
-                    data = bytes(t['image data']) if t['image data'] else (
-                        self.game.image_data(f, t) if t['m_StreamData']['path'] else b'')
+                    data = (
+                        bytes(t['image data'])
+                        if t['image data']
+                        else (self.game.image_data(f, t) if t['m_StreamData']['path'] else b'')
+                    )
                     fields = {}
                 else:
                     _, fields, data = result
@@ -264,7 +278,9 @@ class Data:
         clips_map = assetmap.load(self.game)['clips']
         items = [(f, o) for f, sf in self.files.items() for o in sf.by_class(AUDIO_CLIP)]
         encoded = {}
-        with progress.step(f'Audio: encoding {len(items)} clips to HEVAG (FSBTool)', total=len(items), eta=True) as step:
+        with progress.step(
+            f'Audio: encoding {len(items)} clips to HEVAG (FSBTool)', total=len(items), eta=True
+        ) as step:
 
             def one(item):
                 f, o = item
@@ -314,9 +330,10 @@ class Data:
                 work.append((f, o))
         compiled = left_out = stripped = 0
         include = folder
-        with ThreadPoolExecutor(shaders.JOBS) as pool, progress.step(
-            'Shaders: compiling for the PS Vita (psp2cgc)', total=len(work), eta=True
-        ) as step:
+        with (
+            ThreadPoolExecutor(shaders.JOBS) as pool,
+            progress.step('Shaders: compiling for the PS Vita (psp2cgc)', total=len(work), eta=True) as step,
+        ):
             for f, o in work:
                 t = self.read(f, o)
                 step.note(t['m_Name'])
@@ -336,13 +353,19 @@ class Data:
                             raise
                         # a built-in one the translation doesn't fit (the deferred and prepass lighting shaders,
                         # which the PS Vita's forward rendering never uses): no PS Vita programs
-                        self.notes.append(f'Shader {t["m_Name"]} (unity_builtin_extra): no PS Vita programs '
-                                          f'({str(error).splitlines()[0][:120]})')
+                        self.notes.append(
+                            f'Shader {t["m_Name"]} (unity_builtin_extra): no PS Vita programs '
+                            f'({str(error).splitlines()[0][:120]})'
+                        )
                         c = None
                 if c is None:
                     if t['m_SubProgramBlob']:
-                        t = {**t, 'm_Script': shaders.strip_programs(t['m_Script']), 'm_SubProgramBlob': b'',
-                             'decompressedSize': 4}
+                        t = {
+                            **t,
+                            'm_Script': shaders.strip_programs(t['m_Script']),
+                            'm_SubProgramBlob': b'',
+                            'decompressedSize': 4,
+                        }
                     stripped += 1
                 else:
                     t = {**t, 'm_Script': c.script, 'm_SubProgramBlob': c.blob, 'decompressedSize': c.size}
@@ -351,8 +374,10 @@ class Data:
                         left_out += 1
                         self.notes.append(f'Shader {t["m_Name"]}: left out {", ".join(c.left_out)}')
                 self.write_object(f, o, t)
-        log(f'Shaders: {compiled} compiled for the PS Vita, {stripped} without programs, {left_out} with a SubShader '
-            'left out (a surface shader)')
+        log(
+            f'Shaders: {compiled} compiled for the PS Vita, {stripped} without programs, {left_out} with a SubShader '
+            'left out (a surface shader)'
+        )
 
     def translate_builtin(self, t):
         import d3d9
@@ -532,8 +557,10 @@ class Data:
                 cleared += 1
                 roots.append(f)
         if cleared != character_assets.EXPECTED_SCENES or len(prefabs) != 8:
-            progress.fail(f'Characters: {cleared} levels and {len(prefabs)} prefabs, expected '
-                          f'{character_assets.EXPECTED_SCENES} and 8')
+            progress.fail(
+                f'Characters: {cleared} levels and {len(prefabs)} prefabs, expected '
+                f'{character_assets.EXPECTED_SCENES} and 8'
+            )
         for name, (f, pid) in prefabs.items():
             go = objects.read(GAME_OBJECT, self.files[f].objects[pid].data)
             if go['m_Name'] != name:
@@ -582,8 +609,11 @@ class Data:
             scene = self.closure(graph, [(level, pid) for pid in self.files[level].objects])
             for o in sf.by_class(PRELOAD):
                 value = self.read(f, o)
-                keep = [a for a in value['m_Assets'] if not (self.target(f, a) in characters
-                                                             and self.target(f, a) not in scene)]
+                keep = [
+                    a
+                    for a in value['m_Assets']
+                    if not (self.target(f, a) in characters and self.target(f, a) not in scene)
+                ]
                 if len(keep) != len(value['m_Assets']):
                     removed += len(value['m_Assets']) - len(keep)
                     value['m_Assets'] = keep
@@ -620,9 +650,15 @@ class Data:
             key = (f'{compat.name}.dll', ty.namespace, ty.name)
             if key in existing:
                 continue
-            value = {**self.read('globalgamemanagers.assets', template), 'm_Name': ty.name, 'm_ExecutionOrder': 0,
-                     'm_ClassName': ty.name, 'm_Namespace': ty.namespace, 'm_AssemblyName': key[0],
-                     'm_IsEditorScript': False}
+            value = {
+                **self.read('globalgamemanagers.assets', template),
+                'm_Name': ty.name,
+                'm_ExecutionOrder': 0,
+                'm_ClassName': ty.name,
+                'm_Namespace': ty.namespace,
+                'm_AssemblyName': key[0],
+                'm_IsEditorScript': False,
+            }
             value['m_PropertiesHash'] = {f'bytes[{i}]': 0 for i in range(16)}
             o = Object(next_id, template.type_id, MONO_SCRIPT, -1, 0, objects.write(MONO_SCRIPT, value))
             gga.objects[next_id] = o
@@ -659,8 +695,9 @@ class Data:
                 mm['m_Scripts'] = keep
                 self.write_object('globalgamemanagers', o, mm)
             elif o.class_id == RUNTIME_INIT:
-                self.write_object('globalgamemanagers', o, self.runtime_initialize(self.read('globalgamemanagers', o),
-                                                                                   loaded))
+                self.write_object(
+                    'globalgamemanagers', o, self.runtime_initialize(self.read('globalgamemanagers', o), loaded)
+                )
             elif o.class_id == BUILD_SETTINGS:
                 bs = self.read('globalgamemanagers', o)
                 bs['m_GraphicsAPIs'] = PSP2_GRAPHICS_APIS
@@ -700,25 +737,47 @@ class Data:
             if namespace not in namespaces:
                 namespaces.append(namespace)
             ai, ni = assemblies_list.index(assembly), namespaces.index(namespace)
-            ci = next((i for i, c in enumerate(classes) if c['m_AssemblyNameIndex'] == ai and
-                       c['m_NamespaceIndex'] == ni and c['m_ClassName'] == cls), None)
+            ci = next(
+                (
+                    i
+                    for i, c in enumerate(classes)
+                    if c['m_AssemblyNameIndex'] == ai and c['m_NamespaceIndex'] == ni and c['m_ClassName'] == cls
+                ),
+                None,
+            )
             if ci is None:
-                classes.append({'m_AssemblyNameIndex': ai, 'm_NamespaceIndex': ni, 'm_ClassName': cls,
-                                'm_NumOfMethods': 0, 'm_MethodIndex': len(methods), 'm_IsUnityClass': False})
+                classes.append(
+                    {
+                        'm_AssemblyNameIndex': ai,
+                        'm_NamespaceIndex': ni,
+                        'm_ClassName': cls,
+                        'm_NumOfMethods': 0,
+                        'm_MethodIndex': len(methods),
+                        'm_IsUnityClass': False,
+                    }
+                )
                 ci = len(classes) - 1
             classes[ci]['m_NumOfMethods'] += 1
             methods.append({'m_ClassIndex': ci, 'm_MethodName': method, 'm_OrderNumber': 0})
             (before if load_type == 1 else after).append(len(methods) - 1)
-        return {**value, 'm_AssemblyNames': assemblies_list, 'm_NamespaceNames': namespaces,
-                'm_ClassInfos': classes, 'm_ClassMethodInfos': methods, 'm_BeforeMethodExecutionOrders': before,
-                'm_AfterMethodExecutionOrders': after}
+        return {
+            **value,
+            'm_AssemblyNames': assemblies_list,
+            'm_NamespaceNames': namespaces,
+            'm_ClassInfos': classes,
+            'm_ClassMethodInfos': methods,
+            'm_BeforeMethodExecutionOrders': before,
+            'm_AfterMethodExecutionOrders': after,
+        }
 
     # ------------------------------------------------------------------ write
 
     def write(self):
         self.out.mkdir(parents=True, exist_ok=True)
         total = sum(len(v) for v in self.streams.values()) + sum(len(v) for v in self.resources.values())
-        with progress.step('Data: writing the files', total=len(self.files) + len(self.streams) + len(self.resources)) as step:
+        with progress.step(
+            'Data: writing the files', total=len(self.files) + len(self.streams) + len(self.resources)
+        ) as step:
             for name, sf in self.files.items():
                 step.note(name)
                 path = self.out / name

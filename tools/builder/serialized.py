@@ -233,8 +233,10 @@ class SerializedFile:
         w.cstring(self.user_information)
         metadata = w.bytes()
         data_offset = base + len(metadata)
-        data_offset = max((data_offset + self.data_alignment - 1) // self.data_alignment * self.data_alignment,
-                          self.first_object_offset if self.first_object_offset >= data_offset else 0)
+        data_offset = max(
+            (data_offset + self.data_alignment - 1) // self.data_alignment * self.data_alignment,
+            self.first_object_offset if self.first_object_offset >= data_offset else 0,
+        )
         body = bytearray()
         for pid in order:
             body.extend(b'\0' * (start_of[pid] - len(body)))

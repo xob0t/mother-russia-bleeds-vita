@@ -1,10 +1,10 @@
 """The installed game's data files, which the builder starts from (read only).
 
-    game = GameData()                          # MRB_GAME or Steam's folder
-    game.files['level3']                       # a SerializedFile
-    for name, obj in game.objects_of(28): ...  # every Texture2D, with its file's name
-    game.image_data(name, texture_dict)        # a texture's pixels, inline or from its .resS
-    game.resource(name, offset, size)          # bytes of a .resS / .resource
+game = GameData()                          # MRB_GAME or Steam's folder
+game.files['level3']                       # a SerializedFile
+for name, obj in game.objects_of(28): ...  # every Texture2D, with its file's name
+game.image_data(name, texture_dict)        # a texture's pixels, inline or from its .resS
+game.resource(name, offset, size)          # bytes of a .resS / .resource
 """
 
 from __future__ import annotations

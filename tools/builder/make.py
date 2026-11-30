@@ -61,7 +61,12 @@ def param_sfo():
         values += raw
     keys += b'\0' * (-len(keys) % 4)
     key_offset = 20 + len(table)
-    return struct.pack('<4sIIII', b'\0PSF', 0x0101, key_offset, key_offset + len(keys), len(entries)) + table + keys + values
+    return (
+        struct.pack('<4sIIII', b'\0PSF', 0x0101, key_offset, key_offset + len(keys), len(entries))
+        + table
+        + keys
+        + values
+    )
 
 
 def layout(out: Path, development: bool):
@@ -88,8 +93,12 @@ def native_plugins(out: Path):
     folder = out / 'Media' / 'Plugins'
     folder.mkdir(parents=True, exist_ok=True)
     for name, files in NATIVE_PLUGINS.items():
-        code = progress.run(f'Native plugin {name}: building', [sys.executable, str(TOOLS / 'native' / name / 'build.py')],
-                            paths.WORK / 'builder' / 'logs' / f'native-{name}.log', check=False)
+        code = progress.run(
+            f'Native plugin {name}: building',
+            [sys.executable, str(TOOLS / 'native' / name / 'build.py')],
+            paths.WORK / 'builder' / 'logs' / f'native-{name}.log',
+            check=False,
+        )
         if code:
             progress.fail(f'tools/native/{name}/build.py failed; see work/builder/logs/native-{name}.log')
         for file in files:
@@ -104,8 +113,13 @@ def make(out: Path, development=False, force_code=False):
         shutil.rmtree(out)
     (out / 'Media').mkdir(parents=True)
     log(f'Builder: Unity files from {unity.DATA}, PS Vita SDK {unity.SDK}')
-    for what, path in (('PS Vita player', unity.PSP2_PLAYER / 'PSP2Player_Il2cpp.self'), ('IL2CPP', il2cpp.IL2CPP_EXE),
-                       ('FSBTool', unity.FSBTOOL), ('psp2snc', unity.PSP2SNC), ('psp2cgc', unity.PSP2CGC)):
+    for what, path in (
+        ('PS Vita player', unity.PSP2_PLAYER / 'PSP2Player_Il2cpp.self'),
+        ('IL2CPP', il2cpp.IL2CPP_EXE),
+        ('FSBTool', unity.FSBTOOL),
+        ('psp2snc', unity.PSP2SNC),
+        ('psp2cgc', unity.PSP2CGC),
+    ):
         if not path.exists():
             progress.fail(f'No {what} at {path}: run uv run tools/setup.py (docs/build.md)')
     with progress.display():

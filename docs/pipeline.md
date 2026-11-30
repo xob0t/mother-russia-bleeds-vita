@@ -1,6 +1,6 @@
 # Pipeline
 
-`uv run tools/pipeline.py all` builds `builds/mrb-vita.vpk` from the installed Steam game. It runs four stages, and each one can also run alone: `uv run tools/pipeline.py rip|project|build|package`.
+`uv run tools/pipeline.py all` builds `builds/mrb-vita.vpk` from the installed game (Steam's or GOG's, docs/build.md). It runs four stages, and each one can also run alone: `uv run tools/pipeline.py rip|project|build|package`. The build stage uses the editor-free builder (docs/builder.md); `--unity` builds with the 5.3.6p5 editor, as this file's "build" section describes. docs/build.md is the how-to; this file is the reference for the stages' rules.
 
 Options:
 
@@ -8,7 +8,8 @@ Options:
 - `--scenes N` builds only the first N scenes of the build settings, for a quick test build.
 - `--force-rip` exports again even when the cached export is current.
 - `--reuse-code` makes `project` take `work/managed` as it is, without running `tools/rewrite.py`. Use it while the code agents' sources don't compile.
-- `--game DIR` (or `MRB_GAME`) points at another game folder.
+- `--game DIR` (or `MRB_GAME`) points at another game folder: Steam's install is found by itself, then GOG's. GOG's gets its own export and project (`work/rip-5.3.6p5-gog`, `work/mrb-5.3.6p5-vita-gog`).
+- `--unity` builds with the editor instead of the builder.
 
 From a git worktree, `work/`, `builds/` and `tools/external/` are the main checkout's, and the sources are the worktree's (docs/workflow.md). Run builds through `uv run tools/lock.py run vita-build ...`.
 
@@ -96,6 +97,8 @@ The export is mirrored into `work/mrb-5.3.6p5-vita`, and the generated files (th
 - `tools/unity/*.cs` go into `Assets/Editor/MrbPipeline` with stable GUIDs.
 
 ## build
+
+Without `--unity`, the builder makes `builds/mrb-vita` from the game's data files and this stage's project (docs/builder.md), in 2-3 minutes. The rest of this section is the editor's build (`--unity`):
 
 `Unity.exe -batchmode -quit -nographics -buildTarget psp2 -projectPath work/mrb-5.3.6p5-vita -executeMethod MrbBuild.Vita -buildOutput builds/mrb-vita -titleId MRBV00001 [-development] [-sceneCount N]`
 

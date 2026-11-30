@@ -53,7 +53,10 @@ EXTENSIONS = ['UnityEngine.UI', 'UnityEngine.Networking']  # the runtime extensi
 PLUGINS = ['MRB.Firstpass.dll', 'MRB.Game.dll', 'Rewired_Core.dll', 'MrbCompat.dll']
 USED = ['UnityEngine.UI.dll', 'MRB.Firstpass.dll', 'MRB.Game.dll', 'Rewired_Core.dll']  # stripper -a, il2cpp first
 LINK_XML = {  # the project's link.xml (tools/pipeline/project.py link_xml): the game's code is kept whole
-    'MRB.Firstpass', 'MRB.Game', 'MrbCompat', 'Rewired_Core',
+    'MRB.Firstpass',
+    'MRB.Game',
+    'MrbCompat',
+    'Rewired_Core',
 }
 # The safety checks the port builds with (docs/pipeline.md, build): MrbBuild.cs's explicitNullChecks and the
 # pipeline's IL2CPP_ADDITIONAL_ARGS.
@@ -157,7 +160,11 @@ def uievent_methods_xml(methods):
 
 
 def link_xml():
-    return '<linker>\n' + ''.join(f'  <assembly fullname="{n}" preserve="all"/>\n' for n in sorted(LINK_XML)) + '</linker>\n'
+    return (
+        '<linker>\n'
+        + ''.join(f'  <assembly fullname="{n}" preserve="all"/>\n' for n in sorted(LINK_XML))
+        + '</linker>\n'
+    )
 
 
 def application_info(title_id, file_count):
@@ -228,8 +235,15 @@ def compile_all(sources, out_dir: Path, extra_flags, includes, label):
         def one(src, obj, cached):
             tmp = cached.with_name(f'{cached.stem}.{threading.get_ident()}.tmp.o')  # psp2snc writes assembly unless .o
             command = [str(unity.PSP2SNC), *defines, *include_args, *extra_flags, '-c', f'-o{tmp}', str(src)]
-            r = subprocess.run(command, capture_output=True, text=True, errors='replace', env=unity.environment(),
-                               creationflags=BELOW_NORMAL, check=False)
+            r = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                errors='replace',
+                env=unity.environment(),
+                creationflags=BELOW_NORMAL,
+                check=False,
+            )
             if r.returncode or not tmp.exists():
                 return src, (r.stdout + r.stderr)[-3000:]
             for attempt in range(20):  # a scanner can hold the new file a moment
@@ -276,7 +290,9 @@ def build(out: Path, development=False, ui_methods=None, file_count=200, force=F
     key = digest(
         Path(__file__).read_bytes(),
         *(f'{n}:{hashlib.sha256(p.read_bytes()).hexdigest()}' for n, p in sorted(inputs.items())),
-        ui_xml, development, *IL2CPP_FLAGS,
+        ui_xml,
+        development,
+        *IL2CPP_FLAGS,
     )
     stamp = BUILD / 'il2cpp.stamp'
     if force or not stamp.exists() or stamp.read_text() != key or not (cpp / 'Data' / 'Metadata').exists():
@@ -322,8 +338,13 @@ def build(out: Path, development=False, ui_methods=None, file_count=200, force=F
             with open(log_path, 'w', encoding='utf-8', errors='replace') as out_log:
                 out_log.write(subprocess.list2cmdline([str(c) for c in command]) + '\n\n')
                 out_log.flush()
-                proc = subprocess.Popen([str(c) for c in command], cwd=managed_dir, stdout=out_log,
-                                        stderr=subprocess.STDOUT, creationflags=BELOW_NORMAL)
+                proc = subprocess.Popen(
+                    [str(c) for c in command],
+                    cwd=managed_dir,
+                    stdout=out_log,
+                    stderr=subprocess.STDOUT,
+                    creationflags=BELOW_NORMAL,
+                )
                 while proc.poll() is None:
                     files = list(cpp.glob('*.cpp')) if cpp.exists() else []
                     size = sum(f.stat().st_size for f in files) if files else 0
@@ -345,10 +366,28 @@ def build(out: Path, development=False, ui_methods=None, file_count=200, force=F
     misc.mkdir(parents=True, exist_ok=True)
     (misc / 'ApplicationInfo.cpp').write_text(application_info(TITLE_ID, file_count), encoding='utf-8')
     app_obj = BUILD / 'ApplicationInfo.o'
-    command = [unity.PSP2SNC, '-DNDEBUG', '-DSN_TARGET_PSP2=1', '-O3', '-Xc-=exceptions', '-Xc-=rtti', '-Xthumb=0',
-               '-Xblxcall=1', '-c', 'ApplicationInfo.cpp', '-o', app_obj]
-    code = progress.run('Code: compiling ApplicationInfo.cpp', [str(c) for c in command],
-                        BUILD / 'logs' / 'applicationinfo.log', cwd=misc, env=unity.environment(), check=False)
+    command = [
+        unity.PSP2SNC,
+        '-DNDEBUG',
+        '-DSN_TARGET_PSP2=1',
+        '-O3',
+        '-Xc-=exceptions',
+        '-Xc-=rtti',
+        '-Xthumb=0',
+        '-Xblxcall=1',
+        '-c',
+        'ApplicationInfo.cpp',
+        '-o',
+        app_obj,
+    ]
+    code = progress.run(
+        'Code: compiling ApplicationInfo.cpp',
+        [str(c) for c in command],
+        BUILD / 'logs' / 'applicationinfo.log',
+        cwd=misc,
+        env=unity.environment(),
+        check=False,
+    )
     if code:
         progress.fail(f'ApplicationInfo.cpp did not compile; see {BUILD / "logs" / "applicationinfo.log"}')
     native = BUILD / 'Native'
@@ -364,7 +403,9 @@ def build(out: Path, development=False, ui_methods=None, file_count=200, force=F
         unity.PSP2_PLAYER / 'Data' / 'Modules', unity.SDK / 'target' / 'lib', PSP2_TOOLS,
     ]  # fmt: skip
     response = ' '.join(f'-L"{p}"' for p in library_paths) + ' '
-    response += ' '.join(f'"{lib}"' for lib in [*STD_LIBS, f'bdwgc{suffix}.a', f'libil2cpp{suffix}.a', 'pthread_stub.a'])
+    response += ' '.join(
+        f'"{lib}"' for lib in [*STD_LIBS, f'bdwgc{suffix}.a', f'libil2cpp{suffix}.a', 'pthread_stub.a']
+    )
     response += ' -Wl,--disable-warning=431 -Wl,--disable-warning=93 '
     if development:
         response += '--verbose '
@@ -375,8 +416,14 @@ def build(out: Path, development=False, ui_methods=None, file_count=200, force=F
     with progress.step('Code: linking Il2CppAssemblies.suprx (psp2ld)') as step:
         log_path = BUILD / 'logs' / 'psp2ld.log'
         with open(log_path, 'w', encoding='utf-8', errors='replace') as out_log:
-            proc = subprocess.Popen([str(unity.PSP2LD), f'@{rsp}'], cwd=BUILD, stdout=out_log, stderr=subprocess.STDOUT,
-                                    env=unity.environment(), creationflags=BELOW_NORMAL)
+            proc = subprocess.Popen(
+                [str(unity.PSP2LD), f'@{rsp}'],
+                cwd=BUILD,
+                stdout=out_log,
+                stderr=subprocess.STDOUT,
+                env=unity.environment(),
+                creationflags=BELOW_NORMAL,
+            )
             while proc.poll() is None:
                 size = module.stat().st_size if module.exists() else 0
                 step.note(f'{size / 2**20:.1f} MB written')
@@ -385,7 +432,11 @@ def build(out: Path, development=False, ui_methods=None, file_count=200, force=F
         tail = log_path.read_text(encoding='utf-8', errors='replace').splitlines()[-20:]
         progress.fail(f'psp2ld failed (exit {proc.returncode}); {log_path}:\n' + '\n'.join(tail))
     symbol_map = BUILD / 'SymbolMap'
-    run('Code: writing SymbolMap (MapFileParser)', [MAP_FILE_PARSER, '-format=SNC', map_file, symbol_map], 'mapfileparser')
+    run(
+        'Code: writing SymbolMap (MapFileParser)',
+        [MAP_FILE_PARSER, '-format=SNC', map_file, symbol_map],
+        'mapfileparser',
+    )
 
     # into the build folder
     media = out / 'Media'
@@ -403,9 +454,11 @@ def build(out: Path, development=False, ui_methods=None, file_count=200, force=F
         shutil.copyfile(source, target)
     (media / 'methods_pointedto_by_uievents.xml').write_text(ui_xml, encoding='utf-8')
     shutil.copyfile(data / 'preserved_derived_types.xml', media / 'preserved_derived_types.xml')
-    log(f'Code: Il2CppAssemblies.suprx {module.stat().st_size / 2**20:.1f} MB, global-metadata.dat '
+    log(
+        f'Code: Il2CppAssemblies.suprx {module.stat().st_size / 2**20:.1f} MB, global-metadata.dat '
         f'{written[media / "Metadata" / "global-metadata.dat"].stat().st_size / 2**20:.1f} MB, '
-        f'in {time.time() - started:.0f} s')
+        f'in {time.time() - started:.0f} s'
+    )
     return list(written)
 
 

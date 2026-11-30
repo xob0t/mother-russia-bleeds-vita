@@ -57,12 +57,32 @@ def generator():
     if dll.exists() and stamp.exists() and stamp.read_text() == digest:
         return dll
     BUILD.mkdir(parents=True, exist_ok=True)
-    command = [DOTNET, 'build', '-c', 'Release', '--disable-build-servers', '-o', BUILD / 'bin',
-               f'-p:BaseIntermediateOutputPath={BUILD / "obj"}/', f'-p:CecilPath={CECIL}', SOURCE / 'Gen.csproj']
-    env = {**os.environ, 'DOTNET_ROOT': str(DOTNET.parent), 'DOTNET_CLI_TELEMETRY_OPTOUT': '1',
-           'DOTNET_NOLOGO': '1', 'DOTNET_SKIP_FIRST_TIME_EXPERIENCE': '1'}
-    code = progress.run('Building the script field reader (TypeModelGen)', [str(c) for c in command],
-                        BUILD / 'build.log', env=env, check=True)
+    command = [
+        DOTNET,
+        'build',
+        '-c',
+        'Release',
+        '--disable-build-servers',
+        '-o',
+        BUILD / 'bin',
+        f'-p:BaseIntermediateOutputPath={BUILD / "obj"}/',
+        f'-p:CecilPath={CECIL}',
+        SOURCE / 'Gen.csproj',
+    ]
+    env = {
+        **os.environ,
+        'DOTNET_ROOT': str(DOTNET.parent),
+        'DOTNET_CLI_TELEMETRY_OPTOUT': '1',
+        'DOTNET_NOLOGO': '1',
+        'DOTNET_SKIP_FIRST_TIME_EXPERIENCE': '1',
+    }
+    code = progress.run(
+        'Building the script field reader (TypeModelGen)',
+        [str(c) for c in command],
+        BUILD / 'build.log',
+        env=env,
+        check=True,
+    )
     if code:
         raise RuntimeError(f'TypeModelGen did not build; see {BUILD / "build.log"}')
     stamp.write_text(digest)
@@ -74,12 +94,17 @@ def models(managed: Path, classes):
     BUILD.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha1(repr((str(managed), sorted(set(classes)))).encode()).hexdigest()[:12]
     requests, output = BUILD / f'requests-{key}.json', BUILD / f'models-{key}.json'
-    requests.write_text(json.dumps([{'assembly': a, 'fullname': f} for a, f in sorted(set(classes))]),
-                        encoding='utf-8')
+    requests.write_text(json.dumps([{'assembly': a, 'fullname': f} for a, f in sorted(set(classes))]), encoding='utf-8')
     dll = generator()
     env = {**os.environ, 'DOTNET_ROOT': str(DOTNET.parent)}
-    r = subprocess.run([str(DOTNET), str(dll), str(managed), str(requests), str(output)], capture_output=True,
-                       text=True, errors='replace', env=env, check=False)
+    r = subprocess.run(
+        [str(DOTNET), str(dll), str(managed), str(requests), str(output)],
+        capture_output=True,
+        text=True,
+        errors='replace',
+        env=env,
+        check=False,
+    )
     if r.returncode:
         raise RuntimeError('TypeModelGen failed:\n' + '\n'.join((r.stdout + r.stderr).splitlines()[-30:]))
     return {(e['assembly'], e['fullname']): e for e in json.loads(output.read_text(encoding='utf-8'))}
@@ -92,8 +117,16 @@ class Builder:
         self.out = []
 
     def add(self, level, typ, name, size, meta=0, version=1):
-        self.out.append({'m_Level': level, 'm_Type': typ, 'm_Name': name, 'm_ByteSize': size, 'm_Version': version,
-                         'm_MetaFlag': meta})
+        self.out.append(
+            {
+                'm_Level': level,
+                'm_Type': typ,
+                'm_Name': name,
+                'm_ByteSize': size,
+                'm_Version': version,
+                'm_MetaFlag': meta,
+            }
+        )
 
     def copy(self, node, level):
         self.add(level, node.m_Type, node.m_Name, node.m_ByteSize, node.m_MetaFlag or 0, node.m_Version)

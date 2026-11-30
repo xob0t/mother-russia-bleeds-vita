@@ -95,7 +95,7 @@ Build only through the lock:
 uv run tools/lock.py run vita-build "mrb-<slug>: <purpose>" --wait 3600 -- uv run tools/pipeline.py all
 ```
 
-- Give the job a 2-hour limit. A cold import takes about an hour.
+- Give the job a 2-hour limit. The editor-free build takes 3-4 minutes; with `--unity` a cold import takes about an hour.
 - Tools that start an editor on a throwaway project of their own (`shaders/check_compile.py`, `budget/budgettest.py build|audio`) refuse to run outside a build lock, in every checkout. Run them the same way: `lock.py run vita-build ... -- uv run tools/shaders/check_compile.py ...`.
 - Never kill a build mid-import. If the limit is near, let it finish. A killed editor can leave the Library corrupt for every tree.
 - Queue in short steps with `lock.py wait vita-build --wait <s>`, then `run ... --wait 0`. Time spent waiting counts against your own limit.

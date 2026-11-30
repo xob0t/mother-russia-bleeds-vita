@@ -155,7 +155,11 @@ def scan(text: str) -> Layout:
             depth -= 1
             i += 1
             continue
-        m = KEYWORDS.match(text, i) if c.isalpha() and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == '_')) else None
+        m = (
+            KEYWORDS.match(text, i)
+            if c.isalpha() and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == '_'))
+            else None
+        )
         if not m:
             i += 1
             continue
@@ -300,8 +304,10 @@ def resolve_ambiguity(text, message):
     if not m:
         return None
     line, col, name = int(m[1]), int(m[2]), m[3]
-    types = [t.strip().split()[-1] if t.strip().split()[0] in ('in', 'out', 'inout', 'uniform') else t.strip()
-             for t in m[4].split(',')]
+    types = [
+        t.strip().split()[-1] if t.strip().split()[0] in ('in', 'out', 'inout', 'uniform') else t.strip()
+        for t in m[4].split(',')
+    ]
     types = [t.split()[0] for t in types]
     lines = text.split('\n')
     offset = sum(len(x) + 1 for x in lines[: line - 1]) + col - 1
@@ -330,11 +336,31 @@ def compile_program(text: str, stage: str, entry: str, target: int, keywords, in
             src = Path(tmp) / 'program.cg'
             src.write_text(source, encoding='utf-8')
             out, out_sdb = Path(tmp) / 'out.gxp', Path(tmp) / 'out.sdb.xml'
-            command = [str(unity.PSP2CGC), str(src), '-profile', profile, '-entry', entry, '-fastmath',
-                       '-o', str(out), '-xmlsdb', str(out_sdb), *(f'-D{d}' for d in defines),
-                       f'-I{include_dir}', f'-I{unity.CGINCLUDES}']
-            r = subprocess.run(command, capture_output=True, text=True, errors='replace', env=unity.environment(),
-                               creationflags=BELOW_NORMAL, check=False)
+            command = [
+                str(unity.PSP2CGC),
+                str(src),
+                '-profile',
+                profile,
+                '-entry',
+                entry,
+                '-fastmath',
+                '-o',
+                str(out),
+                '-xmlsdb',
+                str(out_sdb),
+                *(f'-D{d}' for d in defines),
+                f'-I{include_dir}',
+                f'-I{unity.CGINCLUDES}',
+            ]
+            r = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                errors='replace',
+                env=unity.environment(),
+                creationflags=BELOW_NORMAL,
+                check=False,
+            )
             if r.returncode == 0 and out.exists():
                 break
             # psp2cgc stops at a call two overloads fit equally; the editor's build of the same source gets the
@@ -380,7 +406,9 @@ def sdb_types(sdb: str):
     def strip(t):
         return t.split('}')[-1]
 
-    decls = {el.get('declID'): el for el in root.iter() if strip(el.tag) in ('paramdecl', 'vardecl') and el.get('declID')}
+    decls = {
+        el.get('declID'): el for el in root.iter() if strip(el.tag) in ('paramdecl', 'vardecl') and el.get('declID')
+    }
     types, dims = {}, {}
     for el in root.iter():
         tag = strip(el.tag)
@@ -414,8 +442,13 @@ def bindings(gxp: bytes, sdb: str):
     uniforms = []  # (record name, extra-list name, rows, columns, matrix)
     for p in reversed([p for p in params if p['cat'] == 'uniform']):
         declared = re.sub(r'\[.*', '', types.get(p['name'], ''))
-        matrix = bool(re.search(r'\dx\d$', declared)) or (not declared and p['comps'] == 4 and p['arr'] % 4 == 0 and
-                                                          p['arr'] >= 4 and p['name'].startswith(('glstate', '_Object', '_World', 'unity_World', 'unity_Matrix', '_Camera')))
+        matrix = bool(re.search(r'\dx\d$', declared)) or (
+            not declared
+            and p['comps'] == 4
+            and p['arr'] % 4 == 0
+            and p['arr'] >= 4
+            and p['name'].startswith(('glstate', '_Object', '_World', 'unity_World', 'unity_Matrix', '_Camera'))
+        )
         if matrix:
             count = max(1, p['arr'] // 4)
             for k in range(count):
@@ -444,7 +477,9 @@ def entry_bytes(kind: int, keywords, gxp: bytes, sdb: str) -> bytes:
     out = struct.pack('<5i', VERSION, kind, 0, 0, 0)
     out += struct.pack('<I', len(keywords)) + b''.join(lstr(k) for k in keywords)
     out += struct.pack('<I', len(code)) + code + b'\0' * (-len(code) % 4)
-    out += struct.pack('<I', source_map) + struct.pack('<I', len(pairs)) + b''.join(struct.pack('<ii', *p) for p in pairs)
+    out += (
+        struct.pack('<I', source_map) + struct.pack('<I', len(pairs)) + b''.join(struct.pack('<ii', *p) for p in pairs)
+    )
     indexed = list(enumerate(uniforms))
     ordered = [x for x in indexed if not x[1][4]] + [x for x in indexed if x[1][4]]  # vectors, then matrices
     out += struct.pack('<I', 1) + lstr('') + struct.pack('<I', 0) + struct.pack('<I', len(ordered))
@@ -521,8 +556,9 @@ def compile_shader(text: str, name: str, include_dir: Path, pool: ThreadPoolExec
 
     def run(job):
         bi, keywords, stage, src, s = job
-        return job, compile_program(src, stage, s.vertex if stage == 'vp' else s.fragment, s.target, keywords,
-                                    include_dir)
+        return job, compile_program(
+            src, stage, s.vertex if stage == 'vp' else s.fragment, s.target, keywords, include_dir
+        )
 
     results = {}
     mapped = (pool.map if pool else map)(run, jobs)
@@ -543,7 +579,9 @@ def compile_shader(text: str, name: str, include_dir: Path, pool: ThreadPoolExec
         gpu_id = int(hashlib.sha1(f'{name}:{bi}'.encode()).hexdigest()[:5], 16) % 300000 + 1
         block = layout.blocks[bi]
         indent = re.match(r'[ \t]*', text[block.start :]).group(0)
-        replacement[bi] = f'{indent}GpuProgramID {gpu_id}\n' + program_list('vp', lists['vp']) + program_list('fp', lists['fp'])
+        replacement[bi] = (
+            f'{indent}GpuProgramID {gpu_id}\n' + program_list('vp', lists['vp']) + program_list('fp', lists['fp'])
+        )
     # the text: cut and replace from the end back, so earlier offsets hold
     edits = []  # (start, end, new text)
     for start, end, _ in layout.includes:

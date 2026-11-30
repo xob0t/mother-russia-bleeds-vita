@@ -20,8 +20,16 @@ from builder import objects, textures
 from builder.check_serialized import data_files
 from builder.serialized import SerializedFile
 
-FIELDS = ['m_Width', 'm_Height', 'm_TextureFormat', 'm_MipCount', 'm_CompleteImageSize', 'm_IsReadable',
-          'm_TextureSettings', 'm_LightmapFormat']
+FIELDS = [
+    'm_Width',
+    'm_Height',
+    'm_TextureFormat',
+    'm_MipCount',
+    'm_CompleteImageSize',
+    'm_IsReadable',
+    'm_TextureSettings',
+    'm_LightmapFormat',
+]
 
 
 def reference_textures(media: Path):

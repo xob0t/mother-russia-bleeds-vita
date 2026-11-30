@@ -1,6 +1,6 @@
 """Compare the builder's sprites (the game's, moved onto the project's textures: sprites.py) with the editor's build.
 
-    uv run tools/builder/check_sprites.py <editor build's Media folder>
+uv run tools/builder/check_sprites.py <editor build's Media folder>
 """
 
 import collections
@@ -86,8 +86,13 @@ def main():
             ]
             if diff:
                 stats['differ'] += 1
-                bad[tuple(diff)].append((rel, entry['name'], {k: (mine.get(k, mine['m_RD'].get(k)),
-                                                                   r.get(k, r['m_RD'].get(k))) for k in diff}))
+                bad[tuple(diff)].append(
+                    (
+                        rel,
+                        entry['name'],
+                        {k: (mine.get(k, mine['m_RD'].get(k)), r.get(k, r['m_RD'].get(k))) for k in diff},
+                    )
+                )
             else:
                 stats['same'] += 1
             same_mesh = len(mine['m_RD']['vertices']) == len(r['m_RD']['vertices'])

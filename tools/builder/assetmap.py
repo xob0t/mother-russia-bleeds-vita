@@ -72,8 +72,9 @@ def decode(game: GameData, file, tex):
     from UnityPy.export.Texture2DConverter import parse_image_data
 
     data = game.image_data(file, tex)
-    return parse_image_data(data, tex['m_Width'], tex['m_Height'], tex['m_TextureFormat'], (5, 3, 6, 0),
-                            BuildTarget.StandaloneWindows64).convert('RGBA')
+    return parse_image_data(
+        data, tex['m_Width'], tex['m_Height'], tex['m_TextureFormat'], (5, 3, 6, 0), BuildTarget.StandaloneWindows64
+    ).convert('RGBA')
 
 
 def same_pixels(image, png: Path, tolerance=6.0):
@@ -120,8 +121,11 @@ def build_map(game: GameData, exported: Path, step=None):
             if step:
                 step.advance()
             key = f'{file}:{o.path_id}'
-            cands = [r for r in sized.get((t['m_Width'], t['m_Height']), []) if Path(r).stem == safe(name) or
-                     stem_base(Path(r).stem) == safe(name)]
+            cands = [
+                r
+                for r in sized.get((t['m_Width'], t['m_Height']), [])
+                if Path(r).stem == safe(name) or stem_base(Path(r).stem) == safe(name)
+            ]
             if len(cands) == 1 and len(members) == 1:
                 textures[key] = cands[0]
                 continue
@@ -152,8 +156,13 @@ def build_map(game: GameData, exported: Path, step=None):
             clips[f'{file}:{o.path_id}'] = cands[0]
         else:
             clips_unmatched.append((f'{file}:{o.path_id}', c['m_Name'], len(cands)))
-    return {'textures': textures, 'unmatched textures': unmatched, 'by pixels': by_pixels, 'clips': clips,
-            'unmatched clips': clips_unmatched}
+    return {
+        'textures': textures,
+        'unmatched textures': unmatched,
+        'by pixels': by_pixels,
+        'clips': clips,
+        'unmatched clips': clips_unmatched,
+    }
 
 
 def load(game: GameData, exported: Path = RIP / 'ExportedProject', step=None):
@@ -176,11 +185,13 @@ def main():
     game = GameData()
     with progress.step('Matching the game textures to the export') as step:
         result = load(game, step=step)
-    print(f"{len(result['textures'])} textures matched ({result['by pixels']} by their pixels), "
-          f"{len(result['unmatched textures'])} not matched")
+    print(
+        f'{len(result["textures"])} textures matched ({result["by pixels"]} by their pixels), '
+        f'{len(result["unmatched textures"])} not matched'
+    )
     for u in result['unmatched textures']:
         print('  ', u)
-    print(f"{len(result['clips'])} clips matched, {len(result['unmatched clips'])} not")
+    print(f'{len(result["clips"])} clips matched, {len(result["unmatched clips"])} not')
     for u in result['unmatched clips']:
         print('  ', u)
 

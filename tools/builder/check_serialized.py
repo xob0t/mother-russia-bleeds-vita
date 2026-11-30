@@ -1,6 +1,6 @@
 """Check that serialized.py reads and writes the game's data files (and a build's) byte for byte.
 
-    uv run tools/builder/check_serialized.py [<Data folder>...]
+uv run tools/builder/check_serialized.py [<Data folder>...]
 """
 
 import sys
@@ -36,9 +36,13 @@ def main():
             count += 1
             if again != data:
                 bad += 1
-                first = next((i for i, (a, b) in enumerate(zip(again, data, strict=False)) if a != b), min(len(again), len(data)))
-                print(f'DIFFERS {path}: {len(again)} vs {len(data)} bytes, first at {first}; data offset '
-                      f'{sf.layout["data_offset"]}, metadata ends past {meta_end}')
+                first = next(
+                    (i for i, (a, b) in enumerate(zip(again, data, strict=False)) if a != b), min(len(again), len(data))
+                )
+                print(
+                    f'DIFFERS {path}: {len(again)} vs {len(data)} bytes, first at {first}; data offset '
+                    f'{sf.layout["data_offset"]}, metadata ends past {meta_end}'
+                )
         print(f'{folder}: {count} files read and written again')
     sys.exit(1 if bad else 0)
 

@@ -35,8 +35,9 @@ class _File:
 
 def read(class_id: int, data: bytes, tree=None):
     reader = EndianBinaryReader(data, '<')
-    return TypeTreeHelper.read_typetree(tree or node(class_id), reader, as_dict=True, byte_size=len(data),
-                                        check_read=True)
+    return TypeTreeHelper.read_typetree(
+        tree or node(class_id), reader, as_dict=True, byte_size=len(data), check_read=True
+    )
 
 
 def write(class_id: int, value: dict, tree=None) -> bytes:

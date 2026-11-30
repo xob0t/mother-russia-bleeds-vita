@@ -20,12 +20,14 @@ def script_of(game, file, o):
     ref = base['m_Script']
     sf = game.files[file]
     target = file if ref['m_FileID'] == 0 else sf.file_name(ref['m_FileID'])
-    target = next((n for n in game.files if n.lower() == target.lower() or n.lower().endswith('/' + target.lower())), target)
+    target = next(
+        (n for n in game.files if n.lower() == target.lower() or n.lower().endswith('/' + target.lower())), target
+    )
     ms = game.files[target].objects.get(ref['m_PathID'])
     if ms is None:
         return None
     t = objects.read(115, ms.data)
-    full = f"{t['m_Namespace']}.{t['m_ClassName']}" if t['m_Namespace'] else t['m_ClassName']
+    full = f'{t["m_Namespace"]}.{t["m_ClassName"]}' if t['m_Namespace'] else t['m_ClassName']
     return t['m_AssemblyName'], full
 
 

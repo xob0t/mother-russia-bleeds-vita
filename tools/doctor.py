@@ -141,7 +141,9 @@ GAME_CODE = {
     '903b5fb5378c6a09da97263436c344cd111b28511053698579367be62fb41390': 'Steam build 1390163',
     'c951810b75ed6b14e40fc31ca7d7f762c081319dd0fb4324969872e32d15661f': 'GOG',
 }
-FREE_GB = 12  # a first build: the export 1.2 GB, the project 3 GB (3 more with the editor's Library), the caches, the build
+FREE_GB = (
+    12  # a first build: the export 1.2 GB, the project 3 GB (3 more with the editor's Library), the caches, the build
+)
 
 
 @dataclass
@@ -274,10 +276,21 @@ def checks(unity=False):
     out.append(Check('C# compiler (.NET Framework 4)', CSC.exists(), str(CSC), 'comes with Windows'))
     data = paths.unity_data()
     gaps = missing(data, UNITY_FILES_CHECKED)
-    source = ('extracted' if data == paths.EXTERNAL / f'unity-{UNITY_VERSION}' / 'Editor' / 'Data'
-              else 'MRB_UNITY_DATA' if os.environ.get('MRB_UNITY_DATA') else 'an installed editor\'s')
-    out.append(Check(f"Unity {UNITY_VERSION}'s files", not gaps,
-                     f'{data} ({source})' if not gaps else f'{data} lacks {", ".join(gaps[:3])}', SETUP))
+    source = (
+        'extracted'
+        if data == paths.EXTERNAL / f'unity-{UNITY_VERSION}' / 'Editor' / 'Data'
+        else 'MRB_UNITY_DATA'
+        if os.environ.get('MRB_UNITY_DATA')
+        else "an installed editor's"
+    )
+    out.append(
+        Check(
+            f"Unity {UNITY_VERSION}'s files",
+            not gaps,
+            f'{data} ({source})' if not gaps else f'{data} lacks {", ".join(gaps[:3])}',
+            SETUP,
+        )
+    )
     sdk = next((c for c in sdk_candidates() if (c / SDK_TOOLS[0]).exists()), None)
     if sdk is None:
         out.append(Check('PS Vita SDK', False, 'not found (SCE_PSP2_SDK_DIR, C:\\vitasdk\\sdk)', SETUP))
@@ -294,27 +307,47 @@ def checks(unity=False):
         code = (player or game) / 'Mother Russia Bleeds_Data' / 'Managed' / 'Assembly-CSharp.dll'
         release = GAME_CODE.get(file_hash(code)) if code.exists() else None
         others = [f'{paths.game_source(f)} at {f}' for f in paths.game_installs() if f.resolve() != game.resolve()]
-        detail = (f'{game}: {paths.game_source(game)} ({release or "another release than the rules were written for"})'
-                  + (f', found by {how}' if how == 'MRB_GAME' else '') + (f'; also {", ".join(others)}' if others else ''))
+        detail = (
+            f'{game}: {paths.game_source(game)} ({release or "another release than the rules were written for"})'
+            + (f', found by {how}' if how == 'MRB_GAME' else '')
+            + (f'; also {", ".join(others)}' if others else '')
+        )
         out.append(Check('the game', player is not None, detail, f'{SETUP} --game <folder>'))
         if release is None:
-            out.append(Check('the game release', False, "not Steam build 1390163 or GOG's: it may build, a rule may "
-                             'stop', 'update the game, or have Steam or GOG Galaxy verify its files', required=False))
+            out.append(
+                Check(
+                    'the game release',
+                    False,
+                    "not Steam build 1390163 or GOG's: it may build, a rule may stop",
+                    'update the game, or have Steam or GOG Galaxy verify its files',
+                    required=False,
+                )
+            )
     seven = seven_zip()
     out.append(Check('7-Zip', bool(seven), seven or 'not found (setup unpacks its own)', SETUP, required=False))
     gb = free_gb(paths.SHARED)
-    out.append(Check('Free space', gb >= FREE_GB, f'{gb:.0f} GB on {paths.SHARED.anchor} (a first build wants about '
-                     f'{FREE_GB})', 'free some space'))
+    out.append(
+        Check(
+            'Free space',
+            gb >= FREE_GB,
+            f'{gb:.0f} GB on {paths.SHARED.anchor} (a first build wants about {FREE_GB})',
+            'free some space',
+        )
+    )
     if unity:
         editor = EDITOR / 'Editor' / 'Unity.exe'
-        out.append(Check(f'Unity {UNITY_VERSION} editor (--unity)', editor.exists(), str(editor),
-                         f'{SETUP} --unity'))
+        out.append(Check(f'Unity {UNITY_VERSION} editor (--unity)', editor.exists(), str(editor), f'{SETUP} --unity'))
         module = EDITOR / 'Editor' / 'Data' / 'PlaybackEngines' / 'PSP2Player' / 'PSP2Player_Il2cpp.self'
         out.append(Check('its PS Vita module (--unity)', module.exists(), str(module.parent), f'{SETUP} --unity'))
         root = sce_root()
-        out.append(Check('Target Manager Server, Publishing Tools (--unity)', root is not None,
-                         str(root) if root else 'psp2ctrl, psp2run, psp2pubcmd not under SCE_ROOT_DIR',
-                         "install them from the SDK's TMServer and PublishingTools .msi files"))
+        out.append(
+            Check(
+                'Target Manager Server, Publishing Tools (--unity)',
+                root is not None,
+                str(root) if root else 'psp2ctrl, psp2run, psp2pubcmd not under SCE_ROOT_DIR',
+                "install them from the SDK's TMServer and PublishingTools .msi files",
+            )
+        )
     return out
 
 

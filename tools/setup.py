@@ -93,11 +93,18 @@ def download(url, destination: Path, digest):
 
 def authenticode(path: Path):
     """(status, signer subject) from PowerShell's Get-AuthenticodeSignature."""
-    script = ('$s = Get-AuthenticodeSignature -LiteralPath $env:SETUP_SIGNED_FILE; '
-              'Write-Output $s.Status; Write-Output $s.SignerCertificate.Subject')
+    script = (
+        '$s = Get-AuthenticodeSignature -LiteralPath $env:SETUP_SIGNED_FILE; '
+        'Write-Output $s.Status; Write-Output $s.SignerCertificate.Subject'
+    )
     with progress.step(f'Checking the signature of {path.name}'):
-        r = subprocess.run(['powershell', '-NoProfile', '-Command', script], capture_output=True, text=True,
-                           env={**os.environ, 'SETUP_SIGNED_FILE': str(path)}, check=False)
+        r = subprocess.run(
+            ['powershell', '-NoProfile', '-Command', script],
+            capture_output=True,
+            text=True,
+            env={**os.environ, 'SETUP_SIGNED_FILE': str(path)},
+            check=False,
+        )
     lines = r.stdout.strip().splitlines() + ['', '']
     return lines[0].strip(), lines[1].strip()
 
@@ -105,8 +112,10 @@ def authenticode(path: Path):
 def verify_unity_signature(path: Path):
     status, subject = authenticode(path)
     if status != 'Valid' or 'Unity Technologies' not in subject:
-        sys.exit(f'{path.name}: no valid Authenticode signature of Unity Technologies (status {status}, signer '
-                 f'{subject or "none"}); not extracted or run')
+        sys.exit(
+            f'{path.name}: no valid Authenticode signature of Unity Technologies (status {status}, signer '
+            f'{subject or "none"}); not extracted or run'
+        )
     say('unity', f'{path.name}: signed by {subject.split(",")[0]}')
 
 
@@ -129,7 +138,9 @@ class Setup:
         if self.args.dry_run:
             say('assetripper', f'would download {doctor.ASSETRIPPER_ZIP[0]}')
             return
-        archive = download(*doctor.ASSETRIPPER_ZIP[:1], DOWNLOADS / 'AssetRipper_win_x64.zip', doctor.ASSETRIPPER_ZIP[1])
+        archive = download(
+            *doctor.ASSETRIPPER_ZIP[:1], DOWNLOADS / 'AssetRipper_win_x64.zip', doctor.ASSETRIPPER_ZIP[1]
+        )
         with progress.step('Extracting AssetRipper'), zipfile.ZipFile(archive) as z:
             z.extractall(doctor.ASSETRIPPER.parent)
         say('assetripper', f'installed into {doctor.ASSETRIPPER.parent}')
@@ -141,7 +152,9 @@ class Setup:
         if self.args.dry_run:
             say('dotnet', f'would download the .NET {doctor.DOTNET_VERSION} SDK')
             return
-        archive = download(doctor.DOTNET_ZIP[0], DOWNLOADS / doctor.DOTNET_ZIP[0].rsplit('/', 1)[1], doctor.DOTNET_ZIP[1])
+        archive = download(
+            doctor.DOTNET_ZIP[0], DOWNLOADS / doctor.DOTNET_ZIP[0].rsplit('/', 1)[1], doctor.DOTNET_ZIP[1]
+        )
         with progress.step('Extracting the .NET SDK'), zipfile.ZipFile(archive) as z:
             z.extractall(doctor.DOTNET.parent)
         say('dotnet', f'installed into {doctor.DOTNET.parent}')
@@ -181,8 +194,11 @@ class Setup:
             say('unity-files', f'already in place ({target})')
             return
         if self.args.dry_run:
-            say('unity-files', f'would download the {paths.UNITY_VERSION} editor and PS Vita module installers and '
-                f'extract their files into {UNITY_FILES}')
+            say(
+                'unity-files',
+                f'would download the {paths.UNITY_VERSION} editor and PS Vita module installers and '
+                f'extract their files into {UNITY_FILES}',
+            )
             return
         if doctor.free_gb(paths.EXTERNAL) < doctor.UNITY_FILES_GB:
             sys.exit(f"Unity's files need about {doctor.UNITY_FILES_GB} GB free on {paths.EXTERNAL.anchor}")
@@ -197,8 +213,10 @@ class Setup:
             out = partial if module == 'editor' else partial / 'vita'
             with progress.step(f'Extracting from {installer.name}'):
                 # 7-Zip exits with 1 for a warning: it reads the installer's files, not its script's commands
-                code = subprocess.run([seven, 'x', '-y', '-bso0', '-bsp0', f'-o{out}', str(installer),
-                                       *doctor.UNITY_FILES[module]], check=False).returncode
+                code = subprocess.run(
+                    [seven, 'x', '-y', '-bso0', '-bsp0', f'-o{out}', str(installer), *doctor.UNITY_FILES[module]],
+                    check=False,
+                ).returncode
             if code not in (0, 1):
                 sys.exit(f'7-Zip exited with code {code} extracting {installer.name}')
         player = partial / 'Editor' / 'Data' / 'PlaybackEngines' / 'PSP2Player'
@@ -218,8 +236,10 @@ class Setup:
         """--unity: the editor and its PS Vita module installed (both need administrator rights)."""
         unity_exe = doctor.EDITOR / 'Editor' / 'Unity.exe'
         module = doctor.EDITOR / 'Editor' / 'Data' / 'PlaybackEngines' / 'PSP2Player' / 'PSP2Player_Il2cpp.self'
-        for name, done, flags in (('editor', unity_exe, f'/S /D={doctor.EDITOR}'),
-                                  ('vita', module, f'/S /D={doctor.EDITOR}')):
+        for name, done, flags in (
+            ('editor', unity_exe, f'/S /D={doctor.EDITOR}'),
+            ('vita', module, f'/S /D={doctor.EDITOR}'),
+        ):
             if done.exists():
                 say('unity', f'{name}: already installed ({done})')
                 continue
@@ -232,8 +252,10 @@ class Setup:
             say('unity', f'installing {installer.name} (Windows asks for administrator rights)')
             with progress.step(f'Installing {installer.name}'):
                 # The module's installer requires elevation in its manifest; the editor's elevates itself.
-                ps = (f'$p = Start-Process -FilePath "{installer}" -ArgumentList "{flags}" -Verb RunAs -Wait '
-                      '-PassThru; exit $p.ExitCode')
+                ps = (
+                    f'$p = Start-Process -FilePath "{installer}" -ArgumentList "{flags}" -Verb RunAs -Wait '
+                    '-PassThru; exit $p.ExitCode'
+                )
                 code = subprocess.run(['powershell', '-NoProfile', '-Command', ps], check=False).returncode
             if code or not done.exists():
                 sys.exit(f'{installer.name} exited with {code}; {done} is not there')
@@ -257,8 +279,11 @@ class Setup:
     def download_sdk(self):
         url, digest = doctor.VITA_SDK_ZIP
         if self.args.dry_run:
-            say('vita-sdk', f'no PS Vita SDK found; would download {url}, extract it to {doctor.VITA_SDK_FOLDER} and '
-                f'patch it to {doctor.format_sdk_version(doctor.VITA_SDK_PATCHED)}')
+            say(
+                'vita-sdk',
+                f'no PS Vita SDK found; would download {url}, extract it to {doctor.VITA_SDK_FOLDER} and '
+                f'patch it to {doctor.format_sdk_version(doctor.VITA_SDK_PATCHED)}',
+            )
             return None
         say('vita-sdk', 'no PS Vita SDK found; downloading SDK 3.570 (350 MB) from archive.org')
         archive = download(url, DOWNLOADS / 'PSVITA.zip', digest)
@@ -291,8 +316,9 @@ class Setup:
                 with zipfile.ZipFile(source) as z:
                     z.extractall(destination)
             else:
-                subprocess.run([self.seven_zip(), 'x', '-y', '-bso0', '-bsp0', f'-o{destination}', str(source)],
-                               check=True)
+                subprocess.run(
+                    [self.seven_zip(), 'x', '-y', '-bso0', '-bsp0', f'-o{destination}', str(source)], check=True
+                )
         sdk = doctor.find_sdk_root(destination)
         if sdk is None:
             sys.exit(f'--vita-sdk: no PS Vita SDK in {destination} after extracting')
@@ -322,8 +348,10 @@ class Setup:
             self.set_env('game', 'MRB_GAME', folder)
             return
         found, how = paths.find_game()
-        say('game', f'{paths.game_source(found)} install at {found} ({how})' if found else
-            f'{how}: pass --game <folder>')
+        say(
+            'game',
+            f'{paths.game_source(found)} install at {found} ({how})' if found else f'{how}: pass --game <folder>',
+        )
 
     def run(self):
         self.python()

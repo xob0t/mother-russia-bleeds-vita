@@ -67,7 +67,11 @@ def main():
             if r is None:
                 stats['no reference'] += 1
                 continue
-            mine = blob_reader.subprograms({'m_SubProgramBlob': compiled.blob, 'decompressedSize': compiled.size}) if compiled.blob else []
+            mine = (
+                blob_reader.subprograms({'m_SubProgramBlob': compiled.blob, 'decompressedSize': compiled.size})
+                if compiled.blob
+                else []
+            )
             theirs = programs(r)
             if compiled.script == r['m_Script']:
                 stats['text identical'] += 1

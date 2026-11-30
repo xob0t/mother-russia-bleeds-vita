@@ -38,21 +38,29 @@ def meta_sprites(meta_path: Path, size):
     mode = int(s.get('spriteMode', 1))
     if mode == 1:
         b = s.get('spriteBorder') or {}
-        return [{
-            'name': meta_path.name[: -len('.png.meta')],
-            'rect': (0.0, 0.0, float(size[0]), float(size[1])),
-            'pivot': _pivot(s.get('alignment', 0), s.get('spritePivot') or {'x': 0.5, 'y': 0.5}),
-            'border': tuple(float(b.get(k, 0)) for k in 'xyzw'),
-        }], ppu, extrude
+        return (
+            [
+                {
+                    'name': meta_path.name[: -len('.png.meta')],
+                    'rect': (0.0, 0.0, float(size[0]), float(size[1])),
+                    'pivot': _pivot(s.get('alignment', 0), s.get('spritePivot') or {'x': 0.5, 'y': 0.5}),
+                    'border': tuple(float(b.get(k, 0)) for k in 'xyzw'),
+                }
+            ],
+            ppu,
+            extrude,
+        )
     out = []
     for e in (s.get('spriteSheet') or {}).get('sprites') or []:
         r, b = e['rect'], e.get('border') or {}
-        out.append({
-            'name': str(e['name']),
-            'rect': (float(r['x']), float(r['y']), float(r['width']), float(r['height'])),
-            'pivot': _pivot(e.get('alignment', 0), e.get('pivot') or {'x': 0.5, 'y': 0.5}),
-            'border': tuple(float(b.get(k, 0)) for k in 'xyzw'),
-        })
+        out.append(
+            {
+                'name': str(e['name']),
+                'rect': (float(r['x']), float(r['y']), float(r['width']), float(r['height'])),
+                'pivot': _pivot(e.get('alignment', 0), e.get('pivot') or {'x': 0.5, 'y': 0.5}),
+                'border': tuple(float(b.get(k, 0)) for k in 'xyzw'),
+            }
+        )
     return out, ppu, extrude
 
 

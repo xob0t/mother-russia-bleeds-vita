@@ -85,8 +85,21 @@ def fsb_info(bank: bytes):
 def command(source: Path, out: Path, s: dict, scratch: Path):
     fmt = FORMATS[s['format']]
     library = unity.PSP2_PLAYER / 'Tools' / 'FSBTool' / 'x86'  # FSBTool.exe is 32-bit
-    args = [str(unity.FSBTOOL), '-i', str(source), '-o', str(out), '-l', str(library), '-h', str(scratch),
-            '-c', fmt, '-C', 'fsb']
+    args = [
+        str(unity.FSBTOOL),
+        '-i',
+        str(source),
+        '-o',
+        str(out),
+        '-l',
+        str(library),
+        '-h',
+        str(scratch),
+        '-c',
+        fmt,
+        '-C',
+        'fsb',
+    ]
     if s['mono']:
         args.append('-m')
     if s['rate_setting'] == 2 and s['rate']:
@@ -108,8 +121,14 @@ def encode(source: Path, meta_path: Path):
         CACHE.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
             out = Path(tmp) / 'out.fsb'
-            result = subprocess.run(command(source, out, s, Path(tmp)), capture_output=True, text=True,
-                                    errors='replace', creationflags=BELOW_NORMAL, check=False)
+            result = subprocess.run(
+                command(source, out, s, Path(tmp)),
+                capture_output=True,
+                text=True,
+                errors='replace',
+                creationflags=BELOW_NORMAL,
+                check=False,
+            )
             if result.returncode or not out.exists():
                 raise RuntimeError(f'FSBTool failed on {source} ({result.returncode}): {result.stdout}{result.stderr}')
             out.replace(cached)
