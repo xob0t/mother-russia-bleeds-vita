@@ -61,6 +61,19 @@ What they showed for master 04ff2ae (`mrb-vita-20261130-0823-f316e766.vpk`):
 - **Shaders.** 460 of 464 programs are identical, but for psp2cgc's 4-byte hash of the source file's name; 101 of 103 texts are identical but for the program IDs.
 - **Preload lists.** The levels' lists come out within a few entries of the editor's.
 
+The VPKs have the same 212 files. The builder's is 3 MB bigger: the characters' prefabs stay in the `sharedassets` files, where the editor moves them into `resources.assets`.
+
+The builder is deterministic: two Steam builds of the same commit, an hour apart, gave the same VPK (sha256 `ffaf337a...`).
+
+## GOG against Steam
+
+At d714511, a GOG build and a Steam build have the same 212 file names, except one pair (below). 155 files are identical. The 55 that differ follow the games' own differences:
+- the code (`il2CppAssemblies.suprx`, `global-metadata.dat`, `SymbolMap`), because GOG's Assembly-CSharp differs in 9 methods;
+- the 49 levels and `globalgamemanagers`, because GOG's differ;
+- `sharedassets47` and `sharedassets48`, because GOG swaps the Credits and Loading scenes. Steam's 47 is GOG's 48, byte for byte. Steam's 48 is GOG's 47, except for the name of its `.resS` file inside it.
+
+In Vita3K both play Level 1-1 with the bot (`-mrb-autoplay`) at a median 60 fps with no exceptions, and both look the same in Level 3-1.
+
 ## What the editor still does that the builder doesn't
 
 - **Surface shaders.** Pixel-Tint's `-mrb-lit tint` SubShader (LOD 250) is a Unity surface shader: only the editor's surface shader generator turns it into passes. The builder leaves it out, so `-mrb-lit tint` draws Pixel-Tint with the next SubShader, the one-pass one. The default (`onepass`) is unchanged.
