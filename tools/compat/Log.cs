@@ -10,7 +10,9 @@ using UnityEngine;
 // Errors and exceptions carry their stack traces; a message repeated back to back is one line with a count;
 // nothing more is written once the file reaches MaxBytes, so an error every frame can't fill the card.
 // A thread of its own writes and flushes the lines (a write to the memory card can take seconds, and the
-// main thread logs), at least every FlushMs; a crash loses at most that much.
+// main thread logs), at least every FlushMs; a crash loses at most that much. A write that fails (the card not back
+// yet after a resume, say) is tried again with the file reopened, every second for up to a minute, before the log
+// gives up.
 // Installed before the first scene loads, from MrbCompat itself: nothing in the game calls it.
 namespace MrbCompat
 {
@@ -18,6 +20,7 @@ namespace MrbCompat
     {
         const long MaxBytes = 8 << 20;
         const int FlushMs = 500;
+        const int RetrySeconds = 60;
 
         static readonly object gate = new object();
         static readonly Queue<string> pending = new Queue<string>();
@@ -25,7 +28,8 @@ namespace MrbCompat
         static string last;
         static int repeats;
         static long written;
-        static bool full;
+        static bool full, stopped;
+        static string path;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
         static void Install()
@@ -34,7 +38,8 @@ namespace MrbCompat
             try
             {
                 string folder = Platform.Folder();
-                string path = folder + "/log.txt", previous = folder + "/log.prev.txt";
+                path = folder + "/log.txt";
+                string previous = folder + "/log.prev.txt";
                 if (File.Exists(path))
                 {
                     if (File.Exists(previous)) File.Delete(previous);
@@ -61,7 +66,7 @@ namespace MrbCompat
                 : type + ": " + message + "\n" + stack;
             lock (gate)
             {
-                if (full) return;
+                if (stopped || full) return;
                 if (entry == last)
                 {
                     repeats++;
@@ -99,17 +104,44 @@ namespace MrbCompat
                     pending.Clear();
                 }
                 if (lines.Count == 0) continue;
-                try
+                if (!Write(lines))
                 {
-                    foreach (string line in lines) writer.WriteLine(line);
-                    writer.Flush();
-                }
-                catch (Exception)
-                {
-                    return;  // the card is gone or full: nothing left to report to
+                    // The card is gone or full: nothing left to report to. Stop queuing (Received drops the lines).
+                    lock (gate)
+                    {
+                        stopped = true;
+                        pending.Clear();
+                    }
+                    return;
                 }
                 lines.Clear();
             }
+        }
+
+        // Writes the lines, reopening the file and trying again for up to RetrySeconds after a failure.
+        static bool Write(List<string> lines)
+        {
+            string failure = null;
+            for (int attempt = 0; attempt <= RetrySeconds; attempt++)
+            {
+                try
+                {
+                    if (writer == null) writer = new StreamWriter(path, true, new UTF8Encoding(false));
+                    if (failure != null) writer.WriteLine("(log: a write failed, " + failure + "; written again after " + attempt + " s)");
+                    foreach (string line in lines) writer.WriteLine(line);
+                    writer.Flush();
+                    return true;
+                }
+                catch (Exception exception)
+                {
+                    if (failure == null) failure = exception.GetType().Name + ": " + exception.Message;
+                    try { if (writer != null) writer.Dispose(); }
+                    catch (Exception) { }
+                    writer = null;
+                    Thread.Sleep(1000);
+                }
+            }
+            return false;
         }
     }
 }
