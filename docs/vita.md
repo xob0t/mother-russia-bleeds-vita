@@ -89,6 +89,21 @@ The build locks, `vita-build` and `pc-build`, are this repository's own, in the 
 - When the display goes off on its idle timer, the system pauses the game, while FTP and the command server keep answering. `log`, `launch`, `quit`, `status` and `shot` send `nosleep on; screen on` first.
 - Leave the sound on during test runs, and leave other apps and their data alone.
 
+## Sleep and resume
+
+On 2026-11-30 the user put the console to sleep at the main menu (build `mrb-vita-20261130-0823-f316e766`) and woke it a few minutes later: the game's picture stayed but nothing answered, the Settings app hung too, and Wi-Fi never came back, so the console had to be restarted. The log (`work/playtest/hang1`) ended at the menu with nothing after the sleep, and no crash dump was written. A second try didn't hang, and other games sleep normally on this console, so it is a race in this port.
+
+Our only code that calls the system on a timer of its own is PerfClock's keeper (`tools/compat/PerfClock.cs`), which sets the clocks through `scePowerSet*ClockFrequency` every 2 s when they are off target, and a resume resets them. It used to make that call within 2 s of waking, while the system was still restoring its own power state; Settings (battery, power) and Wi-Fi both wait on that same power service.
+
+What the app sees of a sleep, from the diagnostic build (`mrb-vita-20261130-1229-54a7817f`, a 76.5 s sleep at the menu, 13:17-13:18:17): no `OnApplicationPause` at all and no `focus off` before the sleep; at the wake, `focus on` and the main thread's first frame together (13:18:17), the MrbPower thread 0.2 s later, and the keeper's first scePower calls (Gets; the clocks were still 444/222, so no Set) 1.2 s after the wake. Before the fix that call could land anywhere in the first 2 s, and a Set when the system had put the clocks back. So the guard can't count on a pause before the sleep: what it has is the focus event and the wall-clock jumps after it.
+
+- The keeper makes no scePower call while the app is paused or unfocused, or within `-mrb-clock-settle <s>` (default 5) of a resume, a refocus or a jump of the wall clock that any of the watchers sees. A 2 s wait that took much longer by the wall clock counts as a resume.
+- `-mrb-clock off` loads no MrbClock at all: no plugin, no keeper, the clocks are the system's.
+- `tools/compat/PowerWatch.cs` logs what the app sees: `MRB_POWER pause on|off`, `focus on|off`, `thread back after <s> s` (a background thread), `main thread back after <s> s`, each with the time of day, and the keeper adds `MRB_CLOCK keeper back after <s> s`, `held` and `hold over`. A log pulled after a hang says how far the resume got. `-mrb-power-log off` silences the lines; the hold stays.
+- The log thread tries a failed write again every second for up to a minute, reopening the file, rather than stopping at the first error.
+
+MRB_DIRECT reads Unity's `Input`, not `sceCtrl`, and nothing else of ours calls the system on its own thread: the reads of `lights.txt` and `perf.txt`, the GPU passes and keep-rt run on the main thread, which doesn't run while the app is suspended.
+
 ## The flags file
 
 The PS Vita gives a player no command line, so MrbCompat reads its flags (`-mrb-...`) from `ux0:data/MRB/args.txt` as well as from the command line (`tools/compat/Platform.cs`).
