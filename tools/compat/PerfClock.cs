@@ -17,8 +17,12 @@ using UnityEngine;
 //                       the clocks are the power mode's (or whatever an earlier app left: docs/perf.md)
 // The same flags in ux0:data/MRB/perf.txt (read every 2 s while the game runs, as PerfLights' lights.txt) set the
 // clocks exactly, lower ones included, for A/B runs without a restart (tools/perf.py run --live).
-// Logs MRB_CLOCK lines at start and on each change, and "keeper back after <s> s" when the keeper's 2 s wait took
-// much longer by the wall clock (a suspend), before its first scePower call (docs/vita.md, Sleep and resume).
+// Sleep and resume (docs/vita.md): the keeper makes no scePower call (and reads no perf.txt) while PowerWatch.Hold
+// says the app is paused, unfocused or less than -mrb-clock-settle seconds (default 5) past a resume, and a 2 s wait
+// that took much longer by the wall clock (a suspend) starts that wait itself. The system restores the clocks on its
+// own as it resumes; a hang of the whole console after a wake (2026-11-30) left the keeper's call there as the
+// suspect. Lines: "keeper back after <s> s", "held (...)" once per hold, "reset" when it sets them again.
+// Logs MRB_CLOCK lines at start and on each change.
 // Off the PS Vita: nothing.
 namespace MrbCompat
 {
@@ -144,6 +148,7 @@ namespace MrbCompat
         static void Keep()
         {
             DateTime last = DateTime.UtcNow;
+            bool held = false;
             while (true)
             {
                 Thread.Sleep(2000);
@@ -153,12 +158,31 @@ namespace MrbCompat
                 try
                 {
                     if (gap >= PowerWatch.GapSeconds)
-                        Debug.Log("MRB_CLOCK keeper back after " + gap.ToString("F1") + " s at " + now.ToLocalTime().ToString("HH:mm:ss") + ", checking the clocks");
+                    {
+                        PowerWatch.Resumed();
+                        Debug.Log("MRB_CLOCK keeper back after " + gap.ToString("F1") + " s at " + Clock() + ": no scePower call for " +
+                                  PowerWatch.Settle.ToString("F0") + " s");
+                        held = true;
+                        continue;
+                    }
+                    if (PowerWatch.Hold)
+                    {
+                        if (!held) Debug.Log("MRB_CLOCK held at " + Clock() + " (app paused, unfocused or just resumed)");
+                        held = true;
+                        continue;
+                    }
+                    if (held) Debug.Log("MRB_CLOCK hold over at " + Clock() + ", checking the clocks");
+                    held = false;
                     Live();
                     Apply(false);
                 }
                 catch (Exception) { return; }
             }
+        }
+
+        static string Clock()
+        {
+            return DateTime.Now.ToString("HH:mm:ss");
         }
     }
 }

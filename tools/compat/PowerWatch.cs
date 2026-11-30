@@ -10,7 +10,12 @@ using UnityEngine;
 //                                              Thread.Sleep) saw the wall clock jump: the app's threads run again
 //   MRB_POWER main thread back after <s> s     the main thread's first Update after a jump of the wall clock (also
 //                                              a long loading frame: the line gives realtimeSinceStartup's step too)
-//   -mrb-power-log off    none of this (no thread, no component)
+// It also tells PerfClock's keeper when to leave the system's power service alone (Hold): while the app is paused or
+// unfocused, and for Settle seconds after it is resumed, refocused, or any of these watchers (the MrbPower thread,
+// the main thread, the keeper itself) sees the wall clock jump. The system restores its own clocks on resume, and a
+// scePowerSet*ClockFrequency call in the middle of that may be what hung the whole console.
+//   -mrb-clock-settle <s>   the wait after a resume before the keeper sets the clocks again (default 5)
+//   -mrb-power-log off      no MRB_POWER lines (the watching and the hold stay)
 // Off the PS Vita: nothing.
 namespace MrbCompat
 {
@@ -19,15 +24,50 @@ namespace MrbCompat
         // A jump of the wall clock this much past the thread's or frame's own wait counts as a suspend.
         public const double GapSeconds = 4.0;
 
-        static bool started;
+        static bool started, quiet;
+        static volatile bool paused, unfocused;
+        static long holdUntil;  // DateTime.UtcNow ticks; Interlocked
+        static double settle = -1;
         DateTime lastFrame;
         float lastRealtime;
+
+        public static double Settle
+        {
+            get
+            {
+                if (settle < 0)
+                {
+                    double value;
+                    settle = double.TryParse(Platform.Value("-mrb-clock-settle") ?? "", System.Globalization.NumberStyles.Float,
+                                             System.Globalization.CultureInfo.InvariantCulture, out value) && value >= 0 ? value : 5.0;
+                }
+                return settle;
+            }
+        }
+
+        // True while the app is paused or unfocused, or within Settle seconds of coming back.
+        public static bool Hold
+        {
+            get { return paused || unfocused || DateTime.UtcNow.Ticks < Interlocked.Read(ref holdUntil); }
+        }
+
+        // Starts (or restarts) the Settle seconds after a resume.
+        public static void Resumed()
+        {
+            Interlocked.Exchange(ref holdUntil, DateTime.UtcNow.AddSeconds(Settle).Ticks);
+        }
+
+        static void Line(string text)
+        {
+            if (!quiet) Debug.Log(text);
+        }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Install()
         {
-            if (!Platform.Vita || started || Platform.Value("-mrb-power-log") == "off") return;
+            if (!Platform.Vita || started) return;
             started = true;
+            quiet = Platform.Value("-mrb-power-log") == "off";
             var host = new GameObject("MrbPowerWatch");
             host.hideFlags = HideFlags.HideAndDontSave;
             DontDestroyOnLoad(host);
@@ -50,7 +90,8 @@ namespace MrbCompat
                 double gap = (now - last).TotalSeconds - 1.0;
                 last = now;
                 if (gap < GapSeconds) continue;
-                Debug.Log("MRB_POWER thread back after " + gap.ToString("F1") + " s at " + Now());
+                Resumed();
+                Line("MRB_POWER thread back after " + gap.ToString("F1") + " s at " + Now());
             }
         }
 
@@ -68,18 +109,23 @@ namespace MrbCompat
             lastFrame = now;
             lastRealtime = realtime;
             if (gap < GapSeconds) return;
-            Debug.Log("MRB_POWER main thread back after " + gap.ToString("F1") + " s at " + Now() + " (frame " + Time.frameCount +
+            if (gap > step + GapSeconds) Resumed();  // not a long loading frame: the wall clock ran on without the app
+            Line("MRB_POWER main thread back after " + gap.ToString("F1") + " s at " + Now() + " (frame " + Time.frameCount +
                       ", realtimeSinceStartup +" + step.ToString("F1") + " s)");
         }
 
         void OnApplicationPause(bool pause)
         {
-            Debug.Log("MRB_POWER pause " + (pause ? "on" : "off") + " at " + Now() + " (t=" + Time.realtimeSinceStartup.ToString("F1") + ")");
+            paused = pause;
+            if (!pause) Resumed();
+            Line("MRB_POWER pause " + (pause ? "on" : "off") + " at " + Now() + " (t=" + Time.realtimeSinceStartup.ToString("F1") + ")");
         }
 
         void OnApplicationFocus(bool focus)
         {
-            Debug.Log("MRB_POWER focus " + (focus ? "on" : "off") + " at " + Now() + " (t=" + Time.realtimeSinceStartup.ToString("F1") + ")");
+            unfocused = !focus;
+            if (focus) Resumed();
+            Line("MRB_POWER focus " + (focus ? "on" : "off") + " at " + Now() + " (t=" + Time.realtimeSinceStartup.ToString("F1") + ")");
         }
     }
 }
