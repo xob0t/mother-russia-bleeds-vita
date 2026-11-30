@@ -21,7 +21,10 @@ using UnityEngine;
 // says the app is paused, unfocused or less than -mrb-clock-settle seconds (default 5) past a resume, and a 2 s wait
 // that took much longer by the wall clock (a suspend) starts that wait itself. The system restores the clocks on its
 // own as it resumes; a hang of the whole console after a wake (2026-11-30) left the keeper's call there as the
-// suspect. Lines: "keeper back after <s> s", "held (...)" once per hold, "reset" when it sets them again.
+// suspect. A suspend can also freeze the keeper part way through a check (on 2026-11-30 it set the clocks 10 ms
+// before Unity's focus event, the system's 333/111/222/111 still in place), so each set first checks that its
+// check started under a second ago by the wall clock (Stale), and the perf.txt read comes before the checks.
+// Lines: "keeper back after <s> s", "held (...)" once per hold, "check cut by a suspend", "reset" when it sets them.
 // Logs MRB_CLOCK lines at start and on each change.
 // Off the PS Vita: nothing.
 namespace MrbCompat
@@ -99,6 +102,15 @@ namespace MrbCompat
             return MrbClockGetArm() + "/" + MrbClockGetGpu() + "/" + MrbClockGetBus() + "/" + MrbClockGetXbar();
         }
 
+        // When the keeper's current check started (UtcNow ticks; 0 at the start, when nothing is checked).
+        static long checkStarted;
+
+        // The current check started over a second ago by the wall clock: the app was suspended part way through it.
+        static bool Stale()
+        {
+            return checkStarted != 0 && DateTime.UtcNow.Ticks - checkStarted > TimeSpan.TicksPerSecond;
+        }
+
         // Sets what is off target; true when the plugin answered.
         [MethodImpl(MethodImplOptions.NoInlining)]
         static bool Apply(bool log)
@@ -106,9 +118,9 @@ namespace MrbCompat
             string before = log ? null : Describe();
             // A clock the system refuses stops being kept, so the keeper doesn't log every 2 s.
             int now = arm > 0 ? MrbClockGetArm() : 0;
-            if (arm > 0 && (armExact ? now != arm : now < arm) && Failed("ARM", MrbClockSetArm(arm))) arm = 0;
-            if (gpu > 0 && MrbClockGetGpu() != gpu && Failed("GPU", MrbClockSetGpu(gpu))) gpu = 0;
-            if (xbar > 0 && MrbClockGetXbar() != xbar && Failed("crossbar", MrbClockSetXbar(xbar))) xbar = 0;
+            if (arm > 0 && (armExact ? now != arm : now < arm) && !Stale() && Failed("ARM", MrbClockSetArm(arm))) arm = 0;
+            if (gpu > 0 && MrbClockGetGpu() != gpu && !Stale() && Failed("GPU", MrbClockSetGpu(gpu))) gpu = 0;
+            if (xbar > 0 && MrbClockGetXbar() != xbar && !Stale() && Failed("crossbar", MrbClockSetXbar(xbar))) xbar = 0;
             if (!log)
             {
                 string after = Describe();
@@ -174,7 +186,14 @@ namespace MrbCompat
                     if (held) Debug.Log("MRB_CLOCK hold over at " + Clock() + ", checking the clocks");
                     held = false;
                     Live();
+                    checkStarted = DateTime.UtcNow.Ticks;
                     Apply(false);
+                    if (Stale())
+                    {
+                        PowerWatch.Resumed();
+                        Debug.Log("MRB_CLOCK check cut by a suspend at " + Clock() + ": no scePower call for " + PowerWatch.Settle.ToString("F0") + " s");
+                        held = true;
+                    }
                 }
                 catch (Exception) { return; }
             }
