@@ -11,7 +11,8 @@ so its player 1 turned into the co-op bot (2026-11-30).
 
 tools/run_player.py starts only a copy whose globalgamemanagers has COPY_COMPANY (refuse_shared), and
 tools/rewriter/pc_test.py renames every copy it patches (separate_prefs) before it writes anything else there.
-Both refuse the Steam install; the rename also refuses a file hard-linked to the Steam install's.
+Both refuse the store installs (Steam's and GOG's: the same company, so the same PlayerPrefs key); the rename also
+refuses a file hard-linked to one of their files.
 """
 
 import os
@@ -27,9 +28,21 @@ COPY_FIELD = struct.pack('<i', len(COPY_COMPANY)) + COPY_COMPANY
 DEFAULT_GAME = r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds'
 
 
-def steam_managers() -> Path:
-    """The Steam install's globalgamemanagers: MRB_GAME's (tools/pipeline/common.py), else Steam's default folder."""
-    return Path(os.environ.get('MRB_GAME') or DEFAULT_GAME) / 'Mother Russia Bleeds_Data' / 'globalgamemanagers'
+def store_managers() -> list[Path]:
+    """The globalgamemanagers of every store install on this machine (Steam's and GOG's, tools/paths.py), and
+    MRB_GAME's: GOG's release has the same company and product, so the same PlayerPrefs key as Steam's."""
+    import paths
+
+    folders = list(paths.game_installs())
+    if os.environ.get('MRB_GAME'):
+        folders.append(Path(os.environ['MRB_GAME']))
+    if not folders:
+        folders.append(Path(DEFAULT_GAME))
+    out = []
+    for folder in dict.fromkeys(folders):
+        player = paths.game_player(folder) or folder
+        out.append(player / 'Mother Russia Bleeds_Data' / 'globalgamemanagers')
+    return out
 
 
 def data_folder(path: Path) -> Path:
@@ -82,14 +95,21 @@ def refuse_steam(data: Path) -> Path:
     path = data_folder(data) / 'globalgamemanagers'
     if not path.is_file():
         sys.exit(f'{path} is missing: not a game copy')
-    if 'steamapps' in str(path.resolve()).lower():
+    import paths
+
+    resolved = path.resolve()
+    if 'steamapps' in str(resolved).lower():
         sys.exit(f'{path} looks like the Steam install; point this at a copy')
-    steam = steam_managers()
-    if not steam.is_file():
-        sys.exit(f"{steam} is missing: can't check that {path} isn't a hard link of the Steam install's file. "
-                 'Set MRB_GAME to the Steam install folder.')
-    if os.path.samefile(path, steam):
-        sys.exit(f"{path} is a hard link of the Steam install's {steam}; give the copy a file of its own first")
+    for install in paths.game_installs():
+        if resolved.is_relative_to(install.resolve()):
+            sys.exit(f'{path} is in the {paths.game_source(install)} install ({install}); point this at a copy')
+    stores = [m for m in store_managers() if m.is_file()]
+    if not stores:
+        sys.exit(f"no store install's globalgamemanagers found: can't check that {path} isn't a hard link of one. "
+                 'Set MRB_GAME to the game install folder.')
+    for store in stores:
+        if os.path.samefile(path, store):
+            sys.exit(f"{path} is a hard link of the store install's {store}; give the copy a file of its own first")
     return path
 
 

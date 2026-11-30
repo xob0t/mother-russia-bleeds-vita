@@ -14,7 +14,7 @@ import re
 from functools import cached_property
 from pathlib import Path
 
-from pipeline.common import GAME, game_data
+from pipeline.common import game_data
 
 from builder.serialized import SerializedFile
 
@@ -31,8 +31,10 @@ def file_order(name: str):
 
 
 class GameData:
-    def __init__(self, game: Path = GAME):
-        self.folder = game_data(game)
+    def __init__(self, game: Path | None = None):
+        from pipeline import common
+
+        self.folder = game_data(game or common.GAME)  # the pipeline's --game, MRB_GAME, Steam's, else GOG's
         self._resources = {}
 
     @cached_property

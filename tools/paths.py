@@ -265,6 +265,95 @@ def unity_data() -> Path:
     return extracted
 
 
+# The game: Steam's (app 361300) or GOG's (game 1230154140), read only. MRB_GAME (or a tool's --game) names another
+# folder. GOG keeps the player in windows_x64 (and windows_x86) under its folder.
+STEAM_GAME = Path(r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds')
+GOG_GAME = Path(r'C:\GOG Games\Mother Russia Bleeds')
+GOG_ID = '1230154140'
+GAME_EXE = 'Mother Russia Bleeds.exe'
+
+
+def _steam_libraries():
+    roots = [STEAM_GAME.parents[2]]
+    if os.name == 'nt':
+        import winreg
+
+        for key, sub, name in ((winreg.HKEY_CURRENT_USER, r'Software\Valve\Steam', 'SteamPath'),
+                               (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\WOW6432Node\Valve\Steam', 'InstallPath')):
+            try:
+                with winreg.OpenKey(key, sub) as handle:
+                    roots.append(Path(winreg.QueryValueEx(handle, name)[0]))
+            except OSError:
+                pass
+    libraries = []
+    for root in roots:
+        libraries.append(root)
+        vdf = root / 'steamapps' / 'libraryfolders.vdf'
+        try:
+            text = vdf.read_text(errors='replace')
+        except OSError:
+            continue
+        libraries += [Path(p.replace('\\\\', '\\')) for p in re.findall(r'"path"\s+"([^"]+)"', text)]
+    return list(dict.fromkeys(libraries))
+
+
+def _gog_folders():
+    folders = []
+    if os.name == 'nt':
+        import winreg
+
+        for sub in (rf'SOFTWARE\WOW6432Node\GOG.com\Games\{GOG_ID}', rf'SOFTWARE\GOG.com\Games\{GOG_ID}'):
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub) as handle:
+                    folders.append(Path(winreg.QueryValueEx(handle, 'path')[0]))
+            except OSError:
+                pass
+    return [*folders, GOG_GAME]
+
+
+def game_player(folder: Path):
+    """The folder of a game install that holds the player exe and its _Data folder: the folder itself (Steam, a
+    copy), or GOG's windows_x64 (then windows_x86) below it. None if neither has one."""
+    folder = Path(folder)
+    for candidate in (folder, folder / 'windows_x64', folder / 'windows_x86'):
+        if any(candidate.glob('*_Data')):
+            return candidate
+    return None
+
+
+def game_source(folder: Path):
+    """'GOG', 'Steam' or 'a copy' (another folder) for a game folder."""
+    folder = Path(folder)
+    if any(folder.glob('goggame-*.info')) or any(folder.parent.glob('goggame-*.info')):
+        return 'GOG'
+    if 'steamapps' in str(folder).lower() or (game_player(folder) and (game_player(folder) / 'steam_api64.dll').exists()):
+        return 'Steam'
+    return 'a copy'
+
+
+def find_game():
+    """(folder, how it was found): MRB_GAME, else Steam's install (any library), else GOG's. (None, reason) when
+    there is none."""
+    value = os.environ.get('MRB_GAME')
+    if value:
+        return Path(value), 'MRB_GAME'
+    for library in _steam_libraries():
+        candidate = library / 'steamapps' / 'common' / 'Mother Russia Bleeds'
+        if game_player(candidate) and (game_player(candidate) / GAME_EXE).exists():
+            return candidate, 'Steam'
+    for candidate in _gog_folders():
+        if game_player(candidate) and (game_player(candidate) / GAME_EXE).exists():
+            return candidate, 'GOG'
+    return None, "not found in a Steam library or GOG's folder (set MRB_GAME or pass --game)"
+
+
+def game_installs():
+    """The store installs on this machine (Steam's, GOG's), which tools must never write or run: [folder]."""
+    found = [lib / 'steamapps' / 'common' / 'Mother Russia Bleeds' for lib in _steam_libraries()]
+    found += _gog_folders()
+    return [f for f in dict.fromkeys(found) if f.exists()]
+
+
 def describe():
     return {
         'CHECKOUT': CHECKOUT,
@@ -275,6 +364,7 @@ def describe():
         'EXTERNAL': EXTERNAL,
         'LOCAL_WORK': LOCAL_WORK,
         'UNITY_DATA': unity_data(),
+        'GAME': '{} ({})'.format(*find_game()),
     }
 
 

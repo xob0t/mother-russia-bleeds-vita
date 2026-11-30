@@ -24,7 +24,8 @@ LOCAL_WORK = paths.LOCAL_WORK  # what this checkout derives from its own sources
 ARTIFACTS = WORK / 'logs'
 
 VERSION = '5.3.6p5'  # the game's own Unity; the port keeps it (PLAN.md, route B)
-GAME = Path(os.environ.get('MRB_GAME') or r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds')
+# The game: MRB_GAME, else Steam's install, else GOG's (tools/paths.py find_game; --game overrides). Read only.
+GAME = paths.find_game()[0] or paths.STEAM_GAME
 EDITOR = Path(os.environ['LOCALAPPDATA']) / 'Unity' / 'Editors' / VERSION / 'Editor'
 UNITY = EDITOR / 'Unity.exe'
 EDITOR_DATA = EDITOR / 'Data'
@@ -33,8 +34,11 @@ ASSETRIPPER = EXTERNAL / 'assetripper-2.0.0' / 'AssetRipper.GUI.Free.exe'
 CECIL = EXTERNAL / 'mono.cecil-0.10.0-beta6' / 'Mono.Cecil.dll'
 CSC = Path(os.environ['WINDIR']) / 'Microsoft.NET' / 'Framework64' / 'v4.0.30319' / 'csc.exe'
 
-RIP = WORK / f'rip-{VERSION}'
-PROJECT = WORK / f'mrb-{VERSION}-vita'
+SOURCE = paths.game_source(GAME)  # 'Steam', 'GOG' or 'a copy'
+# GOG's release has its own export and project, so switching sources doesn't re-export and reimport Steam's.
+_SOURCE_SUFFIX = '-gog' if SOURCE == 'GOG' else ''
+RIP = WORK / f'rip-{VERSION}{_SOURCE_SUFFIX}'
+PROJECT = WORK / f'mrb-{VERSION}-vita{_SOURCE_SUFFIX}'
 # This checkout's own, so a worktree's project stage never replaces the main checkout's (tools/paths.py).
 MANAGED_PATCHED = LOCAL_WORK / 'managed'  # tools/rewrite.py's output (the code agent's patched DLLs)
 RENAMED = LOCAL_WORK / 'managed-renamed'  # the game DLLs as project plugins (rename stage)
@@ -47,9 +51,11 @@ CONTENT_ID = f'IV0000-{TITLE_ID}_00-0000000000000000'
 
 
 def game_data(game: Path = GAME) -> Path:
-    data = next(game.glob('*_Data'), None)
+    """The game's <name>_Data folder: in the folder itself (Steam, a copy) or in GOG's windows_x64."""
+    player = paths.game_player(game)
+    data = next(player.glob('*_Data'), None) if player else None
     if data is None:
-        sys.exit(f'No <name>_Data folder in {game} (MRB_GAME)')
+        sys.exit(f'No <name>_Data folder in {game} (nor in its windows_x64): set MRB_GAME or pass --game')
     return data
 
 

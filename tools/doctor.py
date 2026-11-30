@@ -133,10 +133,14 @@ SCE_TOOLS = (
     'PSP2/Tools/Target Manager Server/bin/psp2run.exe',
     'PSP2/Tools/Publishing Tools/bin/psp2pubcmd.exe',
 )
-# The game: Steam's, app 361300, build 1390163 (Unity 5.3.6p5), by its Assembly-CSharp.dll.
+# The game: Steam's (app 361300, build 1390163) or GOG's (game 1230154140), both Unity 5.3.6p5, told apart by their
+# Assembly-CSharp.dll. GOG's differs from Steam's in 9 methods (docs/build.md, "The game"); the rules fit both.
 STEAM_APP_ID = '361300'
-GAME_EXE = 'Mother Russia Bleeds.exe'
-GAME_CODE = {'903b5fb5378c6a09da97263436c344cd111b28511053698579367be62fb41390': 'Steam build 1390163'}
+GAME_EXE = paths.GAME_EXE
+GAME_CODE = {
+    '903b5fb5378c6a09da97263436c344cd111b28511053698579367be62fb41390': 'Steam build 1390163',
+    'c951810b75ed6b14e40fc31ca7d7f762c081319dd0fb4324969872e32d15661f': 'GOG',
+}
 FREE_GB = 12  # a first build: the export 1.2 GB, the project 3 GB (3 more with the editor's Library), the caches, the build
 
 
@@ -234,37 +238,9 @@ def file_hash(path: Path, algorithm='sha256'):
     return h.hexdigest()
 
 
-def steam_libraries():
-    roots = [Path(r'C:\Program Files (x86)\Steam')]
-    if os.name == 'nt':
-        import winreg
-
-        for key, sub, name in ((winreg.HKEY_CURRENT_USER, r'Software\Valve\Steam', 'SteamPath'),
-                               (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\WOW6432Node\Valve\Steam', 'InstallPath')):
-            try:
-                with winreg.OpenKey(key, sub) as handle:
-                    roots.append(Path(winreg.QueryValueEx(handle, name)[0]))
-            except OSError:
-                pass
-    libraries = []
-    for root in roots:
-        libraries.append(root)
-        vdf = root / 'steamapps' / 'libraryfolders.vdf'
-        if vdf.exists():
-            libraries += [Path(p.replace('\\\\', '\\')) for p in re.findall(r'"path"\s+"([^"]+)"',
-                                                                            vdf.read_text(errors='replace'))]
-    return list(dict.fromkeys(libraries))
-
-
 def find_game():
-    value, _ = env('MRB_GAME')
-    if value and (Path(value) / GAME_EXE).exists():
-        return Path(value)
-    for lib in steam_libraries():
-        candidate = lib / 'steamapps' / 'common' / 'Mother Russia Bleeds'
-        if (candidate / GAME_EXE).exists():
-            return candidate
-    return None
+    """The game's folder (MRB_GAME, Steam's install, else GOG's: tools/paths.py), or None."""
+    return paths.find_game()[0]
 
 
 def free_gb(path: Path):
@@ -310,17 +286,20 @@ def checks(unity=False):
         value, stale = env('SCE_PSP2_SDK_DIR')
         detail = f'{sdk}, {shown}' + (' (SCE_PSP2_SDK_DIR set after this shell: open a new one)' if stale else '')
         out.append(Check('PS Vita SDK', problem is None, problem or detail, SETUP))
-    game = find_game()
+    game, how = paths.find_game()
     if game is None:
-        out.append(Check('the game', False, 'Mother Russia Bleeds not found in a Steam library (MRB_GAME)',
-                         f'{SETUP} --game <folder>'))
+        out.append(Check('the game', False, f'Mother Russia Bleeds {how}', f'{SETUP} --game <folder>'))
     else:
-        code = game / 'Mother Russia Bleeds_Data' / 'Managed' / 'Assembly-CSharp.dll'
+        player = paths.game_player(game)
+        code = (player or game) / 'Mother Russia Bleeds_Data' / 'Managed' / 'Assembly-CSharp.dll'
         release = GAME_CODE.get(file_hash(code)) if code.exists() else None
-        out.append(Check('the game', True, f'{game} ({release or "another release than the rules were written for"})'))
+        others = [f'{paths.game_source(f)} at {f}' for f in paths.game_installs() if f.resolve() != game.resolve()]
+        detail = (f'{game}: {paths.game_source(game)} ({release or "another release than the rules were written for"})'
+                  + (f', found by {how}' if how == 'MRB_GAME' else '') + (f'; also {", ".join(others)}' if others else ''))
+        out.append(Check('the game', player is not None, detail, f'{SETUP} --game <folder>'))
         if release is None:
-            out.append(Check('the game release', False, 'not Steam build 1390163: it may build, a rule may stop',
-                             'update the game, or have Steam verify its files', required=False))
+            out.append(Check('the game release', False, "not Steam build 1390163 or GOG's: it may build, a rule may "
+                             'stop', 'update the game, or have Steam or GOG Galaxy verify its files', required=False))
     seven = seven_zip()
     out.append(Check('7-Zip', bool(seven), seven or 'not found (setup unpacks its own)', SETUP, required=False))
     gb = free_gb(paths.SHARED)

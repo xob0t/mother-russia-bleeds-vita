@@ -14,13 +14,13 @@ Stages (docs/pipeline.md, docs/build.md):
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from pipeline import common
-from pipeline.common import GAME, log
+import paths
 
 
 def stage_rip(args):
@@ -53,7 +53,8 @@ STAGES = {'rip': stage_rip, 'project': stage_project, 'build': stage_build, 'pac
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('stage', choices=[*STAGES, 'all'])
-    parser.add_argument('--game', default=str(GAME), help='the game folder (read only)')
+    parser.add_argument('--game', help="the game's folder, Steam's or GOG's (read only; default MRB_GAME, Steam's "
+                        "install, else GOG's)")
     parser.add_argument('--development', action='store_true', help='a development player (Debug.Log reaches the log)')
     parser.add_argument('--force-rip', action='store_true', help='export again even if the cached export is current')
     parser.add_argument('--reuse-code', action='store_true', help="project: use work/managed as it is, without tools/rewrite.py")
@@ -61,6 +62,16 @@ def main():
     parser.add_argument('--scenes', type=int, default=None, help='--unity: build only the first N scenes (a test build)')
     parser.add_argument('--unity', action='store_true', help='build with the Unity editor instead of tools/builder')
     args = parser.parse_args()
+    # One game for every stage and the tools they start (the builder, translate.py, livearea.py): --game wins. Set
+    # before pipeline.common is imported: its export and project folders depend on the game's source.
+    if args.game:
+        os.environ['MRB_GAME'] = str(Path(args.game))
+    from pipeline import common
+    from pipeline.common import log
+
+    args.game = str(common.GAME)
+    os.environ['MRB_GAME'] = args.game
+    log(f'Game: {common.GAME} ({common.SOURCE}); export {common.RIP.name}, project {common.PROJECT.name}')
     stages = list(STAGES) if args.stage == 'all' else [args.stage]
     for name in stages:
         log(f'== {name}')

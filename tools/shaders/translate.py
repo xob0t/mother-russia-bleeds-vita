@@ -28,7 +28,7 @@ import vita_lit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/: paths.py
 import paths
 
-GAME = Path(r'C:\Program Files (x86)\Steam\steamapps\common\Mother Russia Bleeds\Mother Russia Bleeds_Data')
+GAME = (paths.game_player(paths.find_game()[0] or paths.STEAM_GAME) or paths.STEAM_GAME) / 'Mother Russia Bleeds_Data'
 EDITOR = paths.unity_data().parent  # Unity's Editor folder: the extracted files' or an installed editor's
 # Shaders that Unity 5.3.6p5 has built in under the same name. The game carries its own copies (compiled
 # from the built-in source of its time); see docs/shaders.md for which to use.

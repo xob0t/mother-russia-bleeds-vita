@@ -317,12 +317,13 @@ class Setup:
     def game(self):
         if self.args.game:
             folder = Path(self.args.game)
-            if not (folder / doctor.GAME_EXE).exists():
-                sys.exit(f'--game: no {doctor.GAME_EXE} in {folder}')
+            if not paths.game_player(folder):
+                sys.exit(f'--game: no {doctor.GAME_EXE} in {folder} (nor in its windows_x64)')
             self.set_env('game', 'MRB_GAME', folder)
             return
-        found = doctor.find_game()
-        say('game', f'found {found}' if found else 'not found in a Steam library: pass --game <folder>')
+        found, how = paths.find_game()
+        say('game', f'{paths.game_source(found)} install at {found} ({how})' if found else
+            f'{how}: pass --game <folder>')
 
     def run(self):
         self.python()
