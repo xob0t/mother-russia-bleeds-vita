@@ -1,13 +1,14 @@
 """Build Mother Russia Bleeds for the PS Vita with its own Unity, 5.3.6p5 (PLAN.md, route B).
 
-    uv run tools/pipeline.py all [--development]
+    uv run tools/pipeline.py all [--development] [--unity]
     uv run tools/pipeline.py rip|project|build|package [options]
 
-Stages (docs/pipeline.md):
+Stages (docs/pipeline.md, docs/build.md):
   rip      AssetRipper exports the game as a 5.3.6p5 project into work/rip-5.3.6p5 (cached).
   project  Assemble work/mrb-5.3.6p5-vita from the export: game DLLs as plugins, Vita settings,
            texture and audio import rules, translated shaders, the editor build script.
-  build    The 5.3.6p5 editor in batch mode builds the PS Vita IL2CPP player into builds/mrb-vita.
+  build    Build the PS Vita IL2CPP player into builds/mrb-vita: without the editor (tools/builder,
+           docs/builder.md), or with --unity the 5.3.6p5 editor in batch mode.
   package  builds/mrb-vita.vpk (tools/package_vpk.py).
   all      All four in order.
 """
@@ -37,7 +38,7 @@ def stage_project(args):
 def stage_build(args):
     from pipeline import build
 
-    build.build(development=args.development, scenes=args.scenes)
+    build.build(development=args.development, scenes=args.scenes, unity=args.unity)
 
 
 def stage_package(args):
@@ -57,7 +58,8 @@ def main():
     parser.add_argument('--force-rip', action='store_true', help='export again even if the cached export is current')
     parser.add_argument('--reuse-code', action='store_true', help="project: use work/managed as it is, without tools/rewrite.py")
     parser.add_argument('--any-build', action='store_true', help='package: a build still running, failed or killed')
-    parser.add_argument('--scenes', type=int, default=None, help='build only the first N scenes (a test build)')
+    parser.add_argument('--scenes', type=int, default=None, help='--unity: build only the first N scenes (a test build)')
+    parser.add_argument('--unity', action='store_true', help='build with the Unity editor instead of tools/builder')
     args = parser.parse_args()
     stages = list(STAGES) if args.stage == 'all' else [args.stage]
     for name in stages:

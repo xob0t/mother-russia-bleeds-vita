@@ -247,6 +247,24 @@ def digest(files):
     return total.hexdigest()
 
 
+UNITY_VERSION = '5.3.6p5'
+
+
+def unity_data() -> Path:
+    """Unity 5.3.6p5's Data folder, for the files the tools read from it (the PS Vita player and module, IL2CPP, the
+    class libraries and UnityEngine.dll, FSBTool, CGIncludes): MRB_UNITY_DATA, else the files tools/setup.py extracts
+    from Unity's installers (tools/external/unity-5.3.6p5/Editor/Data, no editor install), else an installed editor's
+    (%LOCALAPPDATA%/Unity/Editors/5.3.6p5/Editor/Data). docs/build.md."""
+    if os.environ.get('MRB_UNITY_DATA'):
+        return Path(os.environ['MRB_UNITY_DATA'])
+    extracted = EXTERNAL / f'unity-{UNITY_VERSION}' / 'Editor' / 'Data'
+    installed = Path(os.environ.get('LOCALAPPDATA', '')) / 'Unity' / 'Editors' / UNITY_VERSION / 'Editor' / 'Data'
+    for folder in (extracted, installed):
+        if (folder / 'PlaybackEngines' / 'PSP2Player' / 'PSP2Player_Il2cpp.self').exists():
+            return folder
+    return extracted
+
+
 def describe():
     return {
         'CHECKOUT': CHECKOUT,
@@ -256,6 +274,7 @@ def describe():
         'BUILDS': BUILDS,
         'EXTERNAL': EXTERNAL,
         'LOCAL_WORK': LOCAL_WORK,
+        'UNITY_DATA': unity_data(),
     }
 
 

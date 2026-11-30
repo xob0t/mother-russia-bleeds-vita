@@ -1,5 +1,6 @@
-"""Stages build and package: the 5.3.6p5 editor builds the PS Vita IL2CPP player (tools/unity/MrbBuild.cs) into
-builds/mrb-vita, and tools/package_vpk.py turns it into builds/mrb-vita.vpk."""
+"""Stages build and package. The PS Vita IL2CPP player is built into builds/mrb-vita without the editor by
+tools/builder (docs/builder.md), or with unity=True (--unity) by the 5.3.6p5 editor (tools/unity/MrbBuild.cs);
+tools/package_vpk.py turns either into builds/mrb-vita.vpk."""
 
 import json
 import os
@@ -45,13 +46,17 @@ def check_project_owner(project: Path):
              '(uv run tools/pipeline.py all)')
 
 
-def build(project: Path = PROJECT, output: Path = BUILD, development=False, scenes=None):
-    if not UNITY.exists():
-        sys.exit(f'No Unity editor at {UNITY}')
+def build(project: Path = PROJECT, output: Path = BUILD, development=False, scenes=None, unity=False):
     if not (project / 'Assets').exists():
         sys.exit(f'No project at {project}; run the project stage first')
-    if editor_running_on(project):
-        sys.exit(f'A Unity editor has {project} open; close it first')
+    if unity:
+        if not UNITY.exists():
+            sys.exit(f'No Unity editor at {UNITY}: install it (docs/build.md, the --unity route), or build without '
+                     'it (drop --unity)')
+        if editor_running_on(project):
+            sys.exit(f'A Unity editor has {project} open; close it first')
+    elif scenes:
+        sys.exit('--scenes is an editor build option (--unity)')
     check_project_owner(project)
     # Whose build the folder is, and that it isn't finished, before anything in it changes: a sync or a package
     # during the build, or after it failed or was killed, refuses it (vita.py check_owner). A killed build stays
@@ -60,7 +65,13 @@ def build(project: Path = PROJECT, output: Path = BUILD, development=False, scen
     record = paths.record_of(output)
     write_record(record, {**owner, 'state': 'building'})
     try:
-        build_player(project, output, development, scenes)
+        if unity:
+            build_player(project, output, development, scenes)
+        else:
+            from builder import make
+
+            for note in make.make(output, development):
+                log(f'Note: {note}')
     except BaseException:
         write_record(record, {**owner, 'state': 'failed', 'ended': time.strftime('%Y-%m-%d %H:%M:%S')})
         raise

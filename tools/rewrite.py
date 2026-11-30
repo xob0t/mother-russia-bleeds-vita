@@ -25,7 +25,7 @@ sys.path.insert(0, str(HERE))
 import assembly_names  # noqa: E402
 import paths  # noqa: E402
 
-EDITOR = Path(os.environ['LOCALAPPDATA']) / 'Unity' / 'Editors' / '5.3.6p5' / 'Editor' / 'Data'
+EDITOR = paths.unity_data()  # Unity's files: extracted by tools/setup.py, or an installed editor's
 MONO = EDITOR / 'Mono'
 CLASS_LIBRARIES = MONO / 'lib' / 'mono' / '2.0'
 EDITOR_ENGINE = EDITOR / 'Managed' / 'UnityEngine.dll'
