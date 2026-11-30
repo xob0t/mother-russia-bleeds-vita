@@ -36,6 +36,8 @@ The log is `ux0:data/MRB/log.txt` on the PS Vita (`tools/compat/Log.cs`) and `Mo
 | `-mrb-god` | The game's own `Cheats.invincible` (its F1 debug key): player characters lose no life to hits. Falls, the level's poison timer and scripted deaths still kill; a death restarts the checkpoint, as in the game. | | DiagLevels.cs |
 | `-mrb-touch-test` | Proof that the front-touch zones (docs/code.md, Touch zones) heal and go berserk. At player 1's first read of Life or Berserk in a level, its life is set to half and its syringe filled (`drug_quantity` to `drug_max_quantity`), logged `MRB_TOUCHTEST primed: life 5/10, drug 40/40 (slot 10)`. Then, for 5 s after each read that a touch made true, every change of the Player's `injected`, `injection_type`, `current_life`, `berserk` and the syringe's `drug_quantity` is logged (`MRB_TOUCHTEST frame n: injected True injection_type life life 5 berserk False drug 40`). A heal shows as `injection_type life`, then life up and drug down by a slot; Berserk as `berserk True`. Not a harness flag: use it with `-mrb-level`, and touch with vitacompanion's `press front-touch 0 <x 0-1919> <y 0-1087>` / `release front-touch 0`. | Reflection, only with the flag. | DiagTouch.cs |
 | `-mrb-skip off` | With `-mrb-level`, `-mrb-sweep` or `-mrb-autoplay`, `GameManager.IsStartPressed` answers true for one frame every 0.35 s of real time outside the Menu scene, which skips cinematics, camera travellings, the Level 1-Intro, Delirium and the score and credits screens. This keeps them. The loading screen's PRESS START and dialogs' next line (`IsNextPressed`, every 0.3 s) go on by themselves either way. (They were every 20th and 45th frame, which at Vita3K's 15-20 fps left Level 8-6's ending waiting on its dialogs.) | | DiagLevels.cs |
+| `-mrb-cine-trace` | Every change of the cinematics' state, `MRB_CINE f=<frame> t=<scene time> <object> <field> <old> -> <new>`: each CinematicDialog (activated, launching, transition, skip, ended, text_index, sentence_ended, objects_checked), player 1 (the Player with `controller` 1: is_bot, started, waiting, ended, controls_activated, boxes_activated, grounded, punched, lock_next_input), the Train, the bosses, the camera's locks, the CameraCheckpoints left, GameManager's boss_death and scene_transition. | Reflection and `FindObjectsOfType` each frame: a test flag. | DiagCinematics.cs |
+| `-mrb-skip-once <dialog>[:<s>],...` | One press of Start (`IsStartPressed` true for one frame), s seconds after the named CinematicDialog's object becomes activated: a player's single skip, at a chosen moment. Give `-mrb-skip off` with it. `MRB_CINE skip press for <dialog> at f= t=`. | As the trace. | DiagCinematics.cs |
 | `-mrb-shots <s>` | A screenshot every s seconds, `<dir>/t<seconds>-<scene>.png`. A word that isn't a number is MenuTest's `-mrb-shots <dir>`. | ReadPixels and a PNG encode per shot. | DiagShots.cs |
 | `-mrb-sweep-shots` | With `-mrb-sweep`, one screenshot as each scene's time ends, `<dir>/sweep-<index>-<scene>.png`. | | DiagShots.cs |
 | `-mrb-shots-dir <dir>` | Where (default `ux0:data/MRB/shots` on the PS Vita, `mrb-shots` beside the PC exe). | | DiagShots.cs |
@@ -208,8 +210,14 @@ Repro (PC copy, `work/cskip` in the agent's worktree):
 - At 4-4's spawn: `MRB_CINE ... Player1 is_bot False -> True`. That is the user's case, with `reg add` standing in for the other agent's run.
 - With the renamed copy, harness runs leave the Steam game's key as it was (`reg query` before and after: equal). The copy's own key gets `Bot1`, `Player1`, `Life1`, the scores and the window size.
 
-`DiagFlags.SharesSteamPrefs` (also called by `MenuTest.Install`) guards copies made before the rename: on the PC, with any `-mrb-` flag and the company still `Le Cartel Studio`, it logs `MRB_DIAG this PC copy shares the Steam game's PlayerPrefs ...: rerun tools/rewriter/pc_test.py on it. Quitting.` and quits before it writes anything.
-A copy patched before 2026-11-30 gets the rename the next time `pc_test.py` runs on it.
+The rename is the protection; two checks catch a copy without it:
+
+- `tools/run_player.py` refuses to start a copy whose `globalgamemanagers` still has `Le Cartel Studio` (`tools/pc_copy.py`, `refuse_shared`): it prints how to rename it and starts nothing. That covers copies with an old MrbCompat and copies made by an old branch's `pc_test.py`, when the run goes through this run_player.py or a later one.
+- `DiagFlags.SharesSteamPrefs` (also called by `MenuTest.Install`), in a copy with the new MrbCompat: on the PC, with any `-mrb-` flag and the company still `Le Cartel Studio`, it logs `MRB_DIAG this PC copy shares the Steam game's PlayerPrefs ...` and calls `Application.Quit` before the harness or MenuTest starts. That quit is late: the frame goes on, and Unity writes its window keys (`Screenmanager ...`) to the registry as it quits.
+
+`uv run tools/pc_copy.py check|rename <copy exe or folder>...` says which copies share the key and renames them in place (16 bytes; a second rename changes nothing).
+It refuses the Steam install, and a file hard-linked to the Steam install's: copies are often hard-linked to each other, and a rename changes every link.
+On 2026-11-30 every existing copy under the main checkout's `work/` and the worktrees' `work/` was renamed once (21 copies, some sharing one file by hard links, while no player was running). The Steam install's file still has `Le Cartel Studio`.
 
 ### Cinematic skips (checked with the trace)
 
@@ -227,18 +235,13 @@ The other skips are smaller and set no state of their own:
 - `Level1Intro` (`EndLevel`).
 - `GameScore` and `Credits`.
 
-PC copy, Level 4-4, autoplay, `-mrb-skip off`, one press with `-mrb-skip-once` (below), `-mrb-cine-trace`:
+PC copy, Level 4-4, autoplay, `-mrb-skip off`, one press with `-mrb-skip-once`, `-mrb-cine-trace` (both in the Flags table):
 
 - The boss intro skipped at its first line (`DialogBubblePrefab:1`), at Vlad's (`DialogBubblePrefab2:0.5`) and at the ninja's last (`DialogBubblePrefab3:0.3`): the four dialogs end in 1-2 frames each. The Train, Boss4, LeaderBoss, the soldiers and CameraCheckpoint6 are activated as in the watched intro. The player is released and the fight is played.
 - The ending skipped 0.3 s and 4 s into `EndDialog1`: EndDialog2 to 7 end in a frame each, `CinematicEnd` runs, and 5-1 loads.
 - The harness's repeated skips (a press every 0.35 s): 4-4 is played through to 5-1.
 
 No skip left a dialog, the player or the train half-set.
-
-| Flag | What it does | Cost | File |
-| --- | --- | --- | --- |
-| `-mrb-cine-trace` | Every change of the cinematics' state, `MRB_CINE f=<frame> t=<scene time> <object> <field> <old> -> <new>`: each CinematicDialog (activated, launching, transition, skip, ended, text_index, sentence_ended, objects_checked), player 1 (is_bot, started, waiting, ended, controls, colliders, grounded, punched), the Train, the bosses, the camera's locks, the CameraCheckpoints left, GameManager's boss_death and scene_transition. | Reflection and `FindObjectsOfType` each frame: a test flag. | DiagCinematics.cs |
-| `-mrb-skip-once <dialog>[:<s>],...` | One press of Start (`IsStartPressed` true for one frame), s seconds after the named CinematicDialog's object becomes activated: a player's single skip, at a chosen moment. Give `-mrb-skip off` with it. `MRB_CINE skip press for <dialog> at f= t=`. | As the trace. | DiagCinematics.cs |
 
 ## Build indices
 

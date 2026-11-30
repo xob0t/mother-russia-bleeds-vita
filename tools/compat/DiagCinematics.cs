@@ -7,7 +7,8 @@ using UnityEngine;
 // Cinematic skips, for tests (docs/diag.md, "Cinematic skips").
 //   -mrb-cine-trace        every change of the cinematics' state, logged as it happens (checked each frame):
 //                          each CinematicDialog (activated, launching, transition, skip, ended, line), player 1
-//                          (waiting, controls, colliders, ended), the Train and the bosses' AI, the camera's locks,
+//                          (Player.controller 1: is_bot, started, waiting, ended, controls, colliders, grounded,
+//                          punched, lock_next_input), the Train and the bosses' AI, the camera's locks,
 //                          the camera checkpoints left and GameManager's boss_death and scene_transition.
 //                          `MRB_CINE f=<frame> t=<scene time> <object> <field> <old> -> <new>`.
 //   -mrb-skip-once <dialog>[:<s>][,<dialog>[:<s>]...]
@@ -120,7 +121,10 @@ namespace MrbCompat
         {
             Type type = DiagGame.Type("Player");
             if (type == null) return null;
-            return UnityEngine.Object.FindObjectsOfType(type).Cast<Component>().OrderBy(p => p.transform.root.name).FirstOrDefault();
+            // The game's player 1: Player.controller 1 (a co-op bot is another controller), else the lowest one.
+            return UnityEngine.Object.FindObjectsOfType(type).Cast<Component>()
+                .OrderBy(p => { object c = Get(p, "controller"); return c is int ? (int)c : int.MaxValue; })
+                .FirstOrDefault();
         }
 
         static void Each(string type, Action<Component> watch)

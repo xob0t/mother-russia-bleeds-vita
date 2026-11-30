@@ -74,13 +74,17 @@ namespace MrbCompat
         // game's registry key: the harness's level launch writes Bot1, Player1, Syringe1 and Init there and the
         // copy's menu deletes Player1-4 and Bot1-4, under a Steam game that may be being played (its player 1 then
         // spawns as the co-op bot: docs/diag.md, "On the PC copy"). tools/rewriter/pc_test.py renames the copy's
-        // company. A run with -mrb- flags in such a copy quits before it touches anything.
+        // company; that rename is the protection. This is a late guard for a copy that has the new MrbCompat but not
+        // the rename: with -mrb- flags it logs and calls Application.Quit before the harness or MenuTest starts.
+        // The quit isn't immediate: the frame goes on (the menu's Start can still delete its keys), and Unity
+        // writes its window keys (Screenmanager ...) to the registry as it quits. tools/run_player.py refuses such a
+        // copy before it starts (tools/pc_copy.py).
         public static bool SharesSteamPrefs()
         {
             if (Platform.Vita || Application.companyName != "Le Cartel Studio") return false;
             if (!Platform.Args.Any(a => a.StartsWith("-mrb-"))) return false;
             Debug.LogError("MRB_DIAG this PC copy shares the Steam game's PlayerPrefs (company \"" + Application.companyName +
-                           "\"): rerun tools/rewriter/pc_test.py on it. Quitting.");
+                           "\"): rename it (uv run tools/pc_copy.py rename <copy>, or rerun tools/rewriter/pc_test.py). Quitting.");
             Application.Quit();
             return true;
         }
