@@ -15,6 +15,14 @@ using UnityEngine;
 //                               already has (PerfCrowdXf.cs). PS Vita default on.
 //   -mrb-cast-reuse <n>|game    a character's two "security" linecasts that found nothing are not cast again while it
 //                               stays exactly where it was, for up to n-1 steps (PerfCrowdCast.cs). PS Vita default 4.
+//   -mrb-wall-cast on|check|game  the game's linecasts against walls and props only (WallTop, WallBottom, Destructible)
+//                               answered 0 without casting when no such collider's box is near the line
+//                               (PerfCrowdWall.cs). Same answers. PS Vita default on.
+//   -mrb-anim-batch <n>|game    an idle character's Animator runs in the engine's batched update one frame in n, its
+//                               speed raised for that frame by the time it missed (PerfPhysicsCrowd.BatchLate). Default
+//                               game everywhere: on the console it cost 2-4 fps in 5-5 (docs/perf.md, Crowds round 3).
+//   -mrb-enemy-count cache|game GameManager's enemy count finds each character's Enemy once, not with a walk of its
+//                               hierarchy at every count (PerfCrowdEnemies.cs). Same answers. PS Vita default cache.
 //   -mrb-crowd-sleep <s>        measurement: every s seconds MRB_CROWD sleep, the 2D rigidbodies asleep by owner
 //                               (PerfCrowdSleep.cs).
 //   -mrb-crowd-ko <a,b,...>|none  measurement: switches parts of a crowd frame off (PerfCrowdKo.cs), to see what
@@ -40,13 +48,13 @@ namespace MrbCompat
     // Read by the rewriter's hooks with one ldsfld each (no static constructor).
     public static class PerfCrowdGate
     {
-        public static bool Anim, Weapon, Xf, Shadow, Profile;
+        public static bool Anim, Weapon, Xf, Shadow, Profile, EnemyCount;
     }
 
     public class PerfCrowd : MonoBehaviour
     {
         static bool installed;
-        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-cast-reuse", "-mrb-crowd-sleep", "-mrb-crowd-ko", "-mrb-crowd-hz", "-mrb-crowd-hz-load", "-mrb-crowd-shadows", "-mrb-crowd-ab", "-mrb-crowd-profile", "-mrb-crowd-alt" };
+        static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-cast-reuse", "-mrb-crowd-sleep", "-mrb-crowd-ko", "-mrb-crowd-hz", "-mrb-crowd-hz-load", "-mrb-crowd-shadows", "-mrb-crowd-ab", "-mrb-crowd-profile", "-mrb-crowd-alt", "-mrb-wall-cast", "-mrb-anim-batch", "-mrb-enemy-count" };
 
         // The settings; null = not given (start: the PS Vita default).
         sealed class Settings
@@ -58,9 +66,12 @@ namespace MrbCompat
             public string Ko = "";
             public int Hz, HzLoad;
             public string Shadows = "game";
+            public string WallCast = "game";
+            public int AnimBatch;
+            public string EnemyCount = "game";
             public string Text()
             {
-                return "anim-hash=" + AnimHash + " weapon-rest=" + (WeaponRest > 1 ? WeaponRest.ToString() : "game") + " xf-same=" + XfSame + " cast-reuse=" + (CastReuse > 1 ? CastReuse.ToString() : "game") + (Ko.Length > 0 ? " ko=" + Ko : "") + (Hz > 0 ? " hz=" + Hz : "") + (HzLoad > 0 ? " hz-load=" + HzLoad : "") + " shadows=" + Shadows;
+                return "anim-hash=" + AnimHash + " weapon-rest=" + (WeaponRest > 1 ? WeaponRest.ToString() : "game") + " xf-same=" + XfSame + " cast-reuse=" + (CastReuse > 1 ? CastReuse.ToString() : "game") + (Ko.Length > 0 ? " ko=" + Ko : "") + (Hz > 0 ? " hz=" + Hz : "") + (HzLoad > 0 ? " hz-load=" + HzLoad : "") + " shadows=" + Shadows + " wall-cast=" + WallCast + " anim-batch=" + (AnimBatch > 1 ? AnimBatch.ToString() : "game") + " enemy-count=" + EnemyCount;
             }
         }
 
@@ -107,7 +118,7 @@ namespace MrbCompat
         static Settings Read(string[] words, Settings from, bool start)
         {
             bool vita = Platform.Vita;
-            var s = new Settings { AnimHash = from.AnimHash, WeaponRest = from.WeaponRest, XfSame = from.XfSame, CastReuse = from.CastReuse, Ko = from.Ko, Hz = from.Hz, HzLoad = from.HzLoad, Shadows = from.Shadows };
+            var s = new Settings { AnimHash = from.AnimHash, WeaponRest = from.WeaponRest, XfSame = from.XfSame, CastReuse = from.CastReuse, Ko = from.Ko, Hz = from.Hz, HzLoad = from.HzLoad, Shadows = from.Shadows, WallCast = from.WallCast, AnimBatch = from.AnimBatch, EnemyCount = from.EnemyCount };
             string anim = Value(words, "-mrb-anim-hash") ?? (start ? (vita ? "on" : "game") : null);
             if (anim != null) s.AnimHash = anim == "on" ? "on" : "game";
             string rest = Value(words, "-mrb-weapon-rest") ?? (start ? (vita ? "4" : "game") : null);
@@ -123,6 +134,12 @@ namespace MrbCompat
             if (hz != null) s.Hz = int.TryParse(hz, out n) && n > 0 ? n : 0;
             string shadows = Value(words, "-mrb-crowd-shadows") ?? (start ? "game" : null);
             if (shadows != null) s.Shadows = shadows;
+            string wall = Value(words, "-mrb-wall-cast") ?? (start ? (vita ? "on" : "game") : null);
+            if (wall != null) s.WallCast = wall == "on" || wall == "check" ? wall : "game";
+            string batch = Value(words, "-mrb-anim-batch") ?? (start ? "game" : null);
+            if (batch != null) s.AnimBatch = int.TryParse(batch, out n) && n > 1 ? n : 0;
+            string count = Value(words, "-mrb-enemy-count") ?? (start ? (vita ? "cache" : "game") : null);
+            if (count != null) s.EnemyCount = count == "cache" ? "cache" : "game";
             string load = Value(words, "-mrb-crowd-hz-load");
             if (load != null) s.HzLoad = int.TryParse(load, out n) && n > 0 ? n : 0;
             return s;
@@ -134,6 +151,9 @@ namespace MrbCompat
             PerfCrowdGate.Xf = s.XfSame == "on";
             PerfCrowdWeapon.Configure(s.WeaponRest);
             PerfCrowdCast.Configure(s.CastReuse);
+            PerfCrowdWall.Configure(s.WallCast);
+            PerfPhysicsCrowd.ConfigureBatch(s.AnimBatch);
+            PerfCrowdEnemies.Configure(s.EnemyCount == "cache");
             PerfCrowdKo.Set(s.Ko);
             int hideAt = 0, showAt = 0;
             string[] pair = s.Shadows.Split(':');
@@ -165,10 +185,15 @@ namespace MrbCompat
             string scene = Scene();
             if (sceneHandle != castHandle || PerfFind.LevelEpoch != castEpoch || PerfCrowdCast.Recheck)
             {
+                // The wall registry skips casts only from a level's start (GameManager.InitStart: its objects are in) or a
+                // live switch, not from the scene change before it.
+                bool started = PerfFind.LevelEpoch != castEpoch || (sceneHandle == castHandle && PerfCrowdCast.Recheck);
                 castHandle = sceneHandle;
                 castEpoch = PerfFind.LevelEpoch;
                 PerfCrowdShadow.LevelStarted();
                 PerfCrowdCast.SceneStarted(scene);
+                PerfCrowdWall.SceneStarted(scene.StartsWith("Level_") || scene.StartsWith("Survival_"), started);
+                PerfCrowdEnemies.SceneChanged();
             }
             frames++;
             Alternate();
@@ -176,6 +201,7 @@ namespace MrbCompat
             LoadTick();
             PerfCrowdKo.Frame();
             PerfCrowdCast.Frame();
+            PerfCrowdWall.Frame();
             if (sleepEvery > 0f && Time.realtimeSinceStartup >= nextSleep)
             {
                 nextSleep = Time.realtimeSinceStartup + sleepEvery;
@@ -198,6 +224,21 @@ namespace MrbCompat
                     Debug.Log("MRB_CROWD cast-reuse " + Scene() + ": per frame cast=" + DiagFlags.F((double)PerfCrowdCast.Cast / Math.Max(1, frames), 1) +
                               " reused=" + DiagFlags.F((double)PerfCrowdCast.Reused / Math.Max(1, frames), 1) + " walls_made=" + PerfCrowdCast.SpawnedWalls);
                 PerfCrowdCast.Cast = PerfCrowdCast.Reused = 0;
+                if (PerfCrowdWall.Cast + PerfCrowdWall.Skipped > 0)
+                    Debug.Log("MRB_CROWD wall-cast " + Scene() + ": per frame cast=" + DiagFlags.F((double)PerfCrowdWall.Cast / Math.Max(1, frames), 1) +
+                              " skipped=" + DiagFlags.F((double)PerfCrowdWall.Skipped / Math.Max(1, frames), 1) + " colliders=" + PerfCrowdWall.Count +
+                              " checked=" + DiagFlags.F((double)PerfCrowdWall.Checked / Math.Max(1, frames), 1) + " reread=" + DiagFlags.F((double)PerfCrowdWall.Reread / Math.Max(1, frames), 1) + " frame_reads=" + DiagFlags.F((double)PerfCrowdWall.FrameReads / Math.Max(1, frames), 2) +
+                              " boxes=" + DiagFlags.F((double)PerfCrowdWall.FrameBoxes / Math.Max(1, frames), 1) +
+                              (PerfCrowdWall.Missed > 0 ? " check_missed=" + PerfCrowdWall.Missed : ""));
+                PerfCrowdWall.Cast = PerfCrowdWall.Skipped = PerfCrowdWall.Reread = PerfCrowdWall.Checked = PerfCrowdWall.FrameReads = PerfCrowdWall.FrameBoxes = 0;
+                if (PerfPhysicsCrowd.BatchTaken + PerfPhysicsCrowd.BatchFrames + PerfPhysicsCrowd.BatchWoken > 0)
+                    Debug.Log("MRB_CROWD anim-batch " + Scene() + ": per frame held=" + PerfPhysicsCrowd.BatchOwned + " run=" + DiagFlags.F((double)PerfPhysicsCrowd.BatchFrames / Math.Max(1, frames), 1) +
+                              " taken=" + PerfPhysicsCrowd.BatchTaken + " woken=" + PerfPhysicsCrowd.BatchWoken + " (last 10 s)");
+                PerfPhysicsCrowd.BatchTaken = PerfPhysicsCrowd.BatchFrames = PerfPhysicsCrowd.BatchWoken = 0;
+                if (PerfCrowdEnemies.Found + PerfCrowdEnemies.Kept > 0)
+                    Debug.Log("MRB_CROWD enemy-count " + Scene() + ": per frame searched=" + DiagFlags.F((double)PerfCrowdEnemies.Found / Math.Max(1, frames), 1) +
+                              " kept=" + DiagFlags.F((double)PerfCrowdEnemies.Kept / Math.Max(1, frames), 1));
+                PerfCrowdEnemies.Found = PerfCrowdEnemies.Kept = 0;
                 frames = 0;
             }
             if (!Platform.Vita || Time.unscaledTime < nextLive) return;
@@ -211,7 +252,7 @@ namespace MrbCompat
                 string[] words = text.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
                 if (Array.IndexOf(words, "-mrb-anim-hash") < 0 && Array.IndexOf(words, "-mrb-weapon-rest") < 0 && Array.IndexOf(words, "-mrb-xf-same") < 0 &&
                     Array.IndexOf(words, "-mrb-cast-reuse") < 0 && Array.IndexOf(words, "-mrb-crowd-ko") < 0 &&
-                    Array.IndexOf(words, "-mrb-crowd-hz") < 0) return;
+                    Array.IndexOf(words, "-mrb-crowd-hz") < 0 && Array.IndexOf(words, "-mrb-wall-cast") < 0 && Array.IndexOf(words, "-mrb-anim-batch") < 0 && Array.IndexOf(words, "-mrb-enemy-count") < 0) return;
                 current = Read(words, current, false);
                 altBase = null;
                 Apply(current, "live (perf.txt)");

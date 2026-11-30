@@ -262,6 +262,68 @@ partial class MrbRewriter
         return site;
     }
 
+    // -mrb-wall-cast (PerfCrowdWall.cs): every Physics2D.LinecastNonAlloc(Vector2, Vector2, RaycastHit2D[], int) left in
+    // the game's code (after HookSecurityCasts, whose two calls PerfCrowdCast makes through the same helper) becomes
+    // PerfCrowdWall.Linecast with the same arguments.
+    static int HookWallCasts(ModuleDefinition module)
+    {
+        MethodReference helper = CompatMethod(module, "PerfCrowdWall", "Linecast");
+        int sites = 0;
+        var byType = new Dictionary<string, int>();
+        foreach (MethodDefinition method in Bodies(module).ToArray())
+            foreach (Instruction call in method.Body.Instructions.Where(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+                                                                              Calls(i, "UnityEngine.Physics2D", "LinecastNonAlloc")).ToArray())
+            {
+                if (!HasParameters((MethodReference)call.Operand, "UnityEngine.Vector2", "UnityEngine.Vector2", "UnityEngine.RaycastHit2D[]", "System.Int32")) continue;
+                if (call.Previous != null && call.Previous.OpCode.OpCodeType == OpCodeType.Prefix) continue;
+                call.OpCode = OpCodes.Call;
+                call.Operand = helper;
+                sites++;
+                string owner = OuterType(method.DeclaringType).Name;
+                int n;
+                byType.TryGetValue(owner, out n);
+                byType[owner] = n + 1;
+            }
+        if (sites < 25) throw new InvalidOperationException("wall-cast: " + sites + " LinecastNonAlloc calls with a layer mask, expected 30 or so");
+        Count("crowd wall-cast linecasts", sites);
+        report.Add("crowd wall-cast: " + sites + " linecasts (" + string.Join(", ", byType.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
+        return sites;
+    }
+
+    // -mrb-enemy-count (PerfCrowdEnemies.cs): in GameManager.GetEnemiesObject and GetBerserksObject,
+    //   parent.GetComponentInChildren<Enemy>()  ->  (Enemy)PerfCrowdEnemies.EnemyIn(parent, typeof(Enemy))
+    static int HookEnemyCount(ModuleDefinition module)
+    {
+        TypeDefinition manager = GameType(module, "GameManager"), enemy = GameType(module, "Enemy");
+        if (manager == null || enemy == null) return 0;
+        MethodReference helper = CompatMethod(module, "PerfCrowdEnemies", "EnemyIn");
+        // Type.GetTypeFromHandle(RuntimeTypeHandle) in the game's own corlib (typeof(Enemy)).
+        var systemType = new TypeReference("System", "Type", module, module.TypeSystem.CoreLibrary);
+        var handleType = new TypeReference("System", "RuntimeTypeHandle", module, module.TypeSystem.CoreLibrary, true);
+        var typeFromHandle = new MethodReference("GetTypeFromHandle", systemType, systemType) { HasThis = false };
+        typeFromHandle.Parameters.Add(new ParameterDefinition(handleType));
+        int sites = 0;
+        foreach (string name in new[] { "GetEnemiesObject", "GetBerserksObject" })
+        {
+            MethodDefinition method = manager.Methods.Single(m => m.Name == name && m.HasBody && m.Parameters.Count == 0);
+            foreach (Instruction call in method.Body.Instructions.Where(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+                                                                              Calls(i, "UnityEngine.Component", "GetComponentInChildren")).ToArray())
+            {
+                var generic = call.Operand as GenericInstanceMethod;
+                if (generic == null || generic.Parameters.Count != 0 || generic.GenericArguments.Count != 1 || generic.GenericArguments[0].Resolve() != enemy) continue;
+                ILProcessor il = method.Body.GetILProcessor();
+                InsertBeforeRetarget(method, call, Instruction.Create(OpCodes.Ldtoken, module.ImportReference(enemy)), Instruction.Create(OpCodes.Call, typeFromHandle));
+                call.OpCode = OpCodes.Call;
+                call.Operand = helper;
+                il.InsertAfter(call, Instruction.Create(OpCodes.Castclass, module.ImportReference(enemy)));
+                sites++;
+            }
+        }
+        if (sites != 2) throw new InvalidOperationException("enemy-count: " + sites + " GetComponentInChildren<Enemy> calls in GetEnemiesObject/GetBerserksObject, expected 2");
+        Count("crowd enemy-count GetComponentInChildren<Enemy> calls", sites);
+        return sites;
+    }
+
     // -mrb-crowd-shadows (PerfCrowdShadow.cs): ShadowMaker.Animate and ShadowMaker.MrbSprite (added by
     // HookCharacterLateUpdate) start with
     //   if (PerfCrowdGate.Shadow && PerfCrowdShadow.Animate|Sprite(this, sprite_renderer, reflection_renderer,

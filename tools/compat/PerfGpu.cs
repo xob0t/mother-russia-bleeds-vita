@@ -16,6 +16,9 @@ using UnityEngine;
 //   -mrb-gpu-berserk game|merged|lite             (PerfGpuBerserk.cs; PS Vita default merged)
 //        Berserk's GlitchEffect + ColorCorrectionRamp + LensDistortionBlur as one pass: merged (3 blur taps), lite (no
 //        blur, one tap), game (the game's three passes)
+//   -mrb-gpu-delirium game|merged|pixel        (PerfGpuDelirium.cs; PS Vita default merged)
+//        Delirium's Grayscale + Wiggle (Levels 5-3 and 8-2) as one pass: merged (the wave's offset per vertex of a
+//        grid, -mrb-gpu-delirium-grid <columns>, default 40), pixel (per pixel, as the game), game (the game's two)
 //   -mrb-gpu-heal game|light|shafts|lite|off   (PerfGpuHeal.cs; docs/perf.md, "The syringe's light and pulse"; PS Vita default lite)
 //        an injection's light reaches only -mrb-gpu-heal-layers (light; default Body), a player's pulse without its sun
 //        shafts (shafts), both (lite), or no light (off); game: the game's
@@ -64,6 +67,9 @@ namespace MrbCompat
         {
             public string bcg = "game", depth = "game";
             public string berserk = "game";  // PerfGpuBerserk.cs
+            public string delirium = "game";  // PerfGpuDelirium.cs
+            public int deliriumGrid = PerfGpuDelirium.DefaultGrid;
+            public string deliriumTestShader;  // test aid: another shader's pass 0 draws the grid (the PC copy)
             public string heal = "game", healLayers;  // PerfGpuHeal.cs
             public string keepRt = "game";  // PerfGpuKeepRt.cs
             public float scale = 1f;
@@ -84,7 +90,8 @@ namespace MrbCompat
 
             public string Describe()
             {
-                return "bcg=" + bcg + " depth=" + depth + " berserk=" + berserk + " heal=" + heal + (healLayers != null ? " heal_layers=" + healLayers : "") + " keep_rt=" + keepRt + " res=" + (pixel ? "pixel" : width > 0 ? width + "x" + height : scale < 0.999f ? scale.ToString(Inv) : "native") +
+                return "bcg=" + bcg + " depth=" + depth + " berserk=" + berserk + " delirium=" + delirium +
+                       (deliriumGrid != PerfGpuDelirium.DefaultGrid ? " delirium_grid=" + deliriumGrid : "") + " heal=" + heal + (healLayers != null ? " heal_layers=" + healLayers : "") + " keep_rt=" + keepRt + " res=" + (pixel ? "pixel" : width > 0 ? width + "x" + height : scale < 0.999f ? scale.ToString(Inv) : "native") +
                        (Scaled ? " filter=" + filter : "") + " particles=" + particles.ToString(Inv) +
                        (particleNames != null ? " particle_names=" + string.Join(",", particleNames) : "") +
                        (hide != null ? " hide=" + string.Join(",", hide) : "") +
@@ -102,6 +109,9 @@ namespace MrbCompat
                 s.bcg = "auto";
                 // Berserk's three camera effects as one pass (PerfGpuBerserk.cs, docs/gpu.md).
                 s.berserk = "merged";
+                // Delirium's Grayscale and Wiggle as one pass, the wave per vertex (PerfGpuDelirium.cs): 5-3 was a flat
+                // 30 fps on the Wiggle pass alone (docs/perf.md, "Level 5-3's Delirium").
+                s.delirium = "merged";
                 // An injection's or a sampling's light on the characters only, and a player's pulse without sun shafts
                 // (PerfGpuHeal.cs; docs/perf.md, "The syringe's light and pulse").
                 s.heal = "lite";
@@ -117,6 +127,12 @@ namespace MrbCompat
             if ((v = Value(words, "-mrb-gpu-depth")) != null) s.depth = v.ToLowerInvariant();
             if ((v = Value(words, "-mrb-gpu-berserk")) != null) s.berserk = v.ToLowerInvariant();
             if (s.berserk != "game" && s.berserk != "merged" && s.berserk != "lite") s.berserk = "game";
+            if ((v = Value(words, "-mrb-gpu-delirium")) != null) s.delirium = v.ToLowerInvariant();
+            if (s.delirium != "game" && s.delirium != "merged" && s.delirium != "pixel") s.delirium = "game";
+            int grid;
+            if ((v = Value(words, "-mrb-gpu-delirium-grid")) != null && int.TryParse(v, NumberStyles.Integer, Inv, out grid) && grid >= 1 && grid <= 256)
+                s.deliriumGrid = grid;
+            s.deliriumTestShader = Value(words, "-mrb-gpu-delirium-test-shader");
             if ((v = Value(words, "-mrb-gpu-heal")) != null) s.heal = PerfGpuHeal.Normal(v);
             if ((v = Value(words, "-mrb-gpu-heal-layers")) != null) s.healLayers = v;
             if ((v = Value(words, "-mrb-gpu-keep-rt")) != null) s.keepRt = v.ToLowerInvariant() == "on" ? "on" : "game";
@@ -396,6 +412,7 @@ namespace MrbCompat
             }
             PerfGpuRes.Update(settings);
             PerfGpuBerserk.FrameEnd();
+            PerfGpuDelirium.FrameEnd();
             PerfGpuHeal.Tick(now);
             PerfGpuKeepRt.Tick(now);
             PerfGpuOverdraw.Update(this, settings);
@@ -447,6 +464,7 @@ namespace MrbCompat
             ScaleParticles();
             Hide();
             PerfGpuBerserk.Apply(settings);
+            PerfGpuDelirium.Apply(settings);
             PerfGpuHeal.Apply(settings);
             PerfGpuKeepRt.Apply(settings);
             Log(why);
