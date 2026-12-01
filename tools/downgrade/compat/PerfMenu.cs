@@ -27,8 +27,11 @@ namespace MrbCompat
         const float Hold = 1f;
 
         static string mode;
+        static bool pauseRoot;
         static PerfMenu instance;
         readonly List<Animator> animators = new List<Animator>();
+        readonly List<Animator> panelAnimators = new List<Animator>();
+        Animator rootAnimator;
         readonly HashSet<Animator> paused = new HashSet<Animator>();
         readonly Dictionary<Animator, float> held = new Dictionary<Animator, float>();
         readonly Vector3[] corners = new Vector3[4];
@@ -41,6 +44,7 @@ namespace MrbCompat
         static void Install()
         {
             mode = Platform.Value("-mrb-menu-anim") ?? (Platform.Vita ? "hidden" : "game");
+            pauseRoot = (Platform.Value("-mrb-menu-anim-root") ?? "on") != "off";
             if (mode == "game") return;
             var host = new GameObject("MrbPerfMenu");
             host.hideFlags = HideFlags.HideAndDontSave;
@@ -48,10 +52,16 @@ namespace MrbCompat
             instance = host.AddComponent<PerfMenu>();
         }
 
-        // The game's GetComponent<Animator>() and the like, in the Menu scene.
+        // The game's GetComponent<Animator>() and Menu.animator writes.
         public static Animator Wake(Animator a)
         {
-            if (instance == null || !instance.inMenu || (object)a == null) return a;
+            if ((object)a == null) return a;
+            if (instance == null || !instance.inMenu)
+            {
+                PerfScriptUi.Wake(a);
+                PerfUi.Wake(a);
+                return a;
+            }
             instance.held[a] = Time.unscaledTime + Hold;
             if (instance.paused.Contains(a)) instance.Resume(a);
             return a;
@@ -63,6 +73,13 @@ namespace MrbCompat
             paused.Remove(a);
             a.enabled = true;
             a.Update(0f);
+        }
+
+        void Pause(Animator a)
+        {
+            a.keepAnimatorControllerStateOnDisable = true;
+            paused.Add(a);
+            a.enabled = false;
         }
 
         static readonly int costUpdate = PerfCost.Id("PerfMenu.Update");
@@ -81,50 +98,87 @@ namespace MrbCompat
             {
                 scene = now;
                 animators.Clear();
+                panelAnimators.Clear();
+                rootAnimator = null;
                 paused.Clear();
                 held.Clear();
                 lastPaused = -1;
                 inMenu = scene == "Menu";
                 if (inMenu)
                     foreach (Animator a in FindObjectsOfType<Animator>())
-                        if (a.transform is RectTransform && a.GetComponentsInChildren<Animator>(true).Length == 1) animators.Add(a);
+                    {
+                        if (!(a.transform is RectTransform))
+                        {
+                            if (a.gameObject.name == "Menu") rootAnimator = a;
+                        }
+                        else if (a.GetComponentsInChildren<Animator>(true).Length == 1)
+                            animators.Add(a);
+                        else
+                            panelAnimators.Add(a);
+                    }
             }
             if (!inMenu || Time.unscaledTime < next) return;
             next = Time.unscaledTime + 0.2f;
             foreach (Animator a in animators)
-            {
-                if (a == null) continue;
-                bool hide = mode == "off" || Hidden(a.transform as RectTransform);
-                if (hide == paused.Contains(a)) continue;
-                if (!hide)
-                {
-                    Resume(a);
-                    continue;
-                }
-                float until;
-                if (held.TryGetValue(a, out until))
-                {
-                    if (Time.unscaledTime < until) continue;
-                    held.Remove(a);
-                }
-                if (!a.isActiveAndEnabled) continue;  // off by the game's own doing
-                paused.Add(a);
-                a.enabled = false;
-            }
+                Check(a, mode == "off" || Hidden(a.transform as RectTransform));
+            foreach (Animator a in panelAnimators)
+                Check(a, mode == "off" || AncestorAlphaZero(a.transform as RectTransform));
+            if (pauseRoot && rootAnimator != null)
+                Check(rootAnimator, mode == "off" || RootIdle(rootAnimator));
             if (paused.Count != lastPaused)
             {
                 lastPaused = paused.Count;
-                Debug.Log("MRB_MENU_ANIM " + mode + ": " + paused.Count + " of " + animators.Count + " leaf UI animators paused");
+                Debug.Log("MRB_MENU_ANIM " + mode + ": " + paused.Count + " of " +
+                          (animators.Count + panelAnimators.Count + (rootAnimator != null ? 1 : 0)) +
+                          " menu animators paused (root=" + (rootAnimator != null && paused.Contains(rootAnimator)) + ")");
             }
         }
 
-        bool Hidden(RectTransform rect)
+        void Check(Animator a, bool hide)
         {
+            if (a == null) return;
+            if (hide == paused.Contains(a)) return;
+            if (!hide)
+            {
+                Resume(a);
+                return;
+            }
+            float until;
+            if (held.TryGetValue(a, out until))
+            {
+                if (Time.unscaledTime < until) return;
+                held.Remove(a);
+            }
+            if (!a.isActiveAndEnabled) return;  // off by the game's own doing
+            Pause(a);
+        }
+
+        // In Unity 2018.2, Menu's root Animator (164 animated UI bindings across all sub-panels with
+        // WriteDefaultValues=1) takes ~8.4 ms/frame in DirectorUpdateAnimationEnd and forces ~14 ms/frame
+        // of PlayerUpdateCanvases rebuilds even when sitting in a finished/idle state. Pause it while
+        // settled; PerfMenu.Wake resumes it immediately before any Menu.animator SetTrigger/Play.
+        bool RootIdle(Animator a)
+        {
+            if (paused.Contains(a)) return true;
+            if (!a.isActiveAndEnabled || !a.isInitialized || a.IsInTransition(0)) return false;
+            AnimatorStateInfo st = a.GetCurrentAnimatorStateInfo(0);
+            return !st.loop && (st.normalizedTime >= 1f || st.length <= 0.001f);
+        }
+
+        static bool AncestorAlphaZero(RectTransform rect)
+        {
+            if (rect == null) return false;
             for (Transform t = rect.parent; t != null; t = t.parent)
             {
                 CanvasGroup group = t.GetComponent<CanvasGroup>();
                 if (group != null && group.alpha <= 0f) return true;
             }
+            return false;
+        }
+
+        bool Hidden(RectTransform rect)
+        {
+            if (AncestorAlphaZero(rect)) return true;
             Canvas canvas = rect.GetComponentInParent<Canvas>();
             if (canvas == null) return false;
             Camera camera = canvas.renderMode == RenderMode.ScreenSpaceOverlay ? null : canvas.worldCamera;

@@ -76,6 +76,7 @@ class Mrb(Pipeline):
         'compat/ProbeFiles.cs',
         'kit:compat/Helpers.cs',
         'kit:compat/Diag.cs',
+        'kit:compat/Phases.cs',
         'compat/Diag.cs',
         'kit:compat/Settings.cs',
         'kit:compat/Window.cs',
@@ -87,7 +88,7 @@ class Mrb(Pipeline):
         'kit:compat/RewiredPlatform.cs',
         *_MRB_COMPAT,
     ]
-    compat_defines = ('VITAKIT_HEARTBEAT_PERCENTILES',)
+    compat_defines = ('VITAKIT_HEARTBEAT_PERCENTILES', 'VITAKIT_PHASES_SKIP_MOUSE')
     compat_modules: ClassVar[list[str]] = [
         'UIModule',
         'AssetBundleModule',

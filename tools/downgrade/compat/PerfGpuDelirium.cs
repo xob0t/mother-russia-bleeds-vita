@@ -427,8 +427,13 @@ namespace MrbCompat
 
             // As Graphics.Blit draws its quad, in GL's immediate mode: Graphics.DrawMeshNow ignores GL.LoadOrtho and
             // draws with the camera's matrices (nothing on the screen, on the PC copy and in Vita3K).
+            // In Unity 2018.2, GL.LoadOrtho MUST precede material.SetPass so SetPass binds the ortho VP matrix
+            // instead of the camera's world projection (which shrinks the 0..1 quad into a tiny box on a black screen).
             RenderTexture.active = destination;
             if (destination == null && t.camera != null) GL.Viewport(t.camera.pixelRect);
+            GL.PushMatrix();
+            pushed = true;
+            GL.LoadOrtho();
             bool passed = material.SetPass(testShader != null ? 0 : Pass);
             if (!loggedPass)
             {
@@ -439,9 +444,6 @@ namespace MrbCompat
                           (t.camera != null ? ", camera " + t.camera.pixelRect : "") + ", shader " + shader.name);
             }
             if (!passed) return false;
-            GL.PushMatrix();
-            pushed = true;
-            GL.LoadOrtho();
             Strips();
             return true;
         }

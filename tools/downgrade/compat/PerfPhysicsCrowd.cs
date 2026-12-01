@@ -140,6 +140,7 @@ namespace MrbCompat
                     // This frame's Animator step has run: pause it from the next frame (unless the game paused it).
                     if (anim.enabled)
                     {
+                        anim.keepAnimatorControllerStateOnDisable = true;
                         anim.enabled = false;
                         animState = 1 + frameStagger++ % animEvery;
                         animTime = 0f;
@@ -324,6 +325,7 @@ namespace MrbCompat
                 if ((info.shortNameHash != idleHash && info.shortNameHash != walkHash) || anim.IsInTransition(0)) return skip;
                 if (touchedFrame == Time.frameCount && touched.Contains(anim.GetInstanceID())) return skip;
                 if (Tracing) Trace(anim, "taken", info.normalizedTime, animTime);
+                anim.keepAnimatorControllerStateOnDisable = true;
                 anim.enabled = false;
                 int taken = anim.GetInstanceID();
                 if (!batchOwned.ContainsKey(taken) && !mine) BatchTaken++;

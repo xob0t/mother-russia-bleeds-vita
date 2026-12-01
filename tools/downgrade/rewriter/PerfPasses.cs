@@ -219,8 +219,119 @@ partial class DowngradeAssemblies
             if (OuterType(method.DeclaringType) == menu) inMenu += calls.Length;
         }
         if (inMenu < 100) throw new InvalidOperationException("Menu: " + inMenu + " GetComponent<Animator>() calls, expected about 169");
+        // Also wake Menu's cached `animator` field before any state-changing call (SetTrigger, Play, etc.),
+        // skipping read-only GetCurrentAnimatorStateInfo polls in Menu.Update so the settled root Animator stays paused.
+        int rootWakes = 0;
+        foreach (MethodDefinition method in Bodies(module).Where(m => OuterType(m.DeclaringType) == menu).ToArray())
+        {
+            Instruction[] loads = method.Body.Instructions.Where(i =>
+            {
+                if (i.OpCode != OpCodes.Ldfld) return false;
+                var field = i.Operand as FieldReference;
+                if (field == null || field.Name != "animator" || field.DeclaringType.Name != "Menu") return false;
+                // Scan forward a few instructions for the Animator call consuming this instance.
+                Instruction cursor = i.Next;
+                for (int step = 0; step < 6 && cursor != null; step++, cursor = cursor.Next)
+                {
+                    if (cursor.OpCode == OpCodes.Call || cursor.OpCode == OpCodes.Callvirt)
+                    {
+                        var called = cursor.Operand as MethodReference;
+                        if (called != null && called.DeclaringType.FullName == "UnityEngine.Animator")
+                            return called.Name != "GetCurrentAnimatorStateInfo" && called.Name != "IsInTransition";
+                        break;
+                    }
+                }
+                return false;
+            }).ToArray();
+            foreach (Instruction load in loads) InsertAfter(method.Body.GetILProcessor(), load, Instruction.Create(OpCodes.Call, wake));
+            rootWakes += loads.Length;
+        }
+        if (rootWakes < 7) throw new InvalidOperationException("Menu: " + rootWakes + " Menu.animator write wakes, expected at least 7");
         Count("perf Menu GetComponent<Animator> wakes", inMenu);
+        Count("perf Menu.animator root wakes", rootWakes);
         Count("perf other GetComponent<Animator> wakes", count - inMenu);
+        return count + rootWakes;
+    }
+
+    // PerfUi idle HUD animators (LifeGauge, Syringue, BloodMark, Score, Achievement):
+    // - PlayerGUI.Refresh skips redundant work while life/max_life are unchanged and life_gauge_animator is idle-paused;
+    // - PlayerGUI.SetPoison and PlayerGUI.background_animator reads wake the animator before use;
+    // - Syringue, PlayerScore and Toolbox calls to Animator.SetBool/SetTrigger/Play/Rebind route through PerfUi so
+    //   redundant SetBool("Hurry", false) / SetBool("Fill", false) polls don't wake a paused animator, while real
+    //   changes wake it immediately.
+    static int HookUiAnimators(ModuleDefinition module)
+    {
+        if (module.Assembly.Name.Name != "MRB.Game") return 0;
+        int count = 0;
+        MethodReference wake = CompatMethod(module, "PerfUi", "Wake");
+        MethodReference skipRefresh = CompatMethod(module, "PerfUi", "SkipRefresh");
+        MethodReference setBool = CompatMethod(module, "PerfUi", "SetBool");
+        MethodReference setTrigger = CompatMethod(module, "PerfUi", "SetTrigger");
+        MethodReference play = CompatMethod(module, "PerfUi", "Play");
+        MethodReference rebind = CompatMethod(module, "PerfUi", "Rebind");
+
+        TypeDefinition playerGui = GameType(module, "PlayerGUI");
+        if (playerGui != null)
+        {
+            FieldDefinition lifeGauge = playerGui.Fields.Single(f => f.Name == "life_gauge_animator");
+            MethodDefinition refresh = playerGui.Methods.Single(m => m.Name == "Refresh" && HasParameters(m, "System.Single", "System.Single") && m.HasBody);
+            ReturnAtStartIf(refresh, OpCodes.Brtrue,
+                            Instruction.Create(OpCodes.Ldarg_0),
+                            Instruction.Create(OpCodes.Ldarg_1),
+                            Instruction.Create(OpCodes.Ldarg_2),
+                            Instruction.Create(OpCodes.Ldarg_0),
+                            Instruction.Create(OpCodes.Ldfld, lifeGauge),
+                            Instruction.Create(OpCodes.Call, skipRefresh));
+            count++;
+            MethodDefinition setPoison = playerGui.Methods.Single(m => m.Name == "SetPoison" && HasParameters(m, "System.Boolean") && m.HasBody);
+            Prepend(setPoison,
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldfld, lifeGauge),
+                    Instruction.Create(OpCodes.Call, wake),
+                    Instruction.Create(OpCodes.Pop));
+            count++;
+            foreach (MethodDefinition method in Bodies(module).Where(m => OuterType(m.DeclaringType) == playerGui).ToArray())
+            {
+                Instruction[] loads = method.Body.Instructions.Where(i =>
+                {
+                    if (i.OpCode != OpCodes.Ldfld) return false;
+                    var f = i.Operand as FieldReference;
+                    return f != null && f.Name == "background_animator" && f.DeclaringType.Name == "PlayerGUI";
+                }).ToArray();
+                foreach (Instruction load in loads)
+                    InsertAfter(method.Body.GetILProcessor(), load, Instruction.Create(OpCodes.Call, wake));
+                count += loads.Length;
+            }
+        }
+
+        var routed = new HashSet<string> { "Syringue", "PlayerScore", "Toolbox" };
+        foreach (MethodDefinition method in Bodies(module).Where(m => routed.Contains(OuterType(m.DeclaringType).Name)).ToArray())
+        {
+            string owner = OuterType(method.DeclaringType).Name;
+            foreach (Instruction i in method.Body.Instructions)
+            {
+                if (i.OpCode != OpCodes.Call && i.OpCode != OpCodes.Callvirt) continue;
+                var called = i.Operand as MethodReference;
+                if (called == null || called.DeclaringType.FullName != "UnityEngine.Animator") continue;
+                MethodReference target = null;
+                if ((owner == "Syringue" || owner == "PlayerScore") && called.Name == "SetBool" && HasParameters(called, "System.String", "System.Boolean"))
+                    target = setBool;
+                else if (owner == "Syringue" && called.Name == "SetTrigger" && HasParameters(called, "System.String"))
+                    target = setTrigger;
+                else if ((owner == "PlayerScore" || owner == "Toolbox") && called.Name == "Play" && HasParameters(called, "System.String"))
+                    target = play;
+                else if (owner == "PlayerScore" && called.Name == "Rebind" && called.Parameters.Count == 0)
+                    target = rebind;
+                if (target != null)
+                {
+                    i.OpCode = OpCodes.Call;
+                    i.Operand = target;
+                    count++;
+                }
+            }
+        }
+        if (count < 15) throw new InvalidOperationException("HookUiAnimators: only " + count + " sites, expected at least 15");
+        Count("perf UI idle animator wakes", count);
         return count;
     }
 

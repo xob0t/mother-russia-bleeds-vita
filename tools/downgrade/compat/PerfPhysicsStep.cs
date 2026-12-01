@@ -144,6 +144,7 @@ namespace MrbCompat
                                        Platform.Value("-mrb-idle-sleep") == "on");
             PerfPhysicsCrowd.ConfigureFrame(Number(Platform.Value("-mrb-late-idle"), vita ? 4 : 0), Number(Platform.Value("-mrb-anim-idle"), 0),
                                             Number(Platform.Value("-mrb-update-idle"), vita ? 4 : 0));
+            lastScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
             Apply("settings");
             realStart = Time.realtimeSinceStartup;
         }
@@ -271,8 +272,23 @@ namespace MrbCompat
             finally { PerfCost.Stop(costUpdate, costStart); }
         }
 
+        string lastScene = "";
+
+        void CheckScene()
+        {
+            string now = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+            if (now == lastScene) return;
+            lastScene = now;
+            PerfPhysicsCrowd.SceneChanged();
+            float before = Time.fixedDeltaTime;
+            Apply("scene");
+            if (Time.fixedDeltaTime != before)
+                Debug.Log("MRB_PHYS scene " + Scene() + ": fixed step " + before.ToString("F4", Inv) + " -> " + Time.fixedDeltaTime.ToString("F4", Inv));
+        }
+
         void UpdateTimed()
         {
+            CheckScene();
             Live();
             frames++;
             if (stepsThisFrame > maxStepsFrame) maxStepsFrame = stepsThisFrame;
@@ -294,11 +310,7 @@ namespace MrbCompat
 
         void OnLevelWasLoaded(int level)
         {
-            PerfPhysicsCrowd.SceneChanged();
-            float before = Time.fixedDeltaTime;
-            Apply("scene");
-            if (Time.fixedDeltaTime != before)
-                Debug.Log("MRB_PHYS scene " + Scene() + ": fixed step " + before.ToString("F4", Inv) + " -> " + Time.fixedDeltaTime.ToString("F4", Inv));
+            CheckScene();
         }
 
         static string Scene()

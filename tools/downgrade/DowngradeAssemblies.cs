@@ -61,6 +61,7 @@ partial class DowngradeAssemblies
         passes.Add(new Pass("perf", Scope.Game, AnswerRewiredDirect));
         passes.Add(new Pass("perf", Scope.Game, HookEngineLookups));
         passes.Add(new Pass("perf", Scope.Game, HookMenuAnimators));
+        passes.Add(new Pass("perf", Scope.Game, HookUiAnimators));
         passes.Add(new Pass("perf", Scope.Game, HookAchievementPages));
         passes.Add(new Pass("perf", Scope.All, HookSpawns));
         passes.Add(new Pass("perf", Scope.Game, HookCorpseRest));

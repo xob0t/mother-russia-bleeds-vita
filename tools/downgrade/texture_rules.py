@@ -241,24 +241,31 @@ def texture_overlay(exported: Path, game: Path):
 
 
 def sprite_geometry_overlay(exported: Path, game: Path):
-    """Apply the game's original sprite pivots and rects (lost by AssetRipper 5.3 export) without Vita scaling."""
+    """Apply the game's original sprite pivots/rects and strip broken AssetRipper outlines without Vita scaling."""
+    assets = exported / 'Assets'
     geometry, report = game_sprites.load(common.mrb_game_data(game), exported, WORK / 'game-sprites.json')
-    overlay = {}
-    for path, entry in sorted(geometry.items()):
-        image = exported / 'Assets' / path
-        meta_path = image.with_name(image.name + '.meta')
-        if not meta_path.exists():
+    overlay, fixed, stripped = {}, 0, 0
+    for relative, stat in walk(assets).items():
+        if stat is None or relative.suffix != '.meta' or relative.with_suffix('').suffix.lower() != '.png':
             continue
-        meta = meta_path.read_text(encoding='utf-8')
-        with Image.open(image) as im:
-            size = im.size
-        relative = Path('Assets') / path
-        overlay[relative.with_name(relative.name + '.meta')] = game_sprites.apply(
-            meta, entry, size, Path(path).stem
-        ).encode('utf-8')
-    expect(len(overlay), 290, "textures given the game's sprite geometry (game_sprites.py)")
+        meta = (assets / relative).read_text(encoding='utf-8')
+        if 'TextureImporter:' not in meta:
+            continue
+        path = relative.with_suffix('').as_posix()
+        updated = meta
+        if path in geometry:
+            with Image.open(assets / relative.with_suffix('')) as im:
+                size = im.size
+            updated = game_sprites.apply(updated, geometry[path], size, Path(path).stem)
+            fixed += 1
+        cleaned = sheet.strip_outlines(updated)
+        if cleaned != updated:
+            stripped += 1
+        if cleaned != meta:
+            overlay[Path('Assets') / relative] = cleaned.encode('utf-8')
+    expect(fixed, 290, "textures given the game's sprite geometry (game_sprites.py)")
     log(
-        f"Sprites: the game's geometry for {len(overlay)} textures ({report['pivots']} single-sprite pivots, "
-        f"{report['rects']} rects, {report['sheet pivots']} sheet pivots)"
+        f"Sprites: the game's geometry for {fixed} textures ({report['pivots']} single-sprite pivots, "
+        f"{report['rects']} rects, {report['sheet pivots']} sheet pivots); stripped outlines from {stripped} textures"
     )
     return overlay

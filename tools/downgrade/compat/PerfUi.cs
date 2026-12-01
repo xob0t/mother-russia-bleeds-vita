@@ -29,28 +29,122 @@ namespace MrbCompat
 {
     public class PerfUi : MonoBehaviour
     {
-        static bool hidden, nest, off, layoutOff, overlay;
+        static bool hidden, idle, nest, off, layoutOff, overlay;
         static int rate = 1, layoutRate = 1;
         static string[] layoutNames;  // layout-off=<a+b>: only layout components whose path contains one of these
+        static PerfUi instance;
+        const float IdleHold = 0.5f;
+        static readonly HashSet<string> IdleControllers = new HashSet<string>
+        {
+            "LifeGauge", "Syringue", "BloodMark", "Score", "Achievement",
+        };
         readonly List<Behaviour> layouts = new List<Behaviour>();
         readonly HashSet<int> layoutsStopped = new HashSet<int>();
         float nextLayoutScan;
         readonly List<Animator> animators = new List<Animator>();
         readonly HashSet<int> nested = new HashSet<int>(), hiddenNow = new HashSet<int>(), stoppedByUs = new HashSet<int>();
+        readonly HashSet<int> idlePaused = new HashSet<int>();
+        readonly Dictionary<int, int> idleSettled = new Dictionary<int, int>();
+        readonly Dictionary<int, float> idleHeld = new Dictionary<int, float>();
+        readonly Dictionary<long, bool> lastBools = new Dictionary<long, bool>();
+        readonly Dictionary<int, Vector2> lastLife = new Dictionary<int, Vector2>();
+        string lastScene;
         float next;
         string lastLine;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Install()
         {
-            string value = Platform.Value("-mrb-ui-anim") ?? (Platform.Vita ? "hidden,nest,overlay" : "game");
+            string value = Platform.Value("-mrb-ui-anim") ?? (Platform.Vita ? "hidden,idle,nest,overlay" : "game");
             if (value == "game" && !Platform.Vita) return;
             Parse(value);
             var host = new GameObject("MrbPerfUi");
             host.hideFlags = HideFlags.HideAndDontSave;
             DontDestroyOnLoad(host);
-            host.AddComponent<PerfUi>();
+            instance = host.AddComponent<PerfUi>();
             Debug.Log("MRB_UI anim modes: " + value);
+        }
+
+        public static Animator Wake(Animator a)
+        {
+            if (instance == null || (object)a == null) return a;
+            int id = a.GetInstanceID();
+            instance.idleHeld[id] = Time.unscaledTime + IdleHold;
+            instance.idleSettled.Remove(id);
+            if (instance.idlePaused.Remove(id))
+            {
+                instance.stoppedByUs.Remove(id);
+                if (!a.enabled)
+                {
+                    a.enabled = true;
+                    if (a.isActiveAndEnabled) a.Update(0f);
+                }
+            }
+            return a;
+        }
+
+        public static bool SkipRefresh(Component gui, float life, float maxLife, Animator lifeGauge)
+        {
+            if (!idle || instance == null || (object)gui == null) return false;
+            int gid = gui.GetInstanceID();
+            bool paused = (object)lifeGauge != null && instance.idlePaused.Contains(lifeGauge.GetInstanceID());
+            if ((object)lifeGauge != null && !lifeGauge.isActiveAndEnabled && !paused) return false;
+            Vector2 prev;
+            if (instance.lastLife.TryGetValue(gid, out prev) && prev.x == life && prev.y == maxLife)
+                return paused;
+            instance.lastLife[gid] = new Vector2(life, maxLife);
+            if (paused) Wake(lifeGauge);
+            return false;
+        }
+
+        public static void SetBool(Animator a, string name, bool value)
+        {
+            if ((object)a == null) return;
+            if (instance != null && idle)
+            {
+                int id = a.GetInstanceID();
+                long key = ((long)id << 32) | (uint)name.GetHashCode();
+                bool prev;
+                if (instance.idlePaused.Contains(id) && instance.lastBools.TryGetValue(key, out prev) && prev == value)
+                    return;
+                instance.lastBools[key] = value;
+                Wake(a);
+            }
+            a.SetBool(name, value);
+        }
+
+        public static void SetTrigger(Animator a, string name)
+        {
+            if ((object)a == null) return;
+            Wake(a);
+            a.SetTrigger(name);
+        }
+
+        public static void Play(Animator a, string stateName)
+        {
+            if ((object)a == null) return;
+            Wake(a);
+            a.Play(stateName);
+        }
+
+        public static void Rebind(Animator a)
+        {
+            if ((object)a == null) return;
+            Wake(a);
+            a.Rebind();
+        }
+
+        static bool IsSettled(Animator a)
+        {
+            if (!a.isActiveAndEnabled || !a.isInitialized) return false;
+            int layers = a.layerCount;
+            for (int layer = 0; layer < layers; layer++)
+            {
+                if (a.IsInTransition(layer)) return false;
+                AnimatorStateInfo st = a.GetCurrentAnimatorStateInfo(layer);
+                if (st.length > 0.001f && (st.loop || st.normalizedTime < 1f)) return false;
+            }
+            return true;
         }
 
         static string liveText = "";
@@ -79,6 +173,7 @@ namespace MrbCompat
                     overlayNames = mode.Substring("overlay=".Length).Split('+');
                 }
             hidden = modes.Contains("hidden");
+            idle = modes.Contains("idle");
             nest = modes.Contains("nest");
             off = modes.Contains("off");
             foreach (string mode in modes)
@@ -117,7 +212,16 @@ namespace MrbCompat
         void UpdateTimed()
         {
             Live();
-            if (SceneManager.GetActiveScene().name == "Menu") return;
+            string activeScene = SceneManager.GetActiveScene().name;
+            if (activeScene != lastScene)
+            {
+                lastScene = activeScene;
+                idleSettled.Clear();
+                idleHeld.Clear();
+                lastBools.Clear();
+                lastLife.Clear();
+            }
+            if (activeScene == "Menu") return;
             long part = PerfCost.Start();
             Layouts();
             PerfCost.Stop("PerfUi layouts", part);
@@ -150,31 +254,63 @@ namespace MrbCompat
                     if (a.transform is RectTransform && a.GetComponentInParent<Canvas>() != null) animators.Add(a);
             PerfCost.Stop("scan Animator (PerfUi)", scan);
             long loop = PerfCost.Start();
-            int count = 0, nestedNow = 0;
+            int count = 0, nestedNow = 0, idleCount = 0;
             hiddenNow.Clear();
+            float now = Time.unscaledTime;
             foreach (Animator a in animators)
             {
                 if (!a.gameObject.activeInHierarchy) continue;
                 count++;
-                bool hide = off || (hidden && Hidden(a.transform));
-                if (hide) hiddenNow.Add(a.GetInstanceID());
-                // Only Animators this paused are started again: the game turns some off itself.
                 int id = a.GetInstanceID();
-                bool stop = hide || rate > 1;
+                bool hide = off || (hidden && Hidden(a.transform));
+                if (hide) hiddenNow.Add(id);
+                bool pauseIdle = false;
+                if (!hide && idle && rate <= 1)
+                {
+                    RuntimeAnimatorController ctrl = a.runtimeAnimatorController;
+                    if (ctrl != null && IdleControllers.Contains(ctrl.name))
+                    {
+                        float until;
+                        if (idlePaused.Contains(id))
+                            pauseIdle = true;
+                        else if (idleHeld.TryGetValue(id, out until) && now < until)
+                            idleSettled.Remove(id);
+                        else if (IsSettled(a))
+                        {
+                            int streak;
+                            idleSettled.TryGetValue(id, out streak);
+                            if (++streak >= 2) pauseIdle = true;
+                            else idleSettled[id] = streak;
+                        }
+                        else
+                            idleSettled.Remove(id);
+                    }
+                }
+                if (pauseIdle) idleCount++;
+                // Only Animators this paused are started again: the game turns some off itself.
+                bool stop = hide || pauseIdle || rate > 1;
                 if (stop && a.enabled)
                 {
+                    a.keepAnimatorControllerStateOnDisable = true;
                     a.enabled = false;
                     stoppedByUs.Add(id);
+                    if (pauseIdle) idlePaused.Add(id);
                 }
-                else if (!stop && !a.enabled && stoppedByUs.Remove(id)) a.enabled = true;
-                if (nest && !hide && nested.Add(a.GetInstanceID()) && a.GetComponent<Canvas>() == null)
+                else if (!stop && !a.enabled && stoppedByUs.Remove(id))
+                {
+                    idlePaused.Remove(id);
+                    a.enabled = true;
+                }
+                if (hide) idlePaused.Remove(id);
+                if (nest && !hide && nested.Add(id) && a.GetComponent<Canvas>() == null)
                 {
                     PerfSpawn.Added(a.gameObject.AddComponent<Canvas>());  // (the registries hear of it like the game's)
                     nestedNow++;
                 }
             }
             PerfCost.Stop("PerfUi animators", loop);
-            string line = SceneManager.GetActiveScene().name + ": " + count + " UI animators active, " + hiddenNow.Count + " paused as hidden" +
+            string line = activeScene + ": " + count + " UI animators active, " + hiddenNow.Count + " paused as hidden" +
+                          (idleCount > 0 ? ", " + idleCount + " paused as idle" : "") +
                           (rate > 1 ? ", the rest stepped every " + rate + " frames" : "");
             if (line != lastLine || nestedNow > 0)
             {

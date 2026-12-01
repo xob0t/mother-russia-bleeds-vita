@@ -24,10 +24,12 @@ namespace MrbCompat
 {
     public class PerfScriptUi : MonoBehaviour
     {
-        // One state, one looping clip, no parameters, no visibility curves.
+        // One state, one looping clip, no parameters, no visibility curves, plus FadeInOut's Chapter/Survival
+        // overlays which FadeInOut hides via their own CanvasGroup (alpha 0) and wakes via GetComponent<Animator>().Play().
         static readonly HashSet<string> Loops = new HashSet<string>
         {
-            "ArrowDown", "ArrowUp", "BubbleHint", "DialogArrow", "Loading", "Loading_0", "PlayerArrowLeft", "PlayerArrowRight",
+            "ArrowDown", "ArrowUp", "BubbleHint", "Chapter", "DialogArrow", "Loading", "Loading_0",
+            "PlayerArrowLeft", "PlayerArrowRight", "Survival",
         };
 
         internal static bool On;
@@ -42,9 +44,19 @@ namespace MrbCompat
         }
 
         readonly List<Entry> entries = new List<Entry>();
+        readonly Dictionary<int, Entry> byAnimator = new Dictionary<int, Entry>();
         readonly HashSet<int> known = new HashSet<int>(), named = new HashSet<int>();
         float nextScan, nextLog;
         int scene = -1, pausedNow = -1;
+
+        internal static void Wake(Animator a)
+        {
+            if (instance == null || (object)a == null) return;
+            Entry e;
+            if (!instance.byAnimator.TryGetValue(a.GetInstanceID(), out e) || !e.Paused) return;
+            Resume(e);
+            if (a.isActiveAndEnabled) a.Update(0f);
+        }
 
         internal static void Set(bool on)
         {
@@ -64,6 +76,7 @@ namespace MrbCompat
             foreach (Entry e in entries)
                 if (e.Paused) Resume(e);
             entries.Clear();
+            byAnimator.Clear();
             known.Clear();
             nextScan = 0f;
         }
@@ -108,6 +121,7 @@ namespace MrbCompat
                 if (hidden && !e.Paused)
                 {
                     if (!e.Animator.enabled) continue;  // the game's or PerfUi's
+                    e.Animator.keepAnimatorControllerStateOnDisable = true;
                     e.Animator.enabled = false;
                     e.Paused = true;
                     if (named.Add(e.Animator.GetInstanceID()) && named.Count <= 40)
@@ -188,7 +202,9 @@ namespace MrbCompat
                 if (animator == null || !(group.transform is RectTransform)) continue;
                 RuntimeAnimatorController controller = animator.runtimeAnimatorController;
                 if (controller == null || controller is AnimatorOverrideController || !Loops.Contains(controller.name)) continue;
-                entries.Add(new Entry { Animator = animator, Group = group });
+                var entry = new Entry { Animator = animator, Group = group };
+                entries.Add(entry);
+                byAnimator[animator.GetInstanceID()] = entry;
             }
         }
     }

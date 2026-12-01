@@ -36,9 +36,34 @@ namespace MrbCompat
 
         static partial void PortModules()
         {
+            UnityEngine.Debug.Log("MRB_DIAG runtime: gfxMT=" + UnityEngine.SystemInfo.graphicsMultiThreaded +
+                                  " autoSync2D=" + UnityEngine.Physics2D.autoSyncTransforms +
+                                  " cpuCount=" + UnityEngine.SystemInfo.processorCount);
+            if (Platform.Value("-mrb-autosync") == "off")
+            {
+                UnityEngine.Physics2D.autoSyncTransforms = false;
+                UnityEngine.Debug.Log("MRB_DIAG autoSync2D -> False");
+            }
             Guard("PowerWatch", PowerWatch.Install);
             Guard("Clock", Clock.Install);
             Guard("Gc", Gc.Install);
+            Guard("Phases", () => Phases.Install(args));
+        }
+
+        int loopFrames;
+        float loopLast;
+
+        partial void PortUpdate(float now)
+        {
+            loopFrames++;
+            if (loopLast == 0f) { loopLast = now; return; }
+            if (now - loopLast >= 2f)
+            {
+                string report = Phases.Report(loopFrames);
+                if (report != null) UnityEngine.Debug.Log(report);
+                loopFrames = 0;
+                loopLast = now;
+            }
         }
     }
 }

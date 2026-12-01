@@ -658,6 +658,7 @@ namespace MrbCompat
     {
         static float every = -1f, next;
         static int count;
+        static bool dump;
         static Texture2D[] pictures;
         static int[] frameOf;
         static int taken = -1;  // -1 idle; 0..count-1 capturing; count: writing
@@ -668,11 +669,12 @@ namespace MrbCompat
         {
             every = DiagFlags.Number("-mrb-burst", -1f);
             if (every <= 0f) return;
+            dump = DiagFlags.Has("-mrb-burst-dump");
             count = Mathf.Clamp((int)DiagFlags.Number("-mrb-burst-frames", 10f), 2, 60);
             pictures = new Texture2D[count];
             frameOf = new int[count];
             next = Time.realtimeSinceStartup + every;
-            Debug.Log("MRB_BURST " + count + " frames every " + every + " s");
+            Debug.Log("MRB_BURST " + count + " frames every " + every + " s" + (dump ? " (dump)" : ""));
         }
 
         internal static string Folder()
@@ -717,6 +719,7 @@ namespace MrbCompat
                 }
                 picture.ReadPixels(new Rect(0, 0, width, height), 0, 0, false);
                 frameOf[taken] = Time.frameCount;
+                if (dump) DumpBodies(Time.frameCount);
                 taken++;
                 return;
             }
@@ -728,6 +731,36 @@ namespace MrbCompat
             {
                 taken = -1;
                 next = Time.realtimeSinceStartup + every;
+            }
+        }
+
+        static void DumpBodies(int frame)
+        {
+            foreach (SpriteRenderer r in UnityEngine.Object.FindObjectsOfType<SpriteRenderer>())
+            {
+                if (r.name != "Body") continue;
+                Transform p = r.transform.parent;
+                string owner = p != null ? p.name : r.name;
+                Animator a = r.GetComponent<Animator>();
+                string animInfo = "-";
+                if (a != null)
+                {
+                    if (a.isActiveAndEnabled && a.isInitialized)
+                    {
+                        AnimatorStateInfo st = a.GetCurrentAnimatorStateInfo(0);
+                        animInfo = "en=1 hash=" + st.shortNameHash + " nt=" + DiagFlags.F(st.normalizedTime, 2) + (a.IsInTransition(0) ? " TR" : "");
+                    }
+                    else animInfo = "en=" + (a.enabled ? "1" : "0") + " init=" + (a.isInitialized ? "1" : "0");
+                }
+                Material m = r.sharedMaterial;
+                Debug.Log("MRB_BURST_BODY f=" + frame + " " + owner + " en=" + (r.enabled ? "1" : "0") + " vis=" + (r.isVisible ? "1" : "0") +
+                          " spr=" + (r.sprite != null ? r.sprite.name : "NULL") +
+                          " col=" + DiagFlags.F(r.color.r, 2) + "," + DiagFlags.F(r.color.g, 2) + "," + DiagFlags.F(r.color.b, 2) + "," + DiagFlags.F(r.color.a, 2) +
+                          " pos=" + DiagFlags.F(r.transform.position.x, 2) + "," + DiagFlags.F(r.transform.position.y, 2) + "," + DiagFlags.F(r.transform.position.z, 2) +
+                          " sc=" + DiagFlags.F(r.transform.lossyScale.x, 2) + "," + DiagFlags.F(r.transform.lossyScale.y, 2) +
+                          " sort=" + r.sortingLayerName + ":" + r.sortingOrder +
+                          " mat=" + (m != null ? m.name + "/" + (m.shader != null ? m.shader.name : "?") : "NULL") +
+                          " anim=(" + animInfo + ")");
             }
         }
     }
