@@ -67,7 +67,8 @@ MRB_DIRECT reads Unity's `Input`, not `sceCtrl`, and nothing else of ours calls 
 The PS Vita gives a player no command line, so MrbCompat reads its flags (`-mrb-...`) from `ux0:data/MRB/args.txt` as well as from the command line (`tools/compat/Platform.cs`).
 `vita.py args` writes that file, joining the flags with spaces.
 MrbCompat splits it at any whitespace, so a value can't contain spaces.
-It reads the file once, at start, renaming `args.txt` to `args.used.txt` so flags apply only to that next launch (and `vita.py args` with no flags clears it).
+It reads the file once, at start, so quit the game before launching with new flags.
+Without `VITAKIT_ARGS_ONCE`, the file is not consumed: flags persist across launches until `vita.py args` with no flags empties `args.txt`.
 
 ## Crash dumps
 
