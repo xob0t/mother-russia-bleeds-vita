@@ -1,0 +1,464 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+// The crowd passes (MrbCompat PerfCrowd*, tools/compat/PerfCrowd*.cs; docs/perf.md "Crowds"). Off the PS Vita, or
+// with the flags at "game", the game runs as shipped: each hook is one static bool read. Every field added to a game
+// MonoBehaviour is NotSerialized.
+partial class DowngradeAssemblies
+{
+    // GameManager.Awake and Toolbox.Awake start with PerfCrowd.Install() (the PC player runs no
+    // RuntimeInitializeOnLoadMethod of MrbCompat; Install runs once).
+    static int HookPerfCrowdInstall(ModuleDefinition module)
+    {
+        MethodReference install = CompatMethod(module, "PerfCrowd", "Install");
+        int count = 0;
+        foreach (string name in new[] { "GameManager", "Toolbox" })
+        {
+            TypeDefinition type = GameType(module, name);
+            if (type == null) continue;
+            Prepend(MenuMethod(type, "Awake"), Instruction.Create(OpCodes.Call, install));
+            count++;
+        }
+        Count("crowd install", count);
+        return count;
+    }
+
+    static FieldReference CrowdGate(ModuleDefinition module, string name)
+    {
+        TypeDefinition gateType;
+        if (!compat.TryGetValue("MrbCompat.PerfCrowdGate", out gateType)) throw new InvalidOperationException("MrbCompat has no PerfCrowdGate");
+        if (gateType.Methods.Any(m => m.IsConstructor && m.IsStatic)) throw new InvalidOperationException("PerfCrowdGate has a static constructor");
+        return module.ImportReference(gateType.Fields.Single(f => f.Name == name));
+    }
+
+    // -mrb-anim-hash: every call in the game's code to an Animator method by parameter or state name, and to
+    // AnimatorStateInfo.IsName, goes to PerfCrowdAnim with the number of its call site pushed last:
+    //   anim.SetBool("Grounded", grounded)  ->  PerfCrowdAnim.SetBool(anim, "Grounded", grounded, <site>)
+    //   anim_info.IsName("Idle")            ->  PerfCrowdAnim.IsName(ref anim_info, "Idle", <site>)
+    static readonly Dictionary<string, string> AnimatorByName = new Dictionary<string, string>
+    {
+        { "UnityEngine.Animator::SetBool(System.String,System.Boolean)", "SetBool" },
+        { "UnityEngine.Animator::SetFloat(System.String,System.Single)", "SetFloat" },
+        { "UnityEngine.Animator::SetFloat(System.String,System.Single,System.Single,System.Single)", "SetFloatDamp" },
+        { "UnityEngine.Animator::SetInteger(System.String,System.Int32)", "SetInteger" },
+        { "UnityEngine.Animator::SetTrigger(System.String)", "SetTrigger" },
+        { "UnityEngine.Animator::ResetTrigger(System.String)", "ResetTrigger" },
+        { "UnityEngine.Animator::GetBool(System.String)", "GetBool" },
+        { "UnityEngine.Animator::GetFloat(System.String)", "GetFloat" },
+        { "UnityEngine.Animator::GetInteger(System.String)", "GetInteger" },
+        { "UnityEngine.Animator::Play(System.String)", "Play" },
+        { "UnityEngine.Animator::Play(System.String,System.Int32)", "PlayLayer" },
+        { "UnityEngine.Animator::Play(System.String,System.Int32,System.Single)", "PlayAt" },
+        { "UnityEngine.AnimatorStateInfo::IsName(System.String)", "IsName" },
+    };
+
+    static string CallKey(MethodReference method)
+    {
+        return method.DeclaringType.FullName + "::" + method.Name + "(" + string.Join(",", method.Parameters.Select(p => p.ParameterType.FullName).ToArray()) + ")";
+    }
+
+    static int HookAnimatorNames(ModuleDefinition module)
+    {
+        var helpers = new Dictionary<string, MethodReference>();
+        foreach (string name in AnimatorByName.Values.Distinct()) helpers[name] = CompatMethod(module, "PerfCrowdAnim", name);
+        int site = 0;
+        var byName = new Dictionary<string, int>();
+        foreach (MethodDefinition method in Bodies(module).ToArray())
+        {
+            foreach (Instruction call in method.Body.Instructions.Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt).ToArray())
+            {
+                var called = (MethodReference)call.Operand;
+                string helper;
+                if (called.HasGenericParameters || !AnimatorByName.TryGetValue(CallKey(called), out helper)) continue;
+                if (call.Previous != null && call.Previous.OpCode.OpCodeType == OpCodeType.Prefix) continue;
+                InsertBeforeRetarget(method, call, Instruction.Create(OpCodes.Ldc_I4, site++));
+                call.OpCode = OpCodes.Call;
+                call.Operand = helpers[helper];
+                int n;
+                byName.TryGetValue(helper, out n);
+                byName[helper] = n + 1;
+            }
+        }
+        if (site >= 8192) throw new InvalidOperationException("anim-hash: " + site + " call sites, PerfCrowdAnim keeps 8192");
+        foreach (KeyValuePair<string, int> entry in byName) Count("crowd anim-hash " + entry.Key, entry.Value);
+        report.Add("crowd anim-hash: " + site + " call sites (" + string.Join(", ", byName.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
+        return site;
+    }
+
+    // -mrb-weapon-rest: Weapon.FixedUpdate and Weapon.LateUpdate of a weapon at rest (PerfCrowdWeapon.cs).
+    static int HookWeaponRest(ModuleDefinition module)
+    {
+        TypeDefinition weapon = GameType(module, "Weapon"), shadowMaker = GameType(module, "ShadowMaker");
+        if (weapon == null || shadowMaker == null) return 0;
+        FieldReference gate = CrowdGate(module, "Weapon");
+        Func<string, FieldDefinition> field = name => weapon.Fields.Single(f => f.Name == name);
+        FieldDefinition rest = AddCounter(module, weapon, "mrb_rest", module.TypeSystem.Int32);
+        FieldDefinition late = AddCounter(module, weapon, "mrb_late", module.TypeSystem.Int32);
+        var positions = new[] { "mrb_bx", "mrb_by", "mrb_gx", "mrb_gy" }.Select(n => AddCounter(module, weapon, n, module.TypeSystem.Single)).ToArray();
+        MethodReference notQuiet = CompatMethod(module, "PerfPhysicsCrowd", "NotQuiet");
+
+        // bool Weapon.MrbRest()
+        var t = new QuietTest(module, weapon, "MrbRest", "weapon:");
+        ILProcessor il = t.Il;
+        TypeDefinition spring = t.Field("joint").FieldType.Resolve();
+        foreach (string name in new[] { "joint", "ground_box", "body_rigidbody2D", "ground_box_rigidbody2D" }) t.NotNull(name);
+        t.IsNull("owner");
+        t.IsTrue("grounded");
+        t.Load("joint"); il.Emit(OpCodes.Callvirt, Getter(module, spring, "get_enabled")); il.Emit(OpCodes.Brfalse, t.Fail("!joint.enabled"));
+        t.Load("joint"); il.Emit(OpCodes.Callvirt, Getter(module, spring, "get_distance")); il.Emit(OpCodes.Ldc_R4, 0.02f); il.Emit(OpCodes.Bgt_Un, t.Fail("joint.distance"));
+        t.IsFalse("bounce");
+        t.IsFalse("ejected");
+        FieldReference suction = module.ImportReference(module.GetType("BossMouth").Fields.Single(f => f.Name == "suction_characters_speed" && f.IsStatic));
+        il.Emit(OpCodes.Ldsfld, suction); il.Emit(OpCodes.Ldc_R4, 0f); il.Emit(OpCodes.Bgt_Un, t.Fail("suction"));
+        MethodDefinition quiet = t.Finish(notQuiet);
+
+        // bool Weapon.MrbLateRest()
+        var lt = new QuietTest(module, weapon, "MrbLateRest", "weapon-late:");
+        foreach (string name in new[] { "shadow_maker", "sprite_renderer" }) lt.NotNull(name);
+        lt.IsNull("owner");
+        lt.IsTrue("grounded");
+        lt.IsNull("weapon_light");
+        lt.IsFalse("temp_material_smooth");
+        MethodDefinition lateQuiet = lt.Finish(notQuiet);
+
+        // Weapon.FixedUpdate
+        MethodDefinition fixedUpdate = MenuMethod(weapon, "FixedUpdate");
+        Instruction first = fixedUpdate.Body.Instructions[0];
+        Instruction ret = fixedUpdate.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
+        var code = new List<Instruction>
+        {
+            Instruction.Create(OpCodes.Ldsfld, gate), Instruction.Create(OpCodes.Brfalse, first),
+            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, quiet),
+            Instruction.Create(OpCodes.Ldarg_0),
+            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("ground_box")),
+            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("body_rigidbody2D")),
+            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("ground_box_rigidbody2D")),
+            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, rest),
+        };
+        foreach (FieldDefinition p in positions) { code.Add(Instruction.Create(OpCodes.Ldarg_0)); code.Add(Instruction.Create(OpCodes.Ldflda, p)); }
+        code.Add(Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCrowdWeapon", "SkipStep")));
+        code.Add(Instruction.Create(OpCodes.Brtrue, ret));
+        Prepend(fixedUpdate, code.ToArray());
+
+        // Weapon.LateUpdate
+        MethodDefinition lateUpdate = MenuMethod(weapon, "LateUpdate");
+        MethodDefinition sync = shadowMaker.Methods.Single(m => m.Name == "MrbSprite");
+        MethodReference getSprite = Getter(module, field("sprite_renderer").FieldType.Resolve(), "get_sprite");
+        first = lateUpdate.Body.Instructions[0];
+        ret = lateUpdate.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
+        FieldDefinition groundedAnimation = field("grounded_animation");
+        FieldReference animatedRenderer = module.ImportReference(groundedAnimation.FieldType.Resolve().Fields.Single(f => f.Name == "sprite_renderer"));
+        var shadowSprite = new VariableDefinition(getSprite.ReturnType);
+        lateUpdate.Body.Variables.Add(shadowSprite);
+        Instruction noAnimation = Instruction.Create(OpCodes.Pop), animationDone = Instruction.Create(OpCodes.Ldarg_0);
+        Prepend(lateUpdate,
+                Instruction.Create(OpCodes.Ldsfld, gate), Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, rest),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, lateQuiet),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, groundedAnimation),
+                // grounded_animation != null ? grounded_animation.sprite_renderer : null
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, groundedAnimation),
+                Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Brfalse, noAnimation),
+                Instruction.Create(OpCodes.Ldfld, animatedRenderer), Instruction.Create(OpCodes.Br, animationDone),
+                noAnimation, Instruction.Create(OpCodes.Ldnull),
+                animationDone, Instruction.Create(OpCodes.Ldfld, field("particle_system")),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("sprite_renderer")),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, late),
+                Instruction.Create(OpCodes.Ldloca, shadowSprite),
+                Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCrowdWeapon", "SkipLate")),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("shadow_maker")),
+                Instruction.Create(OpCodes.Ldloc, shadowSprite),
+                Instruction.Create(OpCodes.Callvirt, sync),
+                Instruction.Create(OpCodes.Br, ret));
+        Count("crowd Weapon.FixedUpdate rest hook", 1);
+        Count("crowd Weapon.LateUpdate rest hook", 1);
+        return 2;
+    }
+
+    // -mrb-xf-same (PerfCrowdXf.cs): the transform writes of Character and the types derived from it, Weapon,
+    // ShadowMaker and Corpse go to PerfCrowdXf, which skips a value the transform already has.
+    static readonly Dictionary<string, string> TransformSetters = new Dictionary<string, string>
+    {
+        { "set_position", "SetPosition" }, { "set_localPosition", "SetLocalPosition" }, { "set_localScale", "SetLocalScale" },
+        { "set_rotation", "SetRotation" }, { "set_localRotation", "SetLocalRotation" },
+    };
+
+    static bool IsCharacterType(ModuleDefinition module, TypeDefinition type)
+    {
+        TypeDefinition character = module.GetType("Character");
+        for (TypeDefinition at = type; at != null; at = at.BaseType != null && at.BaseType.Scope == module ? at.BaseType.Resolve() : null)
+            if (at == character) return true;
+        return false;
+    }
+
+    static int HookSameTransformWrites(ModuleDefinition module)
+    {
+        var helpers = TransformSetters.ToDictionary(e => e.Key, e => CompatMethod(module, "PerfCrowdXf", e.Value));
+        var owners = new HashSet<string> { "Weapon", "ShadowMaker", "Corpse", "AnimatedSprite" };
+        MethodReference setSprite = CompatMethod(module, "PerfCrowdXf", "SetSprite");
+        var byType = new Dictionary<string, int>();
+        foreach (TypeDefinition type in AllTypes(module.Types).ToArray())
+        {
+            TypeDefinition outer = OuterType(type);
+            if (!owners.Contains(outer.Name) && !IsCharacterType(module, outer)) continue;
+            foreach (MethodDefinition method in type.Methods.Where(m => m.HasBody))
+                foreach (Instruction call in method.Body.Instructions.Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt))
+                {
+                    var called = (MethodReference)call.Operand;
+                    MethodReference helper;
+                    if (called.DeclaringType.FullName == "UnityEngine.SpriteRenderer" && called.Name == "set_sprite") helper = setSprite;
+                    else if (outer.Name == "AnimatedSprite" || called.DeclaringType.FullName != "UnityEngine.Transform" || called.Parameters.Count != 1 ||
+                             !helpers.TryGetValue(called.Name, out helper)) continue;
+                    if (call.Previous != null && call.Previous.OpCode.OpCodeType == OpCodeType.Prefix) continue;
+                    call.OpCode = OpCodes.Call;
+                    call.Operand = helper;
+                    int n;
+                    byType.TryGetValue(outer.Name, out n);
+                    byType[outer.Name] = n + 1;
+                }
+        }
+        int sites = byType.Values.Sum();
+        Count("crowd xf-same transform writes", sites);
+        report.Add("crowd xf-same: " + sites + " transform writes (" + string.Join(", ", byType.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
+        return sites;
+    }
+
+    // -mrb-cast-reuse (PerfCrowdCast.cs): Character.FixedUpdate's two Physics2D.LinecastNonAlloc calls into
+    // security_hits become PerfCrowdCast.Security(start, end, security_hits, mask, ref mrb_s<k>x, ref mrb_s<k>y,
+    // ref mrb_s<k>t, ref mrb_s<k>n), k the site.
+    static int HookSecurityCasts(ModuleDefinition module)
+    {
+        TypeDefinition character = GameType(module, "Character");
+        if (character == null) return 0;
+        MethodDefinition fixedUpdate = MenuMethod(character, "FixedUpdate");
+        FieldDefinition hits = character.Fields.Single(f => f.Name == "security_hits");
+        MethodReference reuse = CompatMethod(module, "PerfCrowdCast", "Security");
+        int site = 0;
+        foreach (Instruction call in fixedUpdate.Body.Instructions.Where(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+                                                                               Calls(i, "UnityEngine.Physics2D", "LinecastNonAlloc")).ToArray())
+        {
+            // The results argument is security_hits, loaded within the 20 instructions before the call (the physics
+            // profile's Begin sits between them and the call).
+            bool security = false;
+            int back = 0;
+            for (Instruction at = call.Previous; at != null && back++ < 20 && !Calls(at, "UnityEngine.Physics2D", "LinecastNonAlloc"); at = at.Previous)
+                if (at.OpCode == OpCodes.Ldfld && ((FieldReference)at.Operand).Resolve() == hits) { security = true; break; }
+            if (!security || ((MethodReference)call.Operand).Parameters.Count != 4) continue;
+            var fields = new[] { "x", "y", "t" }.Select(a => AddCounter(module, character, "mrb_s" + site + a, module.TypeSystem.Single)).ToList();
+            fields.Add(AddCounter(module, character, "mrb_s" + site + "n", module.TypeSystem.Int32));
+            var pushes = new List<Instruction>();
+            foreach (FieldDefinition f in fields) { pushes.Add(Instruction.Create(OpCodes.Ldarg_0)); pushes.Add(Instruction.Create(OpCodes.Ldflda, f)); }
+            InsertBeforeRetarget(fixedUpdate, call, pushes.ToArray());
+            call.OpCode = OpCodes.Call;
+            call.Operand = reuse;
+            site++;
+        }
+        if (site != 2) throw new InvalidOperationException("cast-reuse: " + site + " security linecasts in Character.FixedUpdate, expected 2");
+        Count("crowd cast-reuse security linecasts", site);
+        return site;
+    }
+
+    // -mrb-wall-cast (PerfCrowdWall.cs): every Physics2D.LinecastNonAlloc(Vector2, Vector2, RaycastHit2D[], int) left in
+    // the game's code (after HookSecurityCasts, whose two calls PerfCrowdCast makes through the same helper) becomes
+    // PerfCrowdWall.Linecast with the same arguments.
+    static int HookWallCasts(ModuleDefinition module)
+    {
+        if (module.Assembly.Name.Name != "MRB.Game") return 0;
+        MethodReference helper = CompatMethod(module, "PerfCrowdWall", "Linecast");
+        int sites = 0;
+        var byType = new Dictionary<string, int>();
+        foreach (MethodDefinition method in Bodies(module).ToArray())
+            foreach (Instruction call in method.Body.Instructions.Where(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+                                                                              Calls(i, "UnityEngine.Physics2D", "LinecastNonAlloc")).ToArray())
+            {
+                if (!HasParameters((MethodReference)call.Operand, "UnityEngine.Vector2", "UnityEngine.Vector2", "UnityEngine.RaycastHit2D[]", "System.Int32")) continue;
+                if (call.Previous != null && call.Previous.OpCode.OpCodeType == OpCodeType.Prefix) continue;
+                call.OpCode = OpCodes.Call;
+                call.Operand = helper;
+                sites++;
+                string owner = OuterType(method.DeclaringType).Name;
+                int n;
+                byType.TryGetValue(owner, out n);
+                byType[owner] = n + 1;
+            }
+        if (sites < 25) throw new InvalidOperationException("wall-cast: " + sites + " LinecastNonAlloc calls with a layer mask, expected 30 or so");
+        Count("crowd wall-cast linecasts", sites);
+        report.Add("crowd wall-cast: " + sites + " linecasts (" + string.Join(", ", byType.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
+        return sites;
+    }
+
+    // -mrb-enemy-count (PerfCrowdEnemies.cs): in GameManager.GetEnemiesObject and GetBerserksObject,
+    //   parent.GetComponentInChildren<Enemy>()  ->  (Enemy)PerfCrowdEnemies.EnemyIn(parent, typeof(Enemy))
+    static int HookEnemyCount(ModuleDefinition module)
+    {
+        TypeDefinition manager = GameType(module, "GameManager"), enemy = GameType(module, "Enemy");
+        if (manager == null || enemy == null) return 0;
+        MethodReference helper = CompatMethod(module, "PerfCrowdEnemies", "EnemyIn");
+        // Type.GetTypeFromHandle(RuntimeTypeHandle) in the game's own corlib (typeof(Enemy)).
+        var systemType = new TypeReference("System", "Type", module, module.TypeSystem.CoreLibrary);
+        var handleType = new TypeReference("System", "RuntimeTypeHandle", module, module.TypeSystem.CoreLibrary, true);
+        var typeFromHandle = new MethodReference("GetTypeFromHandle", systemType, systemType) { HasThis = false };
+        typeFromHandle.Parameters.Add(new ParameterDefinition(handleType));
+        int sites = 0;
+        foreach (string name in new[] { "GetEnemiesObject", "GetBerserksObject" })
+        {
+            MethodDefinition method = manager.Methods.Single(m => m.Name == name && m.HasBody && m.Parameters.Count == 0);
+            foreach (Instruction call in method.Body.Instructions.Where(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+                                                                              Calls(i, "UnityEngine.Component", "GetComponentInChildren")).ToArray())
+            {
+                var generic = call.Operand as GenericInstanceMethod;
+                if (generic == null || generic.Parameters.Count != 0 || generic.GenericArguments.Count != 1 || generic.GenericArguments[0].Resolve() != enemy) continue;
+                ILProcessor il = method.Body.GetILProcessor();
+                InsertBeforeRetarget(method, call, Instruction.Create(OpCodes.Ldtoken, module.ImportReference(enemy)), Instruction.Create(OpCodes.Call, typeFromHandle));
+                call.OpCode = OpCodes.Call;
+                call.Operand = helper;
+                il.InsertAfter(call, Instruction.Create(OpCodes.Castclass, module.ImportReference(enemy)));
+                sites++;
+            }
+        }
+        if (sites != 2) throw new InvalidOperationException("enemy-count: " + sites + " GetComponentInChildren<Enemy> calls in GetEnemiesObject/GetBerserksObject, expected 2");
+        Count("crowd enemy-count GetComponentInChildren<Enemy> calls", sites);
+        return sites;
+    }
+
+    // -mrb-crowd-shadows (PerfCrowdShadow.cs): ShadowMaker.Animate and ShadowMaker.MrbSprite (added by
+    // HookCharacterLateUpdate) start with
+    //   if (PerfCrowdGate.Shadow && PerfCrowdShadow.Animate|Sprite(this, sprite_renderer, reflection_renderer,
+    //       (int)shadow_type, ref mrb_hide)) return;
+    static int HookShadows(ModuleDefinition module)
+    {
+        TypeDefinition shadowMaker = GameType(module, "ShadowMaker");
+        if (shadowMaker == null) return 0;
+        FieldReference gate = CrowdGate(module, "Shadow");
+        FieldDefinition hidden = AddCounter(module, shadowMaker, "mrb_hide", module.TypeSystem.Int32);
+        Func<string, FieldDefinition> field = name => shadowMaker.Fields.Single(f => f.Name == name);
+        int count = 0;
+        foreach (var hook in new[] { Tuple.Create("Animate", "Animate"), Tuple.Create("MrbSprite", "Sprite") })
+        {
+            MethodDefinition method = shadowMaker.Methods.Single(m => m.Name == hook.Item1 && m.HasBody);
+            Instruction first = method.Body.Instructions[0];
+            Instruction ret = method.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
+            Prepend(method,
+                    Instruction.Create(OpCodes.Ldsfld, gate), Instruction.Create(OpCodes.Brfalse, first),
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("sprite_renderer")),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("reflection_renderer")),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("shadow_type")),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, hidden),
+                    Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCrowdShadow", hook.Item2)),
+                    Instruction.Create(OpCodes.Brtrue, ret));
+            count++;
+        }
+        // Character.LateUpdate starts with: if (PerfCrowdGate.Shadow) PerfCrowdShadow.CountCharacter(this, current_life);
+        // (before the physics agent's idle gate, so an idle character counts in the frames its LateUpdate is skipped).
+        TypeDefinition characterType = GameType(module, "Character");
+        MethodDefinition late = MenuMethod(characterType, "LateUpdate");
+        Instruction lateFirst = late.Body.Instructions[0];
+        Prepend(late,
+                Instruction.Create(OpCodes.Ldsfld, gate), Instruction.Create(OpCodes.Brfalse, lateFirst),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, characterType.Fields.Single(f => f.Name == "current_life")),
+                Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCrowdShadow", "CountCharacter")));
+        count++;
+        int character = Convert.ToInt32(field("shadow_type").FieldType.Resolve().Fields.Single(f => f.Name == "CHARACTER").Constant);
+        if (character != 1) throw new InvalidOperationException("ShadowMaker.ShadowType.CHARACTER is " + character + ", PerfCrowdShadow expects 1");
+        Count("crowd shadows ShadowMaker hooks", count);
+        return count;
+    }
+
+    // -mrb-crowd-profile (PerfCrowdProfile.cs): Begin(id)/End(id) around the engine and class-library calls of the
+    // crowd's code, and around every physics callback of every behaviour. Id 0 is the timer's own calibration.
+    static readonly string[] ProfiledTypes =
+    {
+        "Character", "Enemy", "Player", "AI", "Weapon", "ShadowMaker", "Corpse", "AudioManager", "FallDetectionZone", "BloodEmitter",
+        "PlayerHint", "Toolbox", "Reflection", "ParticleCheck",
+    };
+    static readonly string[] PhysicsCallbacks = { "OnTriggerEnter2D", "OnTriggerStay2D", "OnTriggerExit2D", "OnCollisionEnter2D", "OnCollisionStay2D", "OnCollisionExit2D" };
+    static readonly string[] UnprofiledCallees =
+    {
+        "UnityEngine.Mathf", "System.Math", "MrbCompat.PerfCrowdProfile", "MrbCompat.DiagPhases", "MrbCompat.PerfPhysicsCrowd::Begin", "MrbCompat.PerfPhysicsCrowd::End",
+    };
+
+    static int ProfileCrowdCalls(ModuleDefinition module)
+    {
+        if (module.Assembly.Name.Name != "MRB.Game") return 0;
+        if (module.GetType("MrbCrowdProfNames") != null) throw new InvalidOperationException("MrbCrowdProfNames is already there");
+        // About 8000 call sites: only in a measurement build (MRB_CROWD_PROFILE=1 in the rewriter's environment), so
+        // the builds that ship don't carry the code.
+        if (Environment.GetEnvironmentVariable("MRB_CROWD_PROFILE") != "1")
+        {
+            Count("crowd profile: not added (MRB_CROWD_PROFILE unset)", 1);
+            report.Add("crowd profile: not added (set MRB_CROWD_PROFILE=1 for a measurement build)");
+            return 1;
+        }
+        FieldReference gate = CrowdGate(module, "Profile");
+        MethodReference begin = CompatMethod(module, "PerfCrowdProfile", "Begin"), end = CompatMethod(module, "PerfCrowdProfile", "End");
+        var ids = new Dictionary<string, int> { { "calibration", 0 } };
+        Func<string, int> idOf = key =>
+        {
+            int id;
+            if (!ids.TryGetValue(key, out id)) ids[key] = id = ids.Count;
+            return id;
+        };
+        var subclasses = new HashSet<string>(ProfiledTypes);
+        TypeDefinition character = module.GetType("Character");
+        int sites = 0;
+        foreach (TypeDefinition type in AllTypes(module.Types).ToArray())
+        {
+            TypeDefinition outer = OuterType(type);
+            bool profiled = subclasses.Contains(outer.Name);
+            if (!profiled)
+                for (TypeDefinition at = outer; at != null && at.BaseType != null && at.BaseType.Scope == module; at = at.BaseType.Resolve())
+                    if (at.BaseType.Resolve() == character) { profiled = true; break; }
+            if (!profiled) continue;
+            foreach (MethodDefinition method in type.Methods.Where(m => m.HasBody).ToArray())
+                foreach (Instruction call in method.Body.Instructions.Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt).ToArray())
+                {
+                    var called = (MethodReference)call.Operand;
+                    TypeReference declaring = called.DeclaringType;
+                    if (declaring.Scope == module || declaring.Scope == module.Assembly.Name) continue;
+                    string full = declaring.FullName;
+                    if (UnprofiledCallees.Any(u => full == u || (full + "::" + called.Name) == u)) continue;
+                    TypeDefinition resolved;
+                    try { resolved = declaring.Resolve(); }
+                    catch (AssemblyResolutionException) { continue; }
+                    if (resolved == null || resolved.IsValueType || resolved.IsEnum) continue;
+                    if (call.Previous != null && call.Previous.OpCode.OpCodeType == OpCodeType.Prefix) continue;
+                    string calleeType = declaring is GenericInstanceType ? ((GenericInstanceType)declaring).ElementType.Name.Split('`')[0] : declaring.Name;
+                    int id = idOf(outer.Name + ">" + calleeType + "." + called.Name);
+                    TimeCall(method, call, id, gate, begin, end);
+                    sites++;
+                }
+        }
+        int callbacks = 0;
+        foreach (TypeDefinition type in AllTypes(module.Types).Where(IsBehaviour).ToArray())
+            foreach (MethodDefinition method in type.Methods.Where(m => m.HasBody && !m.IsStatic && PhysicsCallbacks.Contains(m.Name) && m.ReturnType.MetadataType == MetadataType.Void).ToArray())
+            {
+                int id = idOf(type.Name + "." + method.Name);
+                Instruction first = method.Body.Instructions[0];
+                Prepend(method, Instruction.Create(OpCodes.Ldsfld, gate), Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ldc_I4, id), Instruction.Create(OpCodes.Call, begin));
+                foreach (Instruction r in method.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToArray())
+                    InsertBeforeRetarget(method, r, Instruction.Create(OpCodes.Ldsfld, gate), Instruction.Create(OpCodes.Brfalse, r),
+                                         Instruction.Create(OpCodes.Ldc_I4, id), Instruction.Create(OpCodes.Call, end));
+                callbacks++;
+            }
+
+        var holder = new TypeDefinition("", "MrbCrowdProfNames", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.Class,
+                                         module.TypeSystem.Object);
+        var names = new MethodDefinition("Names", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, module.TypeSystem.String);
+        ILProcessor il = names.Body.GetILProcessor();
+        il.Emit(OpCodes.Ldstr, string.Join("\n", ids.Select(e => e.Value + " " + e.Key).ToArray()));
+        il.Emit(OpCodes.Ret);
+        holder.Methods.Add(names);
+        module.Types.Add(holder);
+        Count("crowd profile call sites", sites);
+        Count("crowd profile physics callbacks", callbacks);
+        report.Add("crowd profile: " + sites + " call sites and " + callbacks + " physics callbacks, " + ids.Count + " ids");
+        return sites + callbacks;
+    }
+}

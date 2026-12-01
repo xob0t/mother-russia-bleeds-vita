@@ -147,7 +147,7 @@ mrb_v2f mrb_vert(mrb_appdata v)
 #if defined(PIXELSNAP_ON)
     vertex = mrb_pixel_snap(vertex);
 #endif
-    o.pos = mul(UNITY_MATRIX_MVP, vertex);
+    o.pos = UnityObjectToClipPos(vertex);
     o.uv = TRANSFORM_TEX(v.texcoord, _MainTex);
     o.color = v.color * _Color;
     float3 viewpos = mul(UNITY_MATRIX_MV, vertex).xyz;
@@ -199,8 +199,8 @@ mrb_v2f mrb_vert(mrb_appdata v)
 #endif
 #if defined(MRB_LIST)
     // world space, relative to the list's origin (PerfLightList.cs); directions are world space too
-    float3 worldnormal = normalize(mul((float3x3)_Object2World, v.normal));
-    o.viewpos = mul(_Object2World, vertex).xyz - _MrbOrigin.xyz;
+    float3 worldnormal = normalize(mul((float3x3)unity_ObjectToWorld, v.normal));
+    o.viewpos = mul(unity_ObjectToWorld, vertex).xyz - _MrbOrigin.xyz;
     o.viewnormal = worldnormal;
     // the list's directional lights (xyz: view-space direction towards the light; colour 0 when absent; 0 too
     // when there is no list, and Unity's lights were added above)

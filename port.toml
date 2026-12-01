@@ -1,0 +1,55 @@
+# Mother Russia Bleeds' port configuration for vita-port-kit (vitakit.port).
+
+[game]
+name = "Mother Russia Bleeds"
+slug = "mrb"
+exe = "Mother Russia Bleeds.exe"
+steam_folder = "Mother Russia Bleeds"
+steam_app_id = "361300"
+gog_folder = "Mother Russia Bleeds"
+env_prefix = "MRB"
+source_unity = "5.3.6p5"
+
+[target]
+unity = "2018.2.19f1"
+
+[assets]
+prefix = "Mrb"
+game_assembly = "MRB.Game"
+
+[builder]
+content_id = "IV0000-MRBV00001_00-0000000000000000"
+short_title = "MR Bleeds"
+hooks = "tools/builder/port_hooks.py"
+# The Unity 2018.2.19f1 editor builds the PS Vita player ([setup] vita = "editor"): the export is serialized
+# for Unity 5.3.6p5 (rip_version = 'source') and upgraded by the editor on import.
+
+[downgrade]
+desktop = "mrb-runs"
+
+[vita]
+title_id = "MRBV00001"
+data_folder = "mrb"
+saves_folder = "MRB"
+shot_style = "folder"
+host_fallbacks = ["HUNT_VITA_HOST", "CROW_VITA_HOST", "DRIFTER_VITA_HOST"]
+
+[setup]
+vita = "editor"
+
+[paths]
+# The defaults: the PS Vita build's deepest file is under the kit's 137-character default.
+
+[doctor]
+gog_id = "1230154140"
+first_build_gb = { windows = 10, il2cpp = 12, vita = 12 }
+rebuild_gb = { windows = 3, il2cpp = 4, vita = 4 }
+rip_gb = 3
+extra_python_modules = { soundfile = "soundfile" }
+
+[doctor.game_code]
+"903b5fb5378c6a09da97263436c344cd111b28511053698579367be62fb41390" = "Steam build 1390163"
+"c951810b75ed6b14e40fc31ca7d7f762c081319dd0fb4324969872e32d15661f" = "GOG"
+
+[livearea]
+module = "livearea"

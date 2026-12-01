@@ -1,18 +1,16 @@
 # Building
 
-The pipeline turns your copy of Mother Russia Bleeds into a PS Vita app, `builds/mrb-vita.vpk`.
-By default the app is built without the Unity editor, by [the builder](builder.md): nothing of Unity is installed and no Unity license is needed.
-`--unity` builds it with the Unity 5.3.6p5 editor instead, as the port did before.
-The pipeline only reads the game. It writes to `work/` and `builds/`, and its logs to `work/logs/`.
+The pipeline uses [vita-port-kit](https://github.com/xob0t/vita-port-kit) (`port.toml` + `tools/downgrade/pipeline.py`) to turn your copy of Mother Russia Bleeds (Unity 5.3.6p5) into a Unity 2018.2.19f1 PS Vita app, `builds/mrb-2018.2.19f1-vita.vpk`.
+The pipeline only reads the game. It writes to `work/`, `builds/`, and `artifacts/`.
 
 ## What you need
 
-- Windows 10 or 11 on x64, with about 12 GB free.
+- Windows 10 or 11 on x64, with about 15 GB free.
 - The game, from Steam or GOG (see [The game](#the-game)).
 - [uv](https://docs.astral.sh/uv/) and Git.
 - To play: a PS Vita on HENkaku or Ensō with VitaShell, or Vita3K.
 
-Setup fetches everything else.
+Setup fetches everything else into `%LOCALAPPDATA%\vita-port-kit` (shared across `vita-port-kit` ports) and installs Unity 2018.2.19f1 with its PS Vita module.
 
 ## The short version
 
@@ -22,37 +20,39 @@ cd C:\mrb
 uv run build.py
 ```
 
-`build.py` runs the setup, then the pipeline (below).
-The VPK is `builds/mrb-vita.vpk`, with a dated copy beside it, `builds/mrb-vita-<date>-<time>-<sha8>.vpk`.
+`build.py` runs `tools/setup.py`, then the pipeline (`rip` → `project` → `build` → `package`).
+The VPK is `builds/mrb-2018.2.19f1-vita.vpk`.
 After a failure or a change, run it again: it skips what is installed and what is up to date.
-
-| Option | Effect |
-|---|---|
-| `--unity` | Build with the Unity editor. Setup then installs the editor and its PS Vita module. |
-| `--game <folder>` | The game's folder, if it isn't Steam's or GOG's default one. |
-| `--development` | A development player. |
-| `--skip-setup` | Go straight to the pipeline. |
-| `--wait <s>` | How long to wait for another build to finish (the `vita-build` lock); 6 hours by default. |
-| `--dry-run` | Print the commands and run nothing. |
 
 ## 1. Setup
 
 ```powershell
-uv run tools/setup.py                 # what the editor-free build needs
-uv run tools/setup.py --unity         # and the editor, for --unity builds
-uv run tools/doctor.py                # check, change nothing (--unity: the editor's needs too)
+uv run tools/setup.py                  # install shared tools, Unity 2018.2.19f1 + Vita module, Vita SDK
+uv run tools/setup.py doctor           # check everything, change nothing
+uv run tools/setup.py doctor --license # also verify batch-mode Unity license
 ```
 
-In order, setup:
-- syncs the Python packages (`uv sync`);
-- downloads AssetRipper 2.0.0, the .NET 8 SDK and Mono.Cecil into `tools/external`;
-- downloads Unity 5.3.6p5's editor installer (from Unity's CDN) and its PS Vita module installer (archive.org's copy of Unity's own). It checks each against its pinned hash and Unity's signature, then extracts the files the build reads, about 400 MB, into `tools/external/unity-5.3.6p5` with 7-Zip. Nothing is installed or run;
-- finds the PS Vita SDK (`SCE_PSP2_SDK_DIR`, `C:\vitasdk\sdk`). If there is none, it downloads SDK 3.570 from archive.org into `C:\vitasdk` and patches it to 3.570.071. `--vita-sdk <archive or folder>` uses yours. It sets `SCE_PSP2_SDK_DIR` for your user;
-- with `--unity`, installs the editor and its module into `%LOCALAPPDATA%\Unity\Editors\5.3.6p5`. Both installers ask for administrator rights;
-- finds the game and prints the doctor's checklist. `--game <folder>` checks that folder instead. It is for this run only: setup saves nothing about the game.
+## 2. Stages & fast rebuilds
 
-The installers stay in `work/installers`. Every download is pinned in `tools/doctor.py`.
-A shell opened before setup set `SCE_PSP2_SDK_DIR` doesn't see it. `build.py` reads it from the registry; for the other tools, open a new shell.
+```powershell
+uv run tools/downgrade/pipeline.py rip
+uv run tools/downgrade/pipeline.py code --platform vita
+uv run tools/downgrade/pipeline.py link --platform vita
+uv run tools/downgrade/pipeline.py project --platform vita
+uv run tools/downgrade/pipeline.py build --platform vita
+uv run tools/downgrade/pipeline.py package --platform vita
+uv run tools/downgrade/pipeline.py quickcode                 # C# / IL2CPP rebuild onto builds/mrb-2018.2.19f1-vita (~90 s)
+```
+
+| Stage | What it does |
+|---|---|
+| `rip` | AssetRipper 2.0.0 exports the game as a Unity 5.3.6p5 project (`work/rip-2018.2.19f1`). |
+| `code` | Compiles `MrbCompat.dll` and rewrites `Assembly-CSharp` (`MRB.Game`), `Assembly-CSharp-firstpass` (`Recovered.Firstpass`), and `Rewired_Core` for Unity 2018.2.19f1. |
+| `link` | Dry-runs UnityLinker + IL2CPP conversion without invoking the Unity Editor. |
+| `project` | Assembles `work/mrb-2018.2.19f1-vita` (rewritten DLLs, 2018.2 shaders, budget textures & HEVAG audio, sprite pivots, Rewired Vita maps, camera clears, on-demand character prefabs, Vita prompt glyphs). |
+| `build` | Runs Unity 2018.2.19f1 in batch mode to produce `builds/mrb-2018.2.19f1-vita`, builds `MrbClock.suprx`, writes `boot.config`, and stages `work/vita-code-stage` for `quickcode`. |
+| `package` | Composes the LiveArea from `sharedassets0.assets` + Steam CDN logo and packs `builds/mrb-2018.2.19f1-vita.vpk`. |
+| `quickcode` | Recompiles `MrbCompat.dll`, rewrites game DLLs, and updates `il2CppAssemblies.suprx` + `global-metadata.dat` in `builds/mrb-2018.2.19f1-vita` in ~90 s. |
 
 ### The game
 

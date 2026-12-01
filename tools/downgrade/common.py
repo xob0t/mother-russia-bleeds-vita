@@ -1,0 +1,42 @@
+"""Mother Russia Bleeds' build switches and GOG player-folder lookup; everything else comes from vitakit.common."""
+
+from pathlib import Path
+
+from vitakit import common as _kit
+from vitakit.common import *  # noqa: F403
+from vitakit.common import Switch, add_switches
+
+
+def __getattr__(name):
+    return getattr(_kit, name)
+
+
+def game_player(folder: Path) -> Path:
+    """The folder of a game install holding the exe and *_Data: Steam puts them at the root, GOG under windows_x64."""
+    folder = Path(folder)
+    for candidate in (folder, folder / 'windows_x64', folder / 'windows_x86'):
+        if any(candidate.glob('*_Data')):
+            return candidate
+    return folder
+
+
+def mrb_game_data(folder: Path) -> Path:
+    """game_data() supporting GOG's windows_x64/ layout."""
+    return _kit.game_data(game_player(folder))
+
+
+add_switches(
+    {
+        # 1: trace game calls and uncaught exceptions in a measurement build (DiagPasses.TraceGameCalls).
+        'MRB_EXC_TRACE': Switch('code', '0 1', '0', '0'),
+        # 1: instrument crowd hot paths for per-call timing (PerfCrowdPasses.ProfileCrowdCalls).
+        'MRB_CROWD_PROFILE': Switch('code', '0 1', '0', '0'),
+    },
+    before='MRB_GFX_JOBS',
+)
+add_switches(
+    {
+        # Comma-separated AudioMixer effect names to bypass on the PS Vita ("none" for none; empty = default list).
+        'MRB_MIXER_BYPASS': Switch('project', '', '', '', ('vita',)),
+    }
+)

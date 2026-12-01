@@ -26,6 +26,18 @@ TAG_NAMES = {
         'ForceNoShadowCasting', 'RequireOptions', 'ShadowSupport',
     )
 }  # fmt: skip
+# Unity 5.3's names for built-in matrices that Unity 2018.2 computes or names differently (from butcher-vita).
+BUILTIN_RENAMES = {
+    'glstate_matrix_mvp': 'UNITY_MATRIX_MVP',
+    'glstate_matrix_modelview0': 'UNITY_MATRIX_MV',
+    'glstate_matrix_invtrans_modelview0': 'UNITY_MATRIX_IT_MV',
+    'glstate_matrix_transpose_modelview0': 'UNITY_MATRIX_T_MV',
+    '_Object2World': 'unity_ObjectToWorld',
+    '_World2Object': 'unity_WorldToObject',
+}
+# 2018.2's UNITY_MATRIX_MVP is the product of these two (UnityShaderVariables.cginc).
+FUSED = {'UNITY_MATRIX_MVP': ('unity_MatrixVP', 'unity_ObjectToWorld')}
+
 # Binding records' texture dimension (low byte of the record's last int): the sampler type.
 SAMPLER_KINDS = {2: ('2d', 'sampler2D'), 3: ('volume', 'sampler3D'), 4: ('cube', 'samplerCUBE')}
 UNIFORM_TYPE = r'(?:float|half|fixed|int|uint|bool)\w*'
@@ -138,13 +150,14 @@ def bindings(sub: blob.SubProgram, builtins: Builtins, declarations):
         raise Failure(f'a Direct3D 9 program with constant buffers {sorted(groups)}')
     for param in plain:
         name = param.name
+        renamed = BUILTIN_RENAMES.get(name, name)
         element = re.fullmatch(r'(\w+?)(\d+)', name)
         if param.matrix:
             if param.array > 1:
                 raise Failure(f'matrix array {name}')
-            declare(name, 'matrix', param.rows)
+            declare(renamed, None if name in BUILTIN_RENAMES else 'matrix', param.rows)
             for row in range(param.rows):
-                rows[param.index + row] = (name, row)
+                rows[param.index + row] = (renamed, row)
             continue
         if param.type == 1:  # int (loop counters: unity_VertexLightParams)
             declare(name, 'int', param.columns)
@@ -179,7 +192,7 @@ def bindings(sub: blob.SubProgram, builtins: Builtins, declarations):
         declare(resource.name, sampler, 1)
         macro = builtins.macro_textures.get(resource.name)
         samplers[resource.index] = (resource.name, kind, macro)
-    return d3d9.Bindings(constants, rows, samplers, {}, arrays, integers)
+    return d3d9.Bindings(constants, rows, samplers, FUSED, arrays, integers)
 
 
 def check_constant_table(program, binding, label):
@@ -195,7 +208,7 @@ def check_constant_table(program, binding, label):
             bound = bound and re.match(r'(?:float4\()?(\w+)', bound)[1]
         else:
             continue
-        if name != bound:
+        if BUILTIN_RENAMES.get(name, name) != bound:
             raise Failure(f'{label}: the program names register {register} {name}, the binding records {bound}')
 
 

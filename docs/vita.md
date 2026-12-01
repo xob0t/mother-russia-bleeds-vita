@@ -1,15 +1,9 @@
 # The real PS Vita
 
-> **Since 2026-11-25 this port has its own PS Vita, at 192.168.1.151, with its own lock `~/.t3/vita-device-151.lock`.** `vita.py` and `lock.py` default to both and never fall back to 192.168.1.139. That first console, and the global `~/.t3/vita-device.lock`, belong to the other ports (katana).
+> **Since 2026-11-25 this port has its own PS Vita, at 192.168.1.151, with its own lock `~/.t3/vita-device-151.lock`.** Pass `MRB_VITA_HOST=192.168.1.151` and `VITA_DEVICE_LOCK=~/.t3/vita-device-151.lock` when driving this port so it never touches 192.168.1.139 (other ports).
 
-`tools/vita.py` drives the port on the user's PS Vita, and `tools/lock.py` keeps the jobs that share that console from colliding.
-Both come from the other ports (butcher-vita, t2d-no-fate-vita, rubinite-vita) and work the same way.
-
-The console runs HENkaku or Ensō with VitaShell and vitacompanion.
-vitacompanion has an FTP server on port 1337 and a command server on port 1338.
-The console's vitacompanion is 1.35, an extended build with the `install`, `perf` and `screenshot` commands.
-The port's title ID is `MRBV00001`.
-The app lives in `ux0:app/MRBV00001`, and MrbCompat's files are in `ux0:data/MRB`: `args.txt`, `log.txt`, `log.prev.txt`, `shots/` and the saves.
+`tools/downgrade/vita.py`, `tools/downgrade/drive.py`, and `tools/downgrade/lock.py` are thin shims onto `vita-port-kit`.
+The port's title ID is `MRBV00001`, app lives in `ux0:app/MRBV00001`, logs/args/shots live in `ux0:data/mrb` (case-insensitive FAT32 on Vita), and saves live in `ux0:data/MRB/Savegame.nekro`.
 
 ## Finding the console
 
