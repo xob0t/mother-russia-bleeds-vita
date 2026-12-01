@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import doctor
 import paths
+import winapi
 from pipeline import progress
 from rich.text import Text
 
@@ -92,21 +93,21 @@ def download(url, destination: Path, digest):
 
 
 def authenticode(path: Path):
-    """(status, signer subject) from PowerShell's Get-AuthenticodeSignature."""
-    script = (
-        '$s = Get-AuthenticodeSignature -LiteralPath $env:SETUP_SIGNED_FILE; '
-        'Write-Output $s.Status; Write-Output $s.SignerCertificate.Subject'
-    )
+    """(status, signer subject) of an installer's Authenticode signature (WinVerifyTrust), as
+    Get-AuthenticodeSignature gives them."""
     with progress.step(f'Checking the signature of {path.name}'):
-        r = subprocess.run(
-            ['powershell', '-NoProfile', '-Command', script],
-            capture_output=True,
-            text=True,
-            env={**os.environ, 'SETUP_SIGNED_FILE': str(path)},
-            check=False,
-        )
-    lines = r.stdout.strip().splitlines() + ['', '']
-    return lines[0].strip(), lines[1].strip()
+        return winapi.authenticode(path)
+
+
+def run_elevated(program: Path, arguments: str):
+    """program run with administrator rights (Windows asks), waited for; its exit code. A refused UAC
+    prompt stops setup."""
+    try:
+        return winapi.run_elevated(program, arguments)
+    except OSError as error:
+        if error.errno != winapi.ERROR_CANCELLED:
+            raise
+    sys.exit(f'{program.name}: administrator rights were refused, so it did not run. Run setup again.')
 
 
 def verify_unity_signature(path: Path):
@@ -252,11 +253,7 @@ class Setup:
             say('unity', f'installing {installer.name} (Windows asks for administrator rights)')
             with progress.step(f'Installing {installer.name}'):
                 # The module's installer requires elevation in its manifest; the editor's elevates itself.
-                ps = (
-                    f'$p = Start-Process -FilePath "{installer}" -ArgumentList "{flags}" -Verb RunAs -Wait '
-                    '-PassThru; exit $p.ExitCode'
-                )
-                code = subprocess.run(['powershell', '-NoProfile', '-Command', ps], check=False).returncode
+                code = run_elevated(installer, flags)
             if code or not done.exists():
                 sys.exit(f'{installer.name} exited with {code}; {done} is not there')
 

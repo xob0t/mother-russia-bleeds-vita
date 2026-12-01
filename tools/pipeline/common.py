@@ -3,12 +3,12 @@
 import hashlib
 import os
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
 
 import paths
+import winapi
 from rich.text import Text
 
 from . import progress
@@ -169,18 +169,8 @@ def editor_running_on(project: Path):
                 pass
         except PermissionError:
             return True
-    result = subprocess.run(
-        [
-            'powershell',
-            '-NoProfile',
-            '-Command',
-            'Get-CimInstance Win32_Process -Filter "Name=\'Unity.exe\'" | ForEach-Object { $_.CommandLine }',
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    opened = (re.search(r'-projectPath\s+("[^"]+"|\S+)', line, re.IGNORECASE) for line in result.stdout.splitlines())
+    editors = winapi.command_lines('Unity.exe')
+    opened = (re.search(r'-projectPath\s+("[^"]+"|\S+)', line, re.IGNORECASE) for line in editors)
     return any(Path(found[1].strip('"')).resolve() == project.resolve() for found in opened if found)
 
 
