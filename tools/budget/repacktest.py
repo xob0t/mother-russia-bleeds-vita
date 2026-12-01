@@ -32,6 +32,8 @@ import json
 import math
 import re
 import sys
+import zipfile
+from collections import OrderedDict
 from dataclasses import replace
 from pathlib import Path
 
@@ -134,13 +136,15 @@ def check_full(path, image, meta, new):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--names', help='only these textures (stems, comma-separated)')
+    ap.add_argument('--game', type=Path, help='game install folder (default: Steam or GOG autodetect)')
     ap.add_argument('--builds', nargs=2, type=Path, metavar=('BEFORE', 'AFTER'),
                     help='also compare the repacked sprites as built (DXT): two build folders or VPKs')
     args = ap.parse_args()
+    game = common.game_player(args.game or common.DEFAULT_GAME)
     textures.below_normal()
     plans = {}
-    textures.texture_overlay(RIP / 'ExportedProject', plans=plans)  # makes any transform the cache lacks
-    geometry = textures.game_sprites.load(textures.game_data(textures.GAME), RIP / 'ExportedProject',
+    textures.texture_overlay(RIP / 'ExportedProject', game, plans=plans)  # makes any transform the cache lacks
+    geometry = textures.game_sprites.load(common.mrb_game_data(game), RIP / 'ExportedProject',
                                           textures.GAME_SPRITES)[0]
     only = set(args.names.split(',')) if args.names else None
     rows, totals = [], {'textures': 0, 'repacked': 0, 'sprites': 0, 'exact': 0, 'reference: master cache': 0,
@@ -227,17 +231,77 @@ def main():
     return 1 if bad else 0
 
 
+class _Images:
+    """Decoded textures (RGBA, rows from the bottom), a few at a time."""
+
+    def __init__(self, load, keep=6):
+        self.load, self.keep, self.cache = load, keep, OrderedDict()
+
+    def __call__(self, handle):
+        if handle in self.cache:
+            self.cache.move_to_end(handle)
+            return self.cache[handle]
+        image = np.ascontiguousarray(np.flipud(np.asarray(self.load(handle).convert('RGBA'))))
+        self.cache[handle] = image
+        while len(self.cache) > self.keep:
+            self.cache.popitem(last=False)
+        return image
+
+
+def _unpack_vpk(vpk: Path) -> Path:
+    dest = WORK / 'sprite-audit' / 'vpk' / vpk.stem
+    if not (dest / '.unpacked').exists():
+        with zipfile.ZipFile(vpk) as z:
+            for info in z.infolist():
+                if info.filename.startswith('Media/') and not info.filename.startswith(('Media/Managed/', 'Media/Modules/')):
+                    z.extract(info, dest)
+        (dest / '.unpacked').write_text(vpk.name, encoding='utf-8')
+    return dest / 'Media'
+
+
+def _player_source(data: Path):
+    """(records, images) for every Sprite of a player data folder."""
+    import UnityPy
+
+    env = UnityPy.load(str(data))
+    files = {f.name.lower(): f for f in env.assets}
+    names, records = {}, []
+    for obj in env.objects:
+        if obj.type.name != 'Sprite':
+            continue
+        d = obj.read_typetree()
+        rd, t = d['m_RD'], d['m_RD']['texture']
+        af = obj.assets_file
+        tf = af if t['m_FileID'] == 0 else files.get(af.externals[t['m_FileID'] - 1].path.split('/')[-1].lower())
+        if tf is None or t['m_PathID'] not in tf.objects:
+            continue
+        handle = (tf.name.lower(), t['m_PathID'])
+        if handle not in names:
+            names[handle] = tf.objects[t['m_PathID']].read_typetree()['m_Name']
+        records.append({'name': d['m_Name'], 'tex': names[handle], 'handle': handle, 'rect': d['m_Rect'], 'trect': rd['textureRect']})
+    return records, _Images(lambda h: files[h[0]].objects[h[1]].read().image)
+
+
+def _region(rec, image):
+    t = rec['trect']
+    h, w = image.shape[:2]
+    return (
+        max(0, math.floor(t['x'] + 1e-3)),
+        max(0, math.floor(t['y'] + 1e-3)),
+        min(w, math.ceil(t['x'] + t['width'] - 1e-3)),
+        min(h, math.ceil(t['y'] + t['height'] - 1e-3)),
+    )
+
+
 def compare_builds(before: Path, after: Path, repacked):
     """The repacked sprites as the two builds hold them (decoded DXT): each sprite's texels in the after build
     against the same sprite's in the before build, and each against the uncompressed in-place sheet (DXT's error,
     in either layout). Texels that count are those the uncompressed sprite draws (alpha > 8)."""
-    from pipeline import sprite_audit
-
     stems = {Path(r['path']).stem: r for r in repacked}
     sources = []
     for target in (before, after):
-        data = sprite_audit.unpack_vpk(target) if target.suffix.lower() == '.vpk' else target / 'Media'
-        records, images = sprite_audit.player_source(data)
+        data = _unpack_vpk(target) if target.suffix.lower() == '.vpk' else target / 'Media'
+        records, images = _player_source(data)
         sources.append(({(r['tex'], r['name']): r for r in records if r['tex'] in stems}, images))
     (old, old_images), (new, new_images) = sources
     stats = {'sprites': 0, 'missing': 0, 'size differs': 0, 'identical': 0, 'drawn texels': 0,
@@ -256,10 +320,10 @@ def compare_builds(before: Path, after: Path, repacked):
             stats['sprites'] += 1
             cut, inner = [], []
             for rec, images in ((o, old_images), (n, new_images)):
-                # the texels the sprite draws: its texture rect (a 5.3 Sprite's is the bounds of its tight mesh, inside
+                # the texels the sprite draws: its texture rect (a Sprite's is the bounds of its tight mesh, inside
                 # its rect and often smaller), placed relative to the rect
                 image = images(rec['handle'])
-                u0, v0, u1, v1 = sprite_audit.region(rec, image)
+                u0, v0, u1, v1 = _region(rec, image)
                 cut.append(image[v0:v1, u0:u1].astype(np.int16))
                 inner.append((u0 - round(rec['rect']['x']), v0 - round(rec['rect']['y'])))
             rx, ry = (int(v) for v in ref_rects[name][:2])

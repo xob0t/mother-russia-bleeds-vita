@@ -11,12 +11,12 @@ The port's title ID is `MRBV00001`, app lives in `ux0:app/MRBV00001`, logs/args/
 $env:MRB_VITA_HOST='192.168.1.151'
 $env:VITA_DEVICE_LOCK="$env:USERPROFILE\.t3\vita-device-151.lock"
 
-uv run tools/downgrade/vita.py status
-uv run tools/downgrade/vita.py install builds/mrb-2018.2.19f1-vita.vpk
+uv run tools/downgrade/vita.py perf
+uv run tools/downgrade/vita.py install
 uv run tools/downgrade/vita.py sync
 uv run tools/downgrade/vita.py args -- -mrb-heartbeat 5 -mrb-level 1-1
 uv run tools/downgrade/vita.py launch
-uv run tools/downgrade/vita.py log 80
+uv run tools/downgrade/vita.py log --tail 80
 uv run tools/downgrade/vita.py quit
 uv run tools/downgrade/vita.py crashes --pull
 
@@ -38,8 +38,8 @@ The build locks (`vita-build`, `pc-build`) live in each checkout's `work/` folde
 - Don't kill `vita.py` while it sends or reads a file. An FTP transfer cut off part way can hang the console's FTP server until the console reboots. The first Ctrl+C lets the current file finish and then stops. A second one cuts the transfer short, cleanly.
 - Uploads go to `<name>.part` and are then renamed over the target, so an interrupted upload never leaves a short file. An interrupted `sync` or thin `install` sends the unfinished file again next time.
 - `sync` and `install` refuse to write while they can't tell whether the game is running (no `perf`). Set `MRB_GAME_NOT_RUNNING=1` once you have made sure it isn't.
-- `sync` and `install` refuse a build that is still running, failed or was killed, a build folder replaced since its record, a VPK whose sha256 isn't its record's, an unreadable record, and a build that another checkout made (`builds/` is shared by every worktree, docs/workflow.md). The build stage records whose build it is, and its state, in `builds/mrb-vita.json`, and the package stage writes the same record beside each VPK (`<vpk>.json`). `--any-build` sends it anyway. A build from this checkout at another commit than its HEAD only gets a warning. A build with no record, from before the records, is sent as before.
-- When the display goes off on its idle timer, the system pauses the game, while FTP and the command server keep answering. `log`, `launch`, `quit`, `status` and `shot` send `nosleep on; screen on` first.
+- `sync`, `install`, and `seed` operate on the checkout's local build folder (`builds/mrb-2018.2.19f1-vita` by default, or `--build <dir>`). `sync` compares against the console-side sync record (`ux0:app/MRBV00001/mrb-sync.json`) and uploads only files whose content changed; `install` packages the build and streams the VPK to vitacompanion's installer (also required when `param.sfo` changes).
+- When the display goes off on its idle timer, the system pauses the game, while FTP and the command server keep answering. `log`, `launch`, `quit`, `perf`, and `shot` wake the display first.
 - Leave the sound on during test runs, and leave other apps and their data alone.
 
 ## Sleep and resume
@@ -67,8 +67,7 @@ MRB_DIRECT reads Unity's `Input`, not `sceCtrl`, and nothing else of ours calls 
 The PS Vita gives a player no command line, so MrbCompat reads its flags (`-mrb-...`) from `ux0:data/MRB/args.txt` as well as from the command line (`tools/compat/Platform.cs`).
 `vita.py args` writes that file, joining the flags with spaces.
 MrbCompat splits it at any whitespace, so a value can't contain spaces.
-It reads the file once, at start, so quit the game before launching with new flags.
-As `Platform.cs` stands, the file is not consumed: the flags apply to every launch until `vita.py args` with no flags empties the file.
+It reads the file once, at start, renaming `args.txt` to `args.used.txt` so flags apply only to that next launch (and `vita.py args` with no flags clears it).
 
 ## Crash dumps
 
@@ -77,6 +76,6 @@ The name doesn't say which app crashed, so check the time in the list, and the m
 `vita.py crashes` lists the last ten dumps.
 `vita.py crashes --pull` fetches the newest (or `--name <dump>`) into `work/vita/dumps` and reads it with `tools/external/vita-parse-core`.
 It prints the modules, the threads (the crashed one marked `*`), the crashed thread's registers, and its PC, LR and the return addresses on its stack.
-The addresses are named with the SDK's `psp2bin` (`SCE_PSP2_SDK_DIR`, by default `C:\vitasdk\sdk`) from `builds/mrb-vita/SymbolFiles`: `il2CppAssemblies.suprx` for `LIBIL2CPP_PRX`, and the player `.self` for the main module.
+The addresses are named with the SDK's `psp2bin` (`SCE_PSP2_SDK_DIR`, by default `C:\vitasdk\sdk`) from `builds/mrb-2018.2.19f1-vita/SymbolFiles` (and cached per-build copies in `artifacts/vita/symbols`): `il2CppAssemblies.suprx` for `LIBIL2CPP_PRX`, and the player `.self` for the main module.
 Those must be the symbols of the build that crashed, so pull a dump before rebuilding.
 `vita.py crashes --dump FILE` reads a dump already on the PC.

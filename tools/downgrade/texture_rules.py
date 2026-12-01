@@ -131,7 +131,7 @@ def pool():
     return ProcessPoolExecutor(WORKERS, initializer=below_normal)
 
 
-def texture_overlay(exported: Path, game: Path):
+def texture_overlay(exported: Path, game: Path, plans=None):
     """{project path: bytes or cached Path} for every texture's PNG and .meta on PS Vita."""
     assets = exported / 'Assets'
     direct = rules.direct_texture_guids(assets)
@@ -185,6 +185,8 @@ def texture_overlay(exported: Path, game: Path):
         guid = re.search(r'^guid: ([0-9a-f]{32})$', meta, re.MULTILINE)[1]
         info = rules.TextureInfo(path=path, direct_use=guid in direct, **fields)
         plan = rules.vita_texture_settings(info)
+        if plans is not None:
+            plans[path] = (image, meta, key, info, plan)
         counts[plan.vita_format] = counts.get(plan.vita_format, 0) + 1
         vita_bytes += plan.vita_bytes
         relative = Path('Assets') / path

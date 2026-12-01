@@ -45,22 +45,55 @@ def put(name, text):
     """Writes (or with empty text deletes) ux0:data/mrb/<name> through vitakit's FTP helpers."""
     from vitakit.downgrade import vita as vita_module
 
-    connection = vita_module.ftp()
-    try:
-        target = 'ux0:/data/mrb/' + name
+    remote = vita_module.here('REMOTE')
+    target = f'{remote}/{name}'
+    with vita_module.ftp() as connection:
         if text.strip():
-            vita_module.upload_bytes(connection, target, (text.strip() + '\n').encode('utf-8'))
+            vita_module.makedirs(connection, remote, set())
+            vita_module.upload(connection, target, (text.strip() + '\n').encode('utf-8'))
         else:
             try:
                 connection.delete(target)
             except Exception:  # noqa: BLE001 - not there
                 pass
-    finally:
-        connection.close()
+
+
+def pull(dest: Path, no_shots: bool, shots_with: list[str]):
+    """Downloads ux0:data/mrb into dest over FTP, honoring --no-shots and --shots-with."""
+    from vitakit.downgrade import vita as vita_module
+
+    dest.mkdir(parents=True, exist_ok=True)
+    remote = vita_module.here('REMOTE').rstrip('/')
+    skip_shots = no_shots or bool(shots_with)
+
+    def fetch(connection, folder: str, rel: str):
+        for entry, facts in connection.mlsd(folder + '/', facts=['type']):
+            if entry in ('.', '..'):
+                continue
+            rel_path = f'{rel}/{entry}' if rel else entry
+            kind = facts.get('type', '')
+            if kind == 'dir':
+                if skip_shots and (rel_path == 'shots' or rel_path.startswith('pivot-')) and not shots_with:
+                    continue
+                fetch(connection, f'{folder}/{entry}', rel_path)
+                continue
+            if kind != 'file':
+                continue
+            if skip_shots and (rel_path.startswith('shots/') or rel_path.startswith('pivot-')):
+                if not any(k in rel_path for k in shots_with):
+                    continue
+            target = dest / rel_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with vita_module.transferring(rel_path), open(target, 'wb') as out:
+                connection.retrbinary(f'RETR {folder}/{entry}', out.write)
+
+    with vita_module.ftp() as connection:
+        fetch(connection, remote, '')
 
 
 def run(options):
-    if os.environ.get('MRB_LOCK') != 'vita-device':
+    held = [x for x in os.environ.get('MRB_LOCKS', '').split(',') if x]
+    if 'vita-device' not in held and os.environ.get('MRB_LOCK') != 'vita-device':
         command = [
             'uv', 'run', str(ROOT / 'tools' / 'downgrade' / 'lock.py'), 'run', 'vita-device',
             f'mrb-perf: {options.name}', '--wait', str(options.wait), '--',
@@ -80,7 +113,7 @@ def run(options):
         vita('do', 'quit all; wait 3s', check=False)
         for name in LIVE_FILES:
             put(name, '')
-        vita('args', *flags)
+        vita('args', *(['--', *flags] if flags else []))
         vita('launch')
         start = time.time()
         level_start = None
@@ -93,7 +126,10 @@ def run(options):
                     next_perf = now + 60
                     perf.write(f'--- t={now:.0f}\n' + vita('perf', check=False))
                     perf.flush()
-                tail = vita('log', '0' if level_start is None and live else '2', check=False).strip().splitlines()
+                log_args = ['log', '--missing-ok']
+                if not (level_start is None and live):
+                    log_args += ['--tail', '2']
+                tail = vita(*log_args, check=False).strip().splitlines()
                 # Only this launch's log: until the game opens a new one, log.txt is the last run's.
                 fresh = bool(tail) and any(f'args:  {" ".join(flags)}' in line or f'args: {" ".join(flags)}' in line for line in tail[:2])
                 if level_start is None and fresh and any(re.search(r'MRB_START scene=(?!Menu|Loading)', line) for line in tail):
@@ -113,8 +149,7 @@ def run(options):
                     print(f'[{time.strftime("%H:%M:%S")}] {options.name}: the log stopped at {last}; ending the run', flush=True)
                     break
         # --no-shots: the shots folder holds every run's pictures (other agents' too) and takes 20 minutes at 1.7 MB/s
-        vita('pull', '--to', str(out / 'pull'), *(['--skip', 'shots/', '--skip', 'pivot-'] if options.no_shots or options.shots_with else []),
-              *[w for k in options.shots_with for w in ('--keep', k)])
+        pull(out / 'pull', options.no_shots, options.shots_with)
         crashes = vita('crashes', check=False).strip().splitlines()
         (out / 'crashes.txt').write_text('\n'.join(crashes) + '\n', encoding='utf-8')
         print('crash dumps, newest: ' + ' | '.join(c for c in crashes[-2:]), flush=True)

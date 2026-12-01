@@ -77,7 +77,7 @@ Windows test builds use a separate `companyName` (`MRB Vita Port`) so their Play
 ```powershell
 $env:MRB_VITA_HOST='192.168.1.151'
 $env:VITA_DEVICE_LOCK="$env:USERPROFILE\.t3\vita-device-151.lock"
-uv run tools/downgrade/vita.py install builds/mrb-2018.2.19f1-vita.vpk
+uv run tools/downgrade/vita.py install
 uv run tools/downgrade/vita.py sync
 ```
 
