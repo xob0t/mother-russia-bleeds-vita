@@ -393,10 +393,20 @@ def _single_to_multiple(meta: str, w: int, h: int, name: str | None, rect=None) 
 
 BUILD_TARGETS = re.compile(r'^  buildTargetSettings:(?: \[\])?\n((?:  - .*\n(?:    .*\n)*)*)', re.M)
 VITA_TARGET = re.compile(r'^  - buildTarget: PSP2\n(?:    .*\n)*', re.M)
+SPRITE_OUTLINE_6 = re.compile(r'^      outline:\n(?:      [ -].*\n)+', re.MULTILINE)
+SPRITE_OUTLINE_4 = re.compile(r'^    outline:\n(?:    [ -].*\n)+', re.MULTILINE)
+
+
+def strip_outlines(meta: str) -> str:
+    """Clear AssetRipper's reconstructed sprite outline polygons so Unity 2018.2 regenerates tight meshes
+    from the alpha channel (as Unity 5.3 did; AssetRipper's outlines collapse ~600 sprites to tiny specks
+    and inflate others to 300-500 vertices)."""
+    meta = SPRITE_OUTLINE_6.sub('      outline: []\n', meta)
+    return SPRITE_OUTLINE_4.sub('    outline: []\n', meta)
 
 
 def apply_settings(meta: str, plan) -> str:
-    """The PSP2 buildTargetSettings entry (replacing any), and nPOTScale when the plan sets it."""
+    """The PSP2 buildTargetSettings entry (replacing any), nPOTScale when the plan sets it, and clean outlines."""
     targets = BUILD_TARGETS.search(meta)
     if not targets:
         raise ValueError('a TextureImporter .meta without buildTargetSettings')
@@ -404,7 +414,7 @@ def apply_settings(meta: str, plan) -> str:
     meta = meta[: targets.start()] + '  buildTargetSettings:\n' + body + meta[targets.end() :]
     if plan.npot_scale is not None:
         meta = re.sub(r'^  nPOTScale: \d+$', f'  nPOTScale: {plan.npot_scale}', meta, flags=re.M)
-    return meta
+    return strip_outlines(meta)
 
 
 def texture_info(path: str, image, meta: str, direct_guids: set[str]):

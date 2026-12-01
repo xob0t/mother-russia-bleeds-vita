@@ -41,9 +41,17 @@ FORMATS = {1: 'Alpha8', 2: 'RGBA16', 3: 'RGB24', 4: 'RGBA32', 5: 'ARGB32', 7: 'R
 
 def media(target: Path) -> Path:
     if target.suffix.lower() == '.vpk':
-        from pipeline import sprite_audit
+        import zipfile
 
-        return sprite_audit.unpack_vpk(target)
+        out = Path(__file__).resolve().parents[2] / 'work' / 'budget' / 'vpk' / target.stem
+        media_dir = out / 'Media'
+        if not media_dir.is_dir():
+            out.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(target) as archive:
+                for info in archive.infolist():
+                    if info.filename.startswith('Media/'):
+                        archive.extract(info, out)
+        return media_dir
     return target / 'Media' if (target / 'Media').is_dir() else target
 
 
@@ -78,7 +86,10 @@ def by_name(files):
 
 def export_names():
     """{(game name, width, height): [export stems]} from the texture facts cache (every exported PNG's size)."""
-    from pipeline import textures
+    downgrade = str(Path(__file__).resolve().parents[1] / 'downgrade')
+    if downgrade not in sys.path:
+        sys.path.insert(0, downgrade)
+    import texture_rules as textures
 
     cache = json.loads(textures.INFO_CACHE.read_text(encoding='utf-8'))['textures']
     out = collections.defaultdict(list)

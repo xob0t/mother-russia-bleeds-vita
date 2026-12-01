@@ -1,31 +1,27 @@
 [project]
 name = "mother-russia-bleeds-vita"
 version = "0.1.0"
-description = "Build Mother Russia Bleeds for the PS Vita with its own Unity version, 5.3.6p5"
-license = "MIT"
+description = "Translate Mother Russia Bleeds' PC build into a Unity 2018.2 project for the PS Vita"
+license = "GPL-3.0-or-later"
 requires-python = ">=3.12"
 dependencies = [
-    "dnfile>=0.18.0",
-    "lz4>=4.4.5",
+    # The pipeline, builder, setup and console tools (vitakit.*).
+    "vitakit",
+    # Port-specific rules: budget/sheet.py (numpy, pillow), audio_overlay (soundfile), shader translation
+    # and sprite geometry (unitypy, pyyaml).
     "numpy>=2.5.3",
     "pillow>=12.3.0",
-    "pycryptodome>=3.24.0",
-    # vita.py crashes --pull reads the dump with vita-parse-core, which imports elftools.common.py3compat;
-    # later releases removed it.
-    "pyelftools==0.29",
     "pyyaml>=6.0.3",
-    "quicktex>=0.3.1",
-    "rich>=15.0.0",
     "soundfile>=0.14.0",
-    # Downloads check TLS with Windows' certificate store (common.py): a fresh Windows fetches root
-    # certificates on first use, so Python's own copy of the store lacks some (archive.org's).
-    "truststore>=0.10",
     # The exported project's texture and atlas data; pinned to the version the rules were written against.
     "unitypy==1.25.3",
 ]
 
 [tool.uv]
 package = false
+
+[tool.uv.sources]
+vitakit = { git = "https://github.com/xob0t/vita-port-kit", rev = "59ac8d784e1dab85876b0cf9f699247646ab3952" }
 
 [dependency-groups]
 dev = [
@@ -79,7 +75,7 @@ ignore = [
     "PLC0415",  # imports inside functions: the tools import heavy modules only where they're used
     "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",  # function size limits
     "PLR2004",  # magic values: byte offsets and formats compared to literals
-    "PLW0603",  # global statements: the tools' module-level state (the progress display, vita.py's keep-awake)
+    "PLW0603",  # global statements: the tools' module-level state
     "S101",     # assert
     "S310",     # urlopen: the downloads' URLs are the tools' own
     "S321",     # ftplib: the console's FTP server has no TLS
@@ -87,9 +83,3 @@ ignore = [
     "S603", "S607",  # subprocess without a shell, by command name
     "TRY003",   # messages in exception calls
 ]
-
-[tool.ruff.lint.per-file-ignores]
-# The builder's class builders and hooks share one signature, (build, file_name, guid, file_id, asset), and
-# use what they need of it; its caches (pickle) and YAML (BaseLoader, strings only) are its own files; its
-# check scripts count what UnityPy can't read instead of stopping.
-"tools/builder/*" = ["ARG001", "ARG002", "ARG005", "S301", "S314", "S506", "BLE001", "S112"]

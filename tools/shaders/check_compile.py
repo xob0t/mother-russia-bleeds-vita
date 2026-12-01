@@ -1,4 +1,4 @@
-"""Compile every translated shader with the Unity 5.3.6p5 editor, the way the port's build will.
+"""Compile every translated shader with the Unity 2018.2.19f1 editor, the way the port's build will.
 
     uv run tools/shaders/check_compile.py [--targets psp2] [--shaders work/shaders] [--editor <Editor dir>]
 
@@ -26,7 +26,7 @@ import paths
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
-EDITOR = Path(os.environ.get('LOCALAPPDATA', '')) / 'Unity' / 'Editors' / '5.3.6p5' / 'Editor'
+EDITOR = Path(os.environ.get('LOCALAPPDATA', '')) / 'Unity' / 'Editors' / '2018.2.19f1' / 'Editor'
 PROJECT = paths.LOCAL_WORK / 'shadertest'
 SCRIPTS = {
     'ShaderTest.cs': 'Editor', 'TestScene.cs': 'Editor', 'TestLights.cs': 'Editor', 'TestLevelLights.cs': 'Editor',
@@ -36,7 +36,17 @@ SCRIPTS = {
     'TestPerfGpu.cs': 'Editor', 'TestGpuCycle.cs': 'Scripts', 'TestBcg.cs': 'Scripts', 'TestBerserk.cs': 'Scripts',
 }  # fmt: skip
 # MrbCompat's lighting switches, compiled into the test player (the perf scene drives them).
-COMPAT = {'PerfLights.cs': 'Scripts', 'PerfLightList.cs': 'Scripts', 'PerfSpriteTiles.cs': 'Scripts', 'DiagLights.cs': 'Scripts', 'Platform.cs': 'Scripts', 'Log.cs': 'Scripts'}
+COMPAT = {
+    'PerfLights.cs': 'Scripts', 'PerfLightList.cs': 'Scripts', 'PerfSpriteTiles.cs': 'Scripts',
+    'DiagLights.cs': 'Scripts', 'Platform.cs': 'Scripts', 'ProbeFiles.cs': 'Scripts',
+    'Diag.cs': 'Scripts',
+}
+# Rendered vita-port-kit compat sources needed by Platform.cs / ProbeFiles.cs / Diag.cs.
+KIT_COMPAT = (
+    'kit:compat/ProbeFiles.cs', 'kit:compat/Helpers.cs', 'kit:compat/Diag.cs', 'kit:compat/Phases.cs',
+    'kit:compat/Settings.cs', 'kit:compat/Window.cs', 'kit:compat/Saves.cs', 'kit:compat/Clock.cs',
+    'kit:compat/PowerWatch.cs', 'kit:compat/Gc.cs',
+)
 # MrbCompat's GPU switches (docs/gpu.md), driven by the gpu scene.
 COMPAT.update({name: 'Scripts' for name in ('PerfGpu.cs', 'PerfGpuRes.cs', 'PerfGpuOverdraw.cs', 'PerfGpuProbe.cs', 'PerfGpuBerserk.cs', 'PerfGpuHeal.cs',
                                           'PerfGpuKeepRt.cs', 'PerfGpuDelirium.cs')})
@@ -93,10 +103,19 @@ def setup(shaders: Path, game: Path):
         destination = target / path.name
         if not destination.exists() or destination.read_bytes() != path.read_bytes():
             shutil.copyfile(path, destination)
+    from vitakit.downgrade import pipeline as kit_pipeline
+
     for name, folder in {**SCRIPTS, **COMPAT}.items():
         (assets / folder).mkdir(exist_ok=True)
-        source = (HERE / 'unity' / name).read_bytes() if name in SCRIPTS else (ROOT / 'tools' / 'compat' / name).read_bytes()
+        source = (HERE / 'unity' / name).read_bytes() if name in SCRIPTS else (ROOT / 'tools' / 'downgrade' / 'compat' / name).read_bytes()
         destination = assets / folder / name
+        if not destination.exists() or destination.read_bytes() != source:
+            destination.write_bytes(source)
+    (assets / 'Scripts').mkdir(exist_ok=True)
+    for spec in KIT_COMPAT:
+        rendered = kit_pipeline.source(spec)
+        destination = assets / 'Scripts' / f'Kit{rendered.name}'
+        source = rendered.read_bytes()
         if not destination.exists() or destination.read_bytes() != source:
             destination.write_bytes(source)
     return len(wanted)
@@ -213,9 +232,9 @@ def main():
     parser.add_argument('--project', type=Path, default=PROJECT, help='the throwaway project (default work/shadertest)')
     args = parser.parse_args()
     PROJECT = args.project.resolve()
-    import lock
+    from vitakit.downgrade import lock
 
-    lock.require_build_lock('tools/shaders/check_compile.py')  # before setup, which replaces the project
+    lock.require_ours('vita-build', 'tools/shaders/check_compile.py')  # before setup, which replaces the project
     count = setup(args.shaders, args.game)
     if not count:
         sys.exit(f'No shaders in {args.shaders}: run tools/shaders/translate.py first')

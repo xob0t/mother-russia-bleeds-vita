@@ -34,7 +34,7 @@ COUNTING = f'''SubShader {{
   #include "UnityCG.cginc"
   float4 mrb_vert(float4 vertex : POSITION) : SV_POSITION
   {{
-      return mul(UNITY_MATRIX_MVP, vertex);
+      return UnityObjectToClipPos(vertex);
   }}
   float4 mrb_frag() : SV_Target
   {{
@@ -89,7 +89,7 @@ BERSERK = ''' Pass {
   mrb_v2f mrb_vert(appdata_img v)
   {
       mrb_v2f o;
-      o.pos = mul(UNITY_MATRIX_MVP, v.vertex);
+      o.pos = UnityObjectToClipPos(v.vertex);
       o.uv = v.texcoord.xy;
       return o;
   }
@@ -138,7 +138,7 @@ TINT = ''' Pass {
   fixed4 _MrbTint;
   float4 mrb_vert(float4 vertex : POSITION) : SV_POSITION
   {
-      return mul(UNITY_MATRIX_MVP, vertex);
+      return UnityObjectToClipPos(vertex);
   }
   fixed4 mrb_frag() : SV_Target
   {
@@ -217,7 +217,7 @@ DELIRIUM = ''' Pass {
   mrb_v2f mrb_vert(mrb_appdata v)
   {
       mrb_v2f o;
-      o.pos = mul(UNITY_MATRIX_MVP, v.vertex);
+      o.pos = UnityObjectToClipPos(v.vertex);
   #if defined(MRB_DELIRIUM_PIXEL)
       o.uv = v.texcoord;
   #else

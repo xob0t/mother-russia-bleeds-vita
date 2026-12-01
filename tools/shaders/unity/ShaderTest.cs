@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using UnityEditor;
+using UnityEditor.Build.Reporting;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -79,7 +80,8 @@ public static class ShaderTest
         Debug.Log("SHADERTEST shaders=" + files.Length);
 
         BuildTarget buildTarget = target == "psp2" ? BuildTarget.PSP2 : BuildTarget.StandaloneWindows;
-        if (!EditorUserBuildSettings.SwitchActiveBuildTarget(buildTarget))
+        BuildTargetGroup targetGroup = buildTarget == BuildTarget.PSP2 ? BuildTargetGroup.PSP2 : BuildTargetGroup.Standalone;
+        if (!EditorUserBuildSettings.SwitchActiveBuildTarget(targetGroup, buildTarget))
         {
             Debug.LogError("SHADERTEST Failed: cannot switch to " + buildTarget);
             EditorApplication.Exit(2);
@@ -106,7 +108,7 @@ public static class ShaderTest
             PlayerSettings.PSVita.contentID = "IV0000-MRBS00001_00-0000000000000000";
             PlayerSettings.PSVita.shortTitle = "MRB Shaders";
             PlayerSettings.PSVita.memoryExpansionMode = PlayerSettings.PSVita.PSVitaMemoryExpansionMode.ExpandBy109MB;
-            PlayerSettings.SetPropertyInt("ScriptingBackend", (int)ScriptingImplementation.Mono2x, BuildTargetGroup.PSP2);
+            PlayerSettings.SetScriptingBackend(BuildTargetGroup.PSP2, ScriptingImplementation.Mono2x);
         }
         else
         {
@@ -117,10 +119,10 @@ public static class ShaderTest
         }
         // -development: a development player, which prints Unity's log (and "Shader Unsupported" warnings).
         BuildOptions options = Array.IndexOf(Environment.GetCommandLineArgs(), "-development") >= 0 ? BuildOptions.Development : BuildOptions.None;
-        string result = BuildPipeline.BuildPlayer(scenes, output, buildTarget, options);
-        if (!string.IsNullOrEmpty(result))
+        BuildReport report = BuildPipeline.BuildPlayer(scenes, output, buildTarget, options);
+        if (report.summary.result != BuildResult.Succeeded)
         {
-            Debug.LogError("SHADERTEST Failed: " + result);
+            Debug.LogError("SHADERTEST Failed: " + report.summary.result + " (" + report.summary.totalErrors + " errors)");
             EditorApplication.Exit(1);
             return;
         }

@@ -1,0 +1,286 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using UnityEngine;
+
+// -mrb-gpu-keep-rt on|game (PerfGpu.cs; docs/perf.md, "The syringe's light and pulse"): the image effects' render
+// textures kept in Unity's pool between bursts.
+// With -mrb-gpu-bcg auto the main camera has no image effect in a normal frame, so it draws straight to the screen.
+// A burst (CameraZoom.Pulse at every injection, sampling, explosion and mortar; a fatality's Blur; a death's Grayscale)
+// turns effects on for a fraction of a second: the camera then renders into a temporary render texture, and each effect
+// after the first needs one more. Unity's pool frees temporary render textures a few frames after their last use, so
+// every burst creates them again, and on the PS Vita that costs about 150 ms for the first and 80 ms for the next
+// (console, Level 1-1: a 155 ms frame with Blur or Fisheye alone, 235 ms with both, none without either).
+// on: every frame, each descriptor seen in use is taken from the pool and given back (RenderTexture.GetTemporary,
+// ReleaseTemporary), which counts as a use, so the textures stay. Nothing is drawn.
+// Learning: the main camera's set of enabled image effects (BrightnessContrastGamma with GAMMA off 100, AnalogTV with
+// the CRT option, a pulse's Blur and Fisheye, ...) is checked every frame. When it changes to a set not learned yet, the
+// temporary render textures that exist are read on its next two frames (after one and two renders with it;
+// FindObjectsOfTypeAll, names ImageEffects Temp for the camera's chain and TempBuffer for the effects' own), each new
+// size/depth/format/antialiasing is added, and the set counts as learned. So a GAMMA option or the CRT option, on in
+// every frame, costs two reads, and each later set (a pulse on top of them) is learned at its first burst. Reading
+// stops once MaxKept descriptors are kept, or after MaxSets sets. The first burst of each set still creates its
+// textures; the ones after don't. A change of the camera's render size (-mrb-gpu-res, the screen) forgets everything
+// and learns again; the descriptors let go aren't learned again until the next forget (the pool still holds them for
+// a few frames, then frees them). MRB_GPU keep-rt lines: each read (ms, textures found), each
+// learned descriptor with the bytes kept (by format: 4 bytes a pixel for ARGB32, 4 more for a 24-bit depth buffer),
+// each forget.
+// Holding: the textures are taken and given back only in a level, from 1 s after its play began (PerfFind.LevelEpoch:
+// GameManager.InitStart; a checkpoint restart in the same scene keeps holding) while that scene stays active; never in
+// the Menu or a load, so the pool frees them there and a load's low point doesn't carry them (MRB_GPU keep-rt let go).
+// A load empties Unity's pool anyway; GetTemporary then hands back textures without memory (made at first use, which would be the next burst's
+// stall), so each one is made again (RenderTexture.Create) when holding starts in the next level: MRB_GPU keep-rt made
+// <n> textures again in <ms> (scene, free memory).
+// While held: at most MaxKept descriptors and MaxBytes by the count above; the console's render targets take more than
+// their pixels (about 15 MB of main memory and 2 MB of CDRAM for the 8.5 MB counted, docs/perf.md).
+// game: the game's (the pool frees them). Off the PS Vita nothing runs unless asked.
+namespace MrbCompat
+{
+    public static class PerfGpuKeepRt
+    {
+        const int MaxKept = 6, MaxSets = 32;
+        const long MaxBytes = 12L << 20;
+        static bool on;
+        static readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>();
+        static readonly HashSet<int> learnedSets = new HashSet<int>();
+        static long bytes;
+        static int signature, setFrames, viewKey, readFirst;
+        // Holding: only in a level, from HoldAfter seconds after its play began (PerfFind.LevelEpoch: GameManager.InitStart,
+        // checkpoint restarts too) and while that scene stays active; never in the Menu or a load.
+        const float HoldAfter = 1f;
+        static int heldEpoch = -1, heldScene = -1;
+        static float epochAt;
+        static bool levelScene, holding;
+
+        struct Desc
+        {
+            public int width, height, depth, aa;
+            public RenderTextureFormat format;
+            public RenderTextureReadWrite readWrite;
+
+            public string Text()
+            {
+                return width + "x" + height + " depth " + depth + " " + format + " " + readWrite + " aa " + aa;
+            }
+
+            public long Bytes()
+            {
+                return (long)width * height * aa * (PixelBytes(format) + (depth >= 24 ? 4 : depth > 0 ? 2 : 0));
+            }
+        }
+
+        static int PixelBytes(RenderTextureFormat format)
+        {
+            switch (format)
+            {
+                case RenderTextureFormat.ARGBFloat:
+                    return 16;
+                case RenderTextureFormat.ARGBHalf:
+                    return 8;
+                case RenderTextureFormat.RGB565:
+                case RenderTextureFormat.ARGB4444:
+                case RenderTextureFormat.ARGB1555:
+                case RenderTextureFormat.RHalf:
+                    return 2;
+                case RenderTextureFormat.R8:
+                    return 1;
+                default:
+                    return 4;
+            }
+        }
+
+        static readonly List<Desc> kept = new List<Desc>();
+        // The descriptors let go at the last forget: still in the pool for a few frames, so not learned again.
+        static readonly HashSet<string> stale = new HashSet<string>();
+        static readonly List<RenderTexture> taken = new List<RenderTexture>();
+
+        internal static void Apply(PerfGpu.Settings settings)
+        {
+            bool next = settings != null && settings.keepRt == "on";
+            if (next == on) return;
+            on = next;
+            Debug.Log("MRB_GPU keep-rt " + (on ? "on" : "off") + ", " + kept.Count + " descriptors, " + (bytes >> 10) + " KB");
+        }
+
+        // PerfGpu.LateUpdate, once a frame.
+        internal static void Tick(float now)
+        {
+            if (!on) return;
+            Camera main = PerfCache.MainCamera();
+            if (main != null)
+            {
+                int view = (main.pixelWidth * 4099 + main.pixelHeight) * 31 + Screen.width * 4099 + Screen.height;
+                if (view != viewKey)
+                {
+                    if (viewKey != 0 && (kept.Count > 0 || learnedSets.Count > 0)) Forget(main);
+                    viewKey = view;
+                }
+                int set = Signature(main);
+                if (set != signature)
+                {
+                    signature = set;
+                    setFrames = 0;
+                }
+                else if (setFrames < 1000) setFrames++;
+                // A new set is read on its first frame and counts as learned at once (a set that lasts one frame is read
+                // once, not at each return), and read again on its second frame.
+                if (set != 0 && kept.Count < MaxKept &&
+                    ((setFrames == 1 && learnedSets.Count < MaxSets && !learnedSets.Contains(set)) || (setFrames == 2 && readFirst == set)))
+                {
+                    if (setFrames == 1)
+                    {
+                        learnedSets.Add(set);
+                        readFirst = set;
+                    }
+                    else readFirst = 0;
+                    Learn(set);
+                }
+            }
+            if (kept.Count == 0 || !Holding(now)) return;
+            int created = 0;
+            long start = 0;
+            try
+            {
+                // All taken before any is given back, so two of one descriptor stay two.
+                for (int i = 0; i < kept.Count; i++)
+                {
+                    Desc d = kept[i];
+                    RenderTexture rt = RenderTexture.GetTemporary(d.width, d.height, d.depth, d.format, d.readWrite, d.aa);
+                    taken.Add(rt);
+                    // A level load empties the pool, and GetTemporary gives a texture without its memory until it is
+                    // first drawn into: the next burst would make it then. So it is made here, once the level runs.
+                    if (!rt.IsCreated())
+                    {
+                        if (created++ == 0) start = System.Diagnostics.Stopwatch.GetTimestamp();
+                        rt.Create();
+                    }
+                }
+            }
+            finally
+            {
+                foreach (RenderTexture rt in taken) RenderTexture.ReleaseTemporary(rt);
+                taken.Clear();
+            }
+            if (created > 0)
+                Debug.Log("MRB_GPU keep-rt made " + created + " textures again in " +
+                          ((System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("F1", CultureInfo.InvariantCulture) +
+                          " ms (scene " + PerfGpu.SceneName() + ", free main " + DiagHeartbeat.Mb(DiagHeartbeat.Free(0)) + " MB, CDRAM " + DiagHeartbeat.Mb(DiagHeartbeat.Free(1)) + " MB)");
+        }
+
+        // In a level that has played HoldAfter seconds since its start or restart, in the scene it started in.
+        static bool Holding(float now)
+        {
+            int epoch = PerfFind.LevelEpoch;
+            int scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().buildIndex;  // no string a frame
+            if (epoch != heldEpoch)
+            {
+                heldEpoch = epoch;
+                // A checkpoint restart in the scene already held keeps holding; a new scene waits HoldAfter.
+                if (!(holding && scene == heldScene))
+                {
+                    heldScene = scene;
+                    epochAt = now;
+                    string name = PerfGpu.SceneName();  // once a level start
+                    levelScene = name != "Menu" && name != "Loading";
+                }
+            }
+            bool next = levelScene && scene == heldScene && now - epochAt >= HoldAfter;
+            if (next != holding)
+            {
+                holding = next;
+                if (!holding) Debug.Log("MRB_GPU keep-rt let go (" + PerfGpu.SceneName() + "): the pool frees " + kept.Count + " textures");
+            }
+            return holding;
+        }
+
+        static void Forget(Camera main)
+        {
+            Debug.Log("MRB_GPU keep-rt forget: render size now " + main.pixelWidth + "x" + main.pixelHeight + " (screen " + Screen.width + "x" + Screen.height +
+                      "), " + kept.Count + " descriptors, " + (bytes >> 10) + " KB let go");
+            stale.Clear();
+            foreach (Desc d in kept) stale.Add(d.Text());
+            kept.Clear();
+            learnedSets.Clear();
+            bytes = 0;
+        }
+
+        // The main camera's enabled behaviours with OnRenderImage, as one number (0: none); no allocation.
+        static int Signature(Camera main)
+        {
+            main.GetComponents(behaviours);
+            int set = 0;
+            foreach (MonoBehaviour b in behaviours)
+                if (b != null && b.enabled && PerfGpuProbe.IsEffect(b.GetType()))
+                {
+                    int h = b.GetType().GetHashCode() * -1640531535;
+                    set += (h ^ (h >> 15)) | 1;
+                }
+            behaviours.Clear();
+            return set;
+        }
+
+        static void Learn(int set)
+        {
+            try
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                // Counts per descriptor this moment: the chain may hold two of one size.
+                var now = new Dictionary<string, KeyValuePair<Desc, int>>();
+                int found = 0;
+                foreach (RenderTexture rt in Resources.FindObjectsOfTypeAll<RenderTexture>())
+                {
+                    if (rt == null || rt.name == null) continue;
+                    // the camera's chain (ImageEffects Temp) and the effects' own (TempBuffer <n> <w>x<h>): both Unity's pool
+                    if (!rt.name.StartsWith("TempBuffer", StringComparison.Ordinal) && !rt.name.StartsWith("ImageEffects", StringComparison.Ordinal)) continue;
+                    found++;
+                    Desc d = new Desc
+                    {
+                        width = rt.width, height = rt.height, depth = rt.depth, format = rt.format, aa = Mathf.Max(1, rt.antiAliasing),
+                        readWrite = rt.sRGB ? RenderTextureReadWrite.sRGB : RenderTextureReadWrite.Linear
+                    };
+                    string key = d.Text();
+                    if (stale.Contains(key)) continue;
+                    KeyValuePair<Desc, int> seen;
+                    now[key] = now.TryGetValue(key, out seen) ? new KeyValuePair<Desc, int>(d, seen.Value + 1) : new KeyValuePair<Desc, int>(d, 1);
+                }
+                foreach (KeyValuePair<Desc, int> pair in now.Values)
+                {
+                    int have = 0;
+                    foreach (Desc k in kept)
+                        if (k.Text() == pair.Key.Text()) have++;
+                    for (int i = have; i < pair.Value && kept.Count < MaxKept; i++)
+                    {
+                        Desc d = pair.Key;
+                        long size = d.Bytes();
+                        if (bytes + size > MaxBytes) break;
+                        bytes += size;
+                        kept.Add(d);
+                        Debug.Log("MRB_GPU keep-rt learned " + d.Text() + " (" + kept.Count + " kept, " + (bytes >> 10) + " KB)");
+                    }
+                }
+                Debug.Log("MRB_GPU keep-rt read set " + set.ToString("x8") + " frame " + setFrames + ": " + found + " temporary textures, " +
+                          watch.Elapsed.TotalMilliseconds.ToString("F1", CultureInfo.InvariantCulture) + " ms, " + kept.Count + " kept, " + (bytes >> 10) + " KB");
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning("MRB_GPU keep-rt learn failed: " + exception.Message);
+            }
+        }
+
+        // For the heal test's line: the temporary render textures that exist now.
+        internal static string Temps()
+        {
+            var s = new StringBuilder();
+            int n = 0;
+            foreach (RenderTexture rt in Resources.FindObjectsOfTypeAll<RenderTexture>())
+            {
+                if (rt == null) continue;
+                if (n++ > 0) s.Append(',');
+                s.Append((rt.name ?? "").Replace(' ', '_')).Append(':').Append(rt.width).Append('x').Append(rt.height).Append('d').Append(rt.depth)
+                    .Append(rt.format).Append(rt.sRGB ? "s" : "").Append(rt.antiAliasing > 1 ? "aa" + rt.antiAliasing : "");
+            }
+            return n == 0 ? "none" : s.ToString();
+        }
+    }
+}

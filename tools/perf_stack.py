@@ -13,15 +13,15 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'tools'))
-import paths  # noqa: E402
-import vita  # noqa: E402
+sys.path.insert(0, str(ROOT / 'tools' / 'downgrade'))
+import common  # noqa: E402
+from vitakit.downgrade import vita  # noqa: E402
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('dump')
-    parser.add_argument('--build', default=str(paths.BUILDS / 'mrb-vita'))
+    parser.add_argument('--build', default=str(common.BUILDS / f'mrb-{common.TARGET}-vita'))
     parser.add_argument('--threads', default='Unity_main_thread,UnityGfxDeviceWorker')
     parser.add_argument('--words', type=int, default=400)
     options = parser.parse_args()
