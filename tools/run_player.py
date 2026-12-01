@@ -27,7 +27,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import pc_copy  # noqa: E402
+import pc_copy
+import winapi
 
 kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
 user32 = ctypes.WinDLL('user32', use_last_error=True)
@@ -215,6 +216,7 @@ def run(exe: Path, log: Path, arguments, timeout=None, on_start=None):
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        env=winapi.powershell_env(),
         creationflags=CREATE_NO_WINDOW,
     )
     try:
