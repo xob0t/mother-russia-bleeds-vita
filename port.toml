@@ -6,7 +6,7 @@ slug = "mrb"
 exe = "Mother Russia Bleeds.exe"
 steam_folder = "Mother Russia Bleeds"
 steam_app_id = "361300"
-gog_folder = "Mother Russia Bleeds"
+gog_folder = "Mother Russia Bleeds/windows_x64"
 env_prefix = "MRB"
 source_unity = "5.3.6p5"
 

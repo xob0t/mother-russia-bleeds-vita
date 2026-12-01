@@ -17,7 +17,9 @@ partial class DowngradeAssemblies
         TypeDefinition manager = GameType(module, "GameManager");
         if (manager != null)
         {
-            Prepend(MenuMethod(manager, "InitStart"), Instruction.Create(OpCodes.Call, CompatMethod(module, "Gc", "LevelStart")));
+            Prepend(MenuMethod(manager, "InitStart"),
+                    Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfFind", "LevelStarted")),
+                    Instruction.Create(OpCodes.Call, CompatMethod(module, "Gc", "LevelStart")));
             count++;
         }
         TypeDefinition toolbox = GameType(module, "Toolbox");

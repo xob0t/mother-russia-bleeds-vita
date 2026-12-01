@@ -267,7 +267,12 @@ def apply(meta: str, entry: dict, size, name: str) -> str:
 def main():
     import common
 
-    table, report = load(common.game_data(), common.rip_dir() / 'ExportedProject', common.WORK / 'game-sprites.json')
+    common.normalize_game_cli()
+    table, report = load(
+        common.mrb_game_data(common.default_game()),
+        common.WORK / f'rip-{common.TARGET}' / 'ExportedProject',
+        common.WORK / 'game-sprites.json',
+    )
     print(f"{report['single']} single sprites and {report['sheet sprites']} sheet sprites in the export: "
           f"{report['pivots']} single sprites get the game's pivot, {report['rects']} its rect and pivot, "
           f"{report['sheet pivots']} sheet sprites its pivot; {report['by pixels']} told apart by their pixels, "

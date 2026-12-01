@@ -21,14 +21,14 @@ SOURCES = {
 
 
 def inputs():
-    data = common.mrb_game_data(common.DEFAULT_GAME)
+    data = common.mrb_game_data(common.default_game())
     return [path for path in (data / ASSETS, data / (ASSETS + '.resS')) if path.exists()]
 
 
 def _load_game_textures():
     import UnityPy
 
-    data = common.mrb_game_data(common.DEFAULT_GAME)
+    data = common.mrb_game_data(common.default_game())
     env = UnityPy.load(str(data / ASSETS))
     found = {}
     for obj in env.objects:

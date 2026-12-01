@@ -10,6 +10,10 @@ namespace MrbCompat
 
         static partial void PortFlags()
         {
+            // MRB's DiagHeartbeat owns -mrb-heartbeat (MRB_HB) and -mrb-quit-after; disable kit Diag's duplicates
+            // so perf runs don't pay for two heartbeat scene scans or race on quit.
+            heartbeat = 0f;
+            quitAfter = -1f;
             // MRB's DiagShots handles 1-arg "-mrb-shots <s>" (writing to ux0:data/mrb/shots/t<sec>-<scene>.png).
             // When no 2nd path/name word follows (or the next token is another flag), disable kit Diag's series shots;
             // when a bare folder-style stem is given ("-mrb-shots 20 shot"), direct it into ux0:data/mrb/shots/ so

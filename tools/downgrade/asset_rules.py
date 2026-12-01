@@ -147,7 +147,9 @@ SETTING_RULES = {
 }
 PLATFORM_SETTING_RULES = {
     'vita': {'psp2PowerMode': '2', 'psp2SaveDataQuota': '10240'},
-    'windows': {'productName': 'Mother Russia Bleeds 2018 port'},
+    # Distinct companyName isolates Windows test PlayerPrefs from Steam's "Le Cartel Studio" registry key
+    # (DiagFlags.SharesSteamPrefs quits on -mrb-* flags if companyName is still "Le Cartel Studio").
+    'windows': {'companyName': 'MRB Vita Port', 'productName': 'Mother Russia Bleeds 2018 port'},
 }
 BATCHING = '  m_BuildTargetBatching:\n  - m_BuildTarget: PSP2\n    m_StaticBatching: 1\n    m_DynamicBatching: 1\n'
 PER_PLATFORM_QUALITY = re.compile(r'^  m_PerPlatformDefaultQuality:\n((?:    .*\n)*)', re.MULTILINE)
@@ -197,6 +199,10 @@ def project_version_overlay(version: str):
 
 def texture_overlay(exported: Path, game: Path):
     return texture_rules.texture_overlay(exported, game)
+
+
+def sprite_geometry_overlay(exported: Path, game: Path):
+    return texture_rules.sprite_geometry_overlay(exported, game)
 
 
 def prompt_overlay(exported: Path, overlay: dict):

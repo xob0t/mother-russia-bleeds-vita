@@ -1,5 +1,7 @@
 """Mother Russia Bleeds' build switches and GOG player-folder lookup; everything else comes from vitakit.common."""
 
+import os
+import sys
 from pathlib import Path
 
 from vitakit import common as _kit
@@ -18,6 +20,18 @@ def game_player(folder: Path) -> Path:
         if any(candidate.glob('*_Data')):
             return candidate
     return folder
+
+
+def normalize_game_cli(argv: list[str] | None = None) -> None:
+    """Normalize GOG outer-folder paths in MRB_GAME and --game args before vitakit parses or validates them."""
+    if env_game := os.environ.get('MRB_GAME'):
+        os.environ['MRB_GAME'] = str(game_player(Path(env_game)))
+    args = sys.argv if argv is None else argv
+    for i, arg in enumerate(args):
+        if arg == '--game' and i + 1 < len(args):
+            args[i + 1] = str(game_player(Path(args[i + 1])))
+        elif arg.startswith('--game='):
+            args[i] = '--game=' + str(game_player(Path(arg.split('=', 1)[1])))
 
 
 def mrb_game_data(folder: Path) -> Path:

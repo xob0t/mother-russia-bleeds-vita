@@ -238,3 +238,27 @@ def texture_overlay(exported: Path, game: Path):
         f'loaded ({len(misses)} facts and {len(jobs)} images computed this run)'
     )
     return overlay
+
+
+def sprite_geometry_overlay(exported: Path, game: Path):
+    """Apply the game's original sprite pivots and rects (lost by AssetRipper 5.3 export) without Vita scaling."""
+    geometry, report = game_sprites.load(common.mrb_game_data(game), exported, WORK / 'game-sprites.json')
+    overlay = {}
+    for path, entry in sorted(geometry.items()):
+        image = exported / 'Assets' / path
+        meta_path = image.with_name(image.name + '.meta')
+        if not meta_path.exists():
+            continue
+        meta = meta_path.read_text(encoding='utf-8')
+        with Image.open(image) as im:
+            size = im.size
+        relative = Path('Assets') / path
+        overlay[relative.with_name(relative.name + '.meta')] = game_sprites.apply(
+            meta, entry, size, Path(path).stem
+        ).encode('utf-8')
+    expect(len(overlay), 290, "textures given the game's sprite geometry (game_sprites.py)")
+    log(
+        f"Sprites: the game's geometry for {len(overlay)} textures ({report['pivots']} single-sprite pivots, "
+        f"{report['rects']} rects, {report['sheet pivots']} sheet pivots)"
+    )
+    return overlay

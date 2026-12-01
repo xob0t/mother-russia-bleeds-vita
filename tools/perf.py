@@ -33,20 +33,21 @@ LIVE_FILES = ('lights.txt', 'perf.txt')
 
 
 def vita(*args, check=True):
-    result = subprocess.run(['uv', 'run', str(ROOT / 'tools' / 'vita.py'), *args], cwd=ROOT, capture_output=True, text=True)
+    result = subprocess.run(
+        ['uv', 'run', str(ROOT / 'tools' / 'downgrade' / 'vita.py'), *args], cwd=ROOT, capture_output=True, text=True
+    )
     if check and result.returncode:
         sys.exit(f'vita.py {" ".join(args)} failed ({result.returncode}):\n{result.stdout}{result.stderr}')
     return result.stdout + result.stderr
 
 
 def put(name, text):
-    """Writes (or with empty text deletes) ux0:data/MRB/<name> through vita.py's FTP helpers."""
-    sys.path.insert(0, str(ROOT / 'tools'))
-    import vita as vita_module
+    """Writes (or with empty text deletes) ux0:data/mrb/<name> through vitakit's FTP helpers."""
+    from vitakit.downgrade import vita as vita_module
 
     connection = vita_module.ftp()
     try:
-        target = 'ux0:/data/MRB/' + name
+        target = 'ux0:/data/mrb/' + name
         if text.strip():
             vita_module.upload_bytes(connection, target, (text.strip() + '\n').encode('utf-8'))
         else:
@@ -60,8 +61,11 @@ def put(name, text):
 
 def run(options):
     if os.environ.get('MRB_LOCK') != 'vita-device':
-        command = ['uv', 'run', str(ROOT / 'tools' / 'lock.py'), 'run', 'vita-device', f'mrb-perf: {options.name}',
-                   '--wait', str(options.wait), '--', sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]]
+        command = [
+            'uv', 'run', str(ROOT / 'tools' / 'downgrade' / 'lock.py'), 'run', 'vita-device',
+            f'mrb-perf: {options.name}', '--wait', str(options.wait), '--',
+            sys.executable, str(Path(__file__).resolve()), *sys.argv[1:],
+        ]
         sys.exit(subprocess.run(command, cwd=ROOT).returncode)
     out = RUNS / options.name
     out.mkdir(parents=True, exist_ok=True)

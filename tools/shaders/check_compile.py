@@ -26,7 +26,7 @@ import paths
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
-EDITOR = Path(os.environ.get('LOCALAPPDATA', '')) / 'Unity' / 'Editors' / '5.3.6p5' / 'Editor'
+EDITOR = Path(os.environ.get('LOCALAPPDATA', '')) / 'Unity' / 'Editors' / '2018.2.19f1' / 'Editor'
 PROJECT = paths.LOCAL_WORK / 'shadertest'
 SCRIPTS = {
     'ShaderTest.cs': 'Editor', 'TestScene.cs': 'Editor', 'TestLights.cs': 'Editor', 'TestLevelLights.cs': 'Editor',
@@ -36,7 +36,7 @@ SCRIPTS = {
     'TestPerfGpu.cs': 'Editor', 'TestGpuCycle.cs': 'Scripts', 'TestBcg.cs': 'Scripts', 'TestBerserk.cs': 'Scripts',
 }  # fmt: skip
 # MrbCompat's lighting switches, compiled into the test player (the perf scene drives them).
-COMPAT = {'PerfLights.cs': 'Scripts', 'PerfLightList.cs': 'Scripts', 'PerfSpriteTiles.cs': 'Scripts', 'DiagLights.cs': 'Scripts', 'Platform.cs': 'Scripts', 'Log.cs': 'Scripts'}
+COMPAT = {'PerfLights.cs': 'Scripts', 'PerfLightList.cs': 'Scripts', 'PerfSpriteTiles.cs': 'Scripts', 'DiagLights.cs': 'Scripts', 'Platform.cs': 'Scripts'}
 # MrbCompat's GPU switches (docs/gpu.md), driven by the gpu scene.
 COMPAT.update({name: 'Scripts' for name in ('PerfGpu.cs', 'PerfGpuRes.cs', 'PerfGpuOverdraw.cs', 'PerfGpuProbe.cs', 'PerfGpuBerserk.cs', 'PerfGpuHeal.cs',
                                           'PerfGpuKeepRt.cs', 'PerfGpuDelirium.cs')})
@@ -95,7 +95,7 @@ def setup(shaders: Path, game: Path):
             shutil.copyfile(path, destination)
     for name, folder in {**SCRIPTS, **COMPAT}.items():
         (assets / folder).mkdir(exist_ok=True)
-        source = (HERE / 'unity' / name).read_bytes() if name in SCRIPTS else (ROOT / 'tools' / 'compat' / name).read_bytes()
+        source = (HERE / 'unity' / name).read_bytes() if name in SCRIPTS else (ROOT / 'tools' / 'downgrade' / 'compat' / name).read_bytes()
         destination = assets / folder / name
         if not destination.exists() or destination.read_bytes() != source:
             destination.write_bytes(source)

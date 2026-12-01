@@ -5,74 +5,33 @@
 `tools/downgrade/vita.py`, `tools/downgrade/drive.py`, and `tools/downgrade/lock.py` are thin shims onto `vita-port-kit`.
 The port's title ID is `MRBV00001`, app lives in `ux0:app/MRBV00001`, logs/args/shots live in `ux0:data/mrb` (case-insensitive FAT32 on Vita), and saves live in `ux0:data/MRB/Savegame.nekro`.
 
-## Finding the console
-
-`vita.py` uses `MRB_VITA_HOST` when it is set.
-Without it, it tries 192.168.1.139, then whatever the other ports' variables hold (`CROW_VITA_HOST`, `DRIFTER_VITA_HOST`, ...).
-If nothing answers on port 1337, it scans 192.168.1.0/24 and lists every address that answers on 1337, and whether 1338 answers too.
-When exactly one address answers, it uses that one for the run and says so.
-It never sets a variable.
-
 ## Commands
 
-```bash
-uv run tools/vita.py status                    # lock, address, vitacompanion, running app, installed titles, dumps
-uv run tools/vita.py install builds/mrb-vita.vpk
-uv run tools/vita.py sync                      # upload what changed in builds/mrb-vita
-uv run tools/vita.py args -mrb-rewired game    # flags for the next launches
-uv run tools/vita.py launch
-uv run tools/vita.py log 80                    # last 80 lines of ux0:data/MRB/log.txt
-uv run tools/vita.py quit
-uv run tools/vita.py pull                      # ux0:data/MRB to work/vita/pull/<time>
-uv run tools/vita.py crashes --pull
+```powershell
+$env:MRB_VITA_HOST='192.168.1.151'
+$env:VITA_DEVICE_LOCK="$env:USERPROFILE\.t3\vita-device-151.lock"
+
+uv run tools/downgrade/vita.py status
+uv run tools/downgrade/vita.py install builds/mrb-2018.2.19f1-vita.vpk
+uv run tools/downgrade/vita.py sync
+uv run tools/downgrade/vita.py args -- -mrb-heartbeat 5 -mrb-level 1-1
+uv run tools/downgrade/vita.py launch
+uv run tools/downgrade/vita.py log 80
+uv run tools/downgrade/vita.py quit
+uv run tools/downgrade/vita.py crashes --pull
+
+# Scripted run (holds vita-device lock, syncs, runs, pulls log + shots, quits, clears args):
+uv run tools/downgrade/drive.py l11 "-mrb-heartbeat 5 -mrb-level 1-1 -mrb-autoplay -mrb-shots 15 l11 20" "wait 80" --sync
 ```
 
-| Command | What it does |
-| --- | --- |
-| `status` | Shows who holds the device lock, the console's address, vitacompanion's version and commands, `perf` (the running app, clocks, fps), whether `MRBV00001` and `MRBT00001` are installed, the size of `ux0:data/MRB` and the newest crash dump. |
-| `install <vpk>` | Installs a VPK through vitacompanion's `install` command. The title comes from the VPK's `param.sfo`, and the title is quit first if it is running. A VPK over 200 MB (`--thin-mb`) is installed thin: a copy without `Media/` is streamed to the installer, then each `Media/` file is uploaded from the VPK over FTP into `ux0:app/<title>/Media`. The console never needs space for the whole 850 MB package plus its 4.6 GB of extracted files. `--full` streams the whole VPK. |
-| `sync [--build dir]` | Uploads the files of `builds/mrb-vita`, packed as `package_vpk.py` packs them (the `.self` as `eboot.bin` with the trial flag cleared), that differ from what the console has. It quits the game first. |
-| `launch`, `quit` | Starts the title, or quits it. Use `--title MRBT00001` for the cube test. `quit` only quits when `perf` shows the title running, because vitacompanion's only quit is `quit all`. `quit --any` quits whatever is running. |
-| `args [flags...]` | Writes the flags to `ux0:data/MRB/args.txt`. With no flags it empties the file. `args --show` prints it. |
-| `log [n] [--prev]` | Prints the last n lines of `log.txt` (default 40, 0 for all). `--prev` prints the run before's log. |
-| `pull [--to dir]` | Copies all of `ux0:data/MRB`, including `shots/`, to `work/vita/pull/<time>`. |
-| `crashes [--pull] [--name N] [--dump FILE]` | Lists the crash dumps in `ux0:data`, newest last. See [Crash dumps](#crash-dumps). |
-| `shot [out.png]` | vitacompanion's system screenshot (default `work/vita/shot.png`). It answers "Error: out of memory." while a Unity game is running, even the cube test, so use it on the home screen only. To see the game, use MrbCompat's own screenshots in `ux0:data/MRB/shots` and `pull`. |
-| `perf`, `do "<chain>"` | vitacompanion's `perf`, or any command chain, for example `do "press cross; wait 100ms; release cross"`. `press` also takes `left-stick`/`right-stick <x> <y>` (0-255) and `front-touch`/`rear-touch <slot> <x> <y>` (front: x 0-1919, y 0-1087), released with `release front-touch <slot>`; `help` lists the commands. |
+For multi-command manual sessions, wrap them in `tools/downgrade/lock.py run vita-device`:
 
-`sync` keeps a record of what it sent in `work/vita/synced-<title>.json`: each file's CRC-32 and size, tied to the console's address.
-A recorded file only counts as present while the console still lists it at the recorded size.
-`install` writes the record from the VPK's zip directory, so a `sync` straight after an install sends nothing.
-If another checkout or tool changed the app's files without changing their sizes, delete the record and the next `sync` sends everything.
-
-## The lock
-
-The console is shared by every port on this PC.
-They coordinate through one lock file, `~/.t3/vita-device.lock`, which `VITA_DEVICE_LOCK` overrides.
-Its first line is `<holder>: <purpose> HH:MM`.
-A job adds a line `pid <pid> <start time>` for the process that holds it.
-A person at the console holds it as `user: <purpose>`.
-
-Every `vita.py` command that talks to the console takes this lock as `mrb: <command> (vita.py <pid>)` and holds it until the command ends.
-If someone else holds it, `vita.py` prints who and waits up to `--lock-wait` seconds (600 by default), then stops with exit code 75.
-It releases the lock on every exit, including errors, Ctrl+C and Ctrl+Break.
-If the process is killed outright, the pid line marks the lock as stale, and the next taker removes it.
-A lock with no pid line, such as a person's or a shell script's, is never removed by anyone but its holder.
-`crashes --dump` needs no console and takes no lock.
-
-To hold the console across several commands, run them inside one `lock.py run`; the `vita.py` commands inside use that lock:
-
-```bash
-uv run tools/lock.py run vita-device "mrb: level0 test" --wait 600 -- \
-    bash -c "uv run tools/vita.py sync && uv run tools/vita.py launch && sleep 60 && uv run tools/vita.py log"
-uv run tools/lock.py status
+```powershell
+uv run tools/downgrade/lock.py run vita-device "mrb: test" --wait 600 -- <command>
+uv run tools/downgrade/lock.py status
 ```
 
-`lock.py` is rubinite-vita's, the newest of the ports' versions.
-It reads and writes the same file in the same format as the others (butcher-vita, huntdown-vita, t2d-no-fate-vita, ...), and judges staleness by the same rule: the pid line's process is gone, or has another start time.
-It publishes the lock by renaming a complete file into place, which fails when the lock exists, just as the older ports' `O_EXCL` create does.
-Its takers also queue in arrival order in `~/.t3/vita-device-151.lock.queue` (the lock file's name plus `.queue`), and it never clears a `user` lock.
-The build locks, `vita-build` and `pc-build`, are this repository's own, in the main checkout's `work/`, which every worktree shares (docs/workflow.md).
+The build locks (`vita-build`, `pc-build`) live in each checkout's `work/` folder; `vita-device` is global (`VITA_DEVICE_LOCK`).
 
 ## Working with the console
 

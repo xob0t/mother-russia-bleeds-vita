@@ -38,11 +38,14 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'downgrade'))  # tools/downgrade/
 
+import common
 import sheet
-from pipeline import textures
-from pipeline.common import RIP, WORK
+import texture_rules as textures
+
+WORK = common.WORK
+RIP = WORK / f'rip-{common.TARGET}'
 
 BEFORE = 4  # textures.PAINTED_VERSION of the in-place sheets
 SPRITE = re.compile(r'^    - serializedVersion: 2\n      name: (.*)\n((?:      .*\n|        .*\n)*)', re.MULTILINE)
