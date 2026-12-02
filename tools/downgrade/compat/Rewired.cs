@@ -20,29 +20,42 @@ namespace MrbCompat
     {
         const int VitaAxes = 8;
 
-        static bool? trimmed;
+        static int trimState;  // 0 unset, 1 off, 2 on
         static string[] names;
-        static int namesFrame;
+        static int slotMask;
+        static int namesFrame = -1000;
+        static int pollTicks;
 
         public static bool Trimmed()
         {
-            if (trimmed == null) trimmed = MrbCompat.Platform.Vita && MrbCompat.Platform.Value("-mrb-rewired") != "game";
-            return trimmed.Value;
+            if (trimState == 0) trimState = (MrbCompat.Platform.Vita && MrbCompat.Platform.Value("-mrb-rewired") != "game") ? 2 : 1;
+            return trimState == 2;
+        }
+
+        static void RefreshSlots(int frame)
+        {
+            string[] now = Input.GetJoystickNames();
+            if (names == null || !now.SequenceEqual(names))
+                Debug.Log("MRB_REWIRED joystick slots: " + string.Join(", ", now.Select((n, i) => (i + 1) + "=\"" + n + "\"").ToArray()));
+            names = now;
+            int mask = 0;
+            for (int i = 0; i < now.Length && i < 31; i++)
+                if (!string.IsNullOrEmpty(now[i])) mask |= 1 << i;
+            slotMask = mask;
+            namesFrame = frame;
+            pollTicks = 0;
         }
 
         // joystick: Rewired's 1-based Unity slot; axis: 0-based.
+        // Called ~539 times/frame when Rewired polls: uses PerfCrowdAnim.Frame + bitmask to avoid 539 Time.frameCount icalls/frame.
         public static bool Polled(int joystick, int axis)
         {
-            if (!Trimmed()) return true;
-            if (names == null || Time.frameCount - namesFrame >= 120)
-            {
-                string[] now = Input.GetJoystickNames();
-                if (names == null || !now.SequenceEqual(names))
-                    Debug.Log("MRB_REWIRED joystick slots: " + string.Join(", ", now.Select((n, i) => (i + 1) + "=\"" + n + "\"").ToArray()));
-                names = now;
-                namesFrame = Time.frameCount;
-            }
-            return axis < VitaAxes && joystick >= 1 && joystick <= names.Length && !string.IsNullOrEmpty(names[joystick - 1]);
+            if (trimState == 0 && !Trimmed()) return true;
+            if (trimState != 2) return true;
+            int frame = PerfCrowdAnim.Frame;
+            if (names == null || frame - namesFrame >= 120 || ++pollTicks >= 64000) RefreshSlots(frame);
+            int bit = joystick - 1;
+            return (uint)axis < VitaAxes && (uint)bit < 31 && (slotMask & (1 << bit)) != 0;
         }
     }
 

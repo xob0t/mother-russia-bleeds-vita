@@ -43,6 +43,11 @@ namespace MrbCompat
         const long MaxBytes = 12L << 20;
         static bool on;
         static readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>();
+        static Camera sigCam;
+        static int sigScanFrame = -1000;
+        static MonoBehaviour[] sigEffects = new MonoBehaviour[0];
+        static int[] sigHashes = new int[0];
+        static int sigCount;
         static readonly HashSet<int> learnedSets = new HashSet<int>();
         static long bytes;
         static int signature, setFrames, viewKey, readFirst;
@@ -104,10 +109,16 @@ namespace MrbCompat
         }
 
         // PerfGpu.LateUpdate, once a frame.
+        static int tickCount;
+
         internal static void Tick(float now)
         {
             if (!on) return;
-            Camera main = PerfCache.MainCamera();
+            tickCount++;
+            // Check camera effects and touch pooled RTs on alternate frames (Unity's temp RT pool keeps unused RTs for
+            // several frames, and image effect bursts last >= 0.3 s, so alternating frames keeps them warm at half cost).
+            bool even = (tickCount & 1) == 0;
+            Camera main = (even || readFirst != 0) ? PerfCache.MainCamera() : null;
             if (main != null)
             {
                 int view = (main.pixelWidth * 4099 + main.pixelHeight) * 31 + Screen.width * 4099 + Screen.height;
@@ -116,28 +127,31 @@ namespace MrbCompat
                     if (viewKey != 0 && (kept.Count > 0 || learnedSets.Count > 0)) Forget(main);
                     viewKey = view;
                 }
-                int set = Signature(main);
-                if (set != signature)
+                if (kept.Count < MaxKept && (learnedSets.Count < MaxSets || readFirst != 0))
                 {
-                    signature = set;
-                    setFrames = 0;
-                }
-                else if (setFrames < 1000) setFrames++;
-                // A new set is read on its first frame and counts as learned at once (a set that lasts one frame is read
-                // once, not at each return), and read again on its second frame.
-                if (set != 0 && kept.Count < MaxKept &&
-                    ((setFrames == 1 && learnedSets.Count < MaxSets && !learnedSets.Contains(set)) || (setFrames == 2 && readFirst == set)))
-                {
-                    if (setFrames == 1)
+                    int set = Signature(main);
+                    if (set != signature)
                     {
-                        learnedSets.Add(set);
-                        readFirst = set;
+                        signature = set;
+                        setFrames = 0;
                     }
-                    else readFirst = 0;
-                    Learn(set);
+                    else if (setFrames < 1000) setFrames++;
+                    // A new set is read on its first frame and counts as learned at once (a set that lasts one frame is read
+                    // once, not at each return), and read again on its second frame.
+                    if (set != 0 &&
+                        ((setFrames == 1 && learnedSets.Count < MaxSets && !learnedSets.Contains(set)) || (setFrames == 2 && readFirst == set)))
+                    {
+                        if (setFrames == 1)
+                        {
+                            learnedSets.Add(set);
+                            readFirst = set;
+                        }
+                        else readFirst = 0;
+                        Learn(set);
+                    }
                 }
             }
-            if (kept.Count == 0 || !Holding(now)) return;
+            if (kept.Count == 0 || !even || !Holding(now)) return;
             int created = 0;
             long start = 0;
             try
@@ -203,20 +217,48 @@ namespace MrbCompat
             kept.Clear();
             learnedSets.Clear();
             bytes = 0;
+            signature = 0;
+            setFrames = 0;
+            readFirst = 0;
         }
 
-        // The main camera's enabled behaviours with OnRenderImage, as one number (0: none); no allocation.
+        // The main camera's enabled behaviours with OnRenderImage, as one number (0: none); caches the camera's
+        // image-effect components and refreshes every 60 frames (or on camera change) instead of GetComponents every frame.
         static int Signature(Camera main)
         {
-            main.GetComponents(behaviours);
-            int set = 0;
-            foreach (MonoBehaviour b in behaviours)
-                if (b != null && b.enabled && PerfGpuProbe.IsEffect(b.GetType()))
+            int frame = Time.frameCount;
+            if (!ReferenceEquals(main, sigCam) || frame - sigScanFrame >= 60)
+            {
+                sigCam = main;
+                sigScanFrame = frame;
+                behaviours.Clear();
+                main.GetComponents(behaviours);
+                int n = 0;
+                if (sigEffects.Length < behaviours.Count)
                 {
-                    int h = b.GetType().GetHashCode() * -1640531535;
-                    set += (h ^ (h >> 15)) | 1;
+                    sigEffects = new MonoBehaviour[behaviours.Count];
+                    sigHashes = new int[behaviours.Count];
                 }
-            behaviours.Clear();
+                for (int i = 0; i < behaviours.Count; i++)
+                {
+                    MonoBehaviour b = behaviours[i];
+                    if (b == null) continue;
+                    Type t = b.GetType();
+                    if (!PerfGpuProbe.IsEffect(t)) continue;
+                    int h = t.GetHashCode() * -1640531535;
+                    sigEffects[n] = b;
+                    sigHashes[n] = (h ^ (h >> 15)) | 1;
+                    n++;
+                }
+                sigCount = n;
+                behaviours.Clear();
+            }
+            int set = 0;
+            for (int i = 0; i < sigCount; i++)
+            {
+                MonoBehaviour b = sigEffects[i];
+                if (b != null && b.enabled) set += sigHashes[i];
+            }
             return set;
         }
 

@@ -69,6 +69,10 @@ namespace MrbCompat
             if ((object)animator == (object)mruAnim) mruAnim = null;
         }
 
+        // Keep cached values across throttled Character.LateUpdate gaps (2, 4, or 6 frames); only auto-clear
+        // if an Animator hasn't been written for > 12 frames (e.g. disabled/reactivated outside Rebind).
+        const int StaleGap = 12;
+
         static Slot SlotFor(Animator animator)
         {
             int frame = Frame;
@@ -76,7 +80,7 @@ namespace MrbCompat
             if ((object)animator == (object)mruAnim && mruSlot != null)
             {
                 s = mruSlot;
-                if (frame - s.LastFrame > 1) s.Clear(frame);
+                if (frame - s.LastFrame > StaleGap) s.Clear(frame);
                 else s.LastFrame = frame;
                 return s;
             }
@@ -87,7 +91,7 @@ namespace MrbCompat
                 s = new Slot { Id = id, LastFrame = frame };
                 slots[id] = s;
             }
-            else if (frame - s.LastFrame > 1)
+            else if (frame - s.LastFrame > StaleGap)
             {
                 s.Clear(frame);
             }
@@ -225,6 +229,12 @@ namespace MrbCompat
         {
             Invalidate(animator);
             animator.Rebind();
+        }
+
+        public static void SetController(Animator animator, RuntimeAnimatorController controller)
+        {
+            Invalidate(animator);
+            animator.runtimeAnimatorController = controller;
         }
 
         public static void SetTrigger(Animator animator, string name, int site)

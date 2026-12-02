@@ -325,6 +325,9 @@ namespace MrbCompat
         static readonly RaycastHit2D[] emptyHits = new RaycastHit2D[0];
         static readonly RaycastHit2D[] scratchHits = new RaycastHit2D[24];
         static readonly RaycastHit2D[][] hitPools = new RaycastHit2D[24][];
+        static readonly Collider2D[] emptyCols = new Collider2D[0];
+        static readonly Collider2D[] scratchCols = new Collider2D[32];
+        static readonly Collider2D[][] colPools = new Collider2D[32][];
 
         // Zero-alloc LinecastAll replacement for Enemy.DetectTarget (consumed synchronously before returning).
         public static RaycastHit2D[] LinecastAll(Vector2 start, Vector2 end, int layerMask)
@@ -335,6 +338,18 @@ namespace MrbCompat
             RaycastHit2D[] pool = hitPools[n];
             if (pool == null) pool = hitPools[n] = new RaycastHit2D[n];
             System.Array.Copy(scratchHits, pool, n);
+            return pool;
+        }
+
+        // Zero-alloc OverlapAreaAll replacement for Enemy.DetectCloseEnemies / DetectSquad (consumed synchronously).
+        public static Collider2D[] OverlapAreaAll(Vector2 pointA, Vector2 pointB, int layerMask)
+        {
+            int n = Physics2D.OverlapAreaNonAlloc(pointA, pointB, scratchCols, layerMask);
+            if (n <= 0) return emptyCols;
+            if (n >= scratchCols.Length) return Physics2D.OverlapAreaAll(pointA, pointB, layerMask);
+            Collider2D[] pool = colPools[n];
+            if (pool == null) pool = colPools[n] = new Collider2D[n];
+            System.Array.Copy(scratchCols, pool, n);
             return pool;
         }
 

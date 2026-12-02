@@ -52,11 +52,11 @@ namespace MrbCompat
                     Stop();
                     return;
                 }
-                Camera camera = Camera.main;
+                Camera camera = PerfCache.MainCamera();
                 if (camera == null || (camera.targetTexture != null && camera.targetTexture != texture))
                 {
                     // No main camera, or one the game itself renders to a texture: leave it.
-                    if (presenter != null) presenter.cam.enabled = false;
+                    if (presenter != null && presenter.cam.enabled) presenter.cam.enabled = false;
                     return;
                 }
                 if (camera != main)
@@ -66,9 +66,10 @@ namespace MrbCompat
                     gameRect = camera.rect;
                 }
                 // CameraZoom.Start sets the rect after the scene loads; take the game's latest as the area to present to.
-                if (camera.rect != new Rect(0f, 0f, 1f, 1f))
+                Rect camRect = camera.rect;
+                if (camRect.x != 0f || camRect.y != 0f || camRect.width != 1f || camRect.height != 1f)
                 {
-                    gameRect = camera.rect;
+                    gameRect = camRect;
                     camera.rect = new Rect(0f, 0f, 1f, 1f);
                 }
                 int width, height;
@@ -95,13 +96,18 @@ namespace MrbCompat
                     // 24-bit depth gives a stencil buffer too (the game's Sprites/Stencil Mask shaders).
                     texture = new RenderTexture(width, height, 24, RenderTextureFormat.Default);
                     texture.name = "MrbGameView";
+                    texture.filterMode = filter;
                     texture.Create();
+                    described = width + "x" + height + " " + filter;
                     Debug.Log("MRB_GPU res " + width + "x" + height + " (screen " + Screen.width + "x" + Screen.height + ", game rect " + gameRect + ") " + filter);
                 }
-                texture.filterMode = filter;
+                else if (texture.filterMode != filter)
+                {
+                    texture.filterMode = filter;
+                    described = width + "x" + height + " " + filter;
+                }
                 if (camera.targetTexture != texture) camera.targetTexture = texture;
                 ScaleCanvases(camera, (float)width / (Screen.width * gameRect.width));
-                described = width + "x" + height + " " + filter;
                 Presenter().Show(camera.depth);
             }
             catch (Exception exception)
@@ -255,7 +261,7 @@ namespace MrbCompat
 
         static void Stop()
         {
-            if (texture == null && presenter == null) return;
+            if (texture == null && main == null && (presenter == null || !presenter.cam.enabled)) return;
             Release(main);
             main = null;
             if (presenter != null) presenter.cam.enabled = false;
@@ -294,12 +300,18 @@ namespace MrbCompat
         }
 
         Camera cam;
+        float shownDepth = float.NaN;
 
         void Show(float mainDepth)
         {
             // Right after the main camera, before any other camera that draws over the screen.
-            cam.depth = mainDepth + 0.01f;
-            cam.enabled = true;
+            float targetDepth = mainDepth + 0.01f;
+            if (shownDepth != targetDepth)
+            {
+                shownDepth = targetDepth;
+                cam.depth = targetDepth;
+            }
+            if (!cam.enabled) cam.enabled = true;
         }
 
         void OnPostRender()

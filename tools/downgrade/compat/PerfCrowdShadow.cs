@@ -99,7 +99,7 @@ namespace MrbCompat
         }
 
         // ShadowMaker.Animate: true skips it (hidden).
-        public static bool Animate(Component self, SpriteRenderer renderer, SpriteRenderer reflection, int type, ref int hidden)
+        public static bool Animate(Component self, SpriteRenderer renderer, SpriteRenderer reflection, int type, ref int hidden, ref object cache)
         {
             if (type != Character || reflection != null || renderer == null) return false;
             if (hiding && hideAt > 0)
@@ -110,8 +110,10 @@ namespace MrbCompat
                     hidden = 1;
                     Hidden++;
                 }
+                cache = null;
                 return true;
             }
+            if (hidden != 0) cache = null;
             hidden = 0;  // the game's Animate runs now and sets everything
             return false;
         }
@@ -131,6 +133,66 @@ namespace MrbCompat
                 return true;
             }
             return hidden != 0;
+        }
+
+        sealed class ShadowCache
+        {
+            public Sprite Sprite;
+            public SpriteRenderer Reflection;
+            public int Type, DirX;
+            public float Dist, RotX, RotY, RotZ, RotW, ScaleX, ScaleY;
+        }
+
+        // Fast-path for ShadowMaker.Animate (gated by PerfCrowdGate.Xf): skips flipX, Math.Round, Euler x2,
+        // localPosition/localRotation/localScale writes when transform inputs are unchanged (99% of grounded frames).
+        public static bool FastAnimate(SpriteRenderer renderer, SpriteRenderer reflection, int type, Sprite sprite,
+            float distance, int dirX, Quaternion rotation, Vector3 parentScale, ref object cache)
+        {
+            if (type == 0 || renderer == null) return true;
+            ShadowCache c = cache as ShadowCache;
+            if (c != null && ReferenceEquals(c.Reflection, reflection) && c.Type == type &&
+                c.Dist == distance && c.DirX == dirX &&
+                c.RotX == rotation.x && c.RotY == rotation.y && c.RotZ == rotation.z && c.RotW == rotation.w &&
+                (type != 2 || (c.ScaleX == parentScale.x && c.ScaleY == parentScale.y)))
+            {
+                if (!ReferenceEquals(c.Sprite, sprite))
+                {
+                    c.Sprite = sprite;
+                    renderer.sprite = sprite;
+                    if (reflection != null) reflection.sprite = sprite;
+                }
+                return true;
+            }
+            if (c == null) cache = c = new ShadowCache();
+            c.Sprite = sprite;
+            c.Reflection = reflection;
+            c.Type = type;
+            c.Dist = distance;
+            c.DirX = dirX;
+            c.RotX = rotation.x;
+            c.RotY = rotation.y;
+            c.RotZ = rotation.z;
+            c.RotW = rotation.w;
+            c.ScaleX = parentScale.x;
+            c.ScaleY = parentScale.y;
+            return false;
+        }
+
+        // Syncs ShadowMaker.MrbSprite with FastAnimate's cache and avoids redundant native sprite reads/writes.
+        public static void SetSprite(SpriteRenderer renderer, SpriteRenderer reflection, Sprite sprite, ref object cache)
+        {
+            ShadowCache c = cache as ShadowCache;
+            if (PerfCrowdGate.Xf && c != null && ReferenceEquals(c.Reflection, reflection))
+            {
+                if (ReferenceEquals(c.Sprite, sprite)) return;
+                c.Sprite = sprite;
+                if (renderer != null) renderer.sprite = sprite;
+                if (reflection != null) reflection.sprite = sprite;
+                return;
+            }
+            if (c != null) c.Sprite = sprite;
+            if (renderer != null) PerfCrowdXf.SetSprite(renderer, sprite);
+            if (reflection != null) PerfCrowdXf.SetSprite(reflection, sprite);
         }
     }
 }

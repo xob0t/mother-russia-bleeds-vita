@@ -270,11 +270,16 @@ namespace MrbCompat
             finally { PerfCost.Stop(costUpdate, costStart); }
         }
 
+        int lastSceneHandle;
         string lastScene = "";
 
         void CheckScene()
         {
-            string now = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+            UnityEngine.SceneManagement.Scene active = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            int handle = active.GetHashCode();
+            if (handle == lastSceneHandle && lastScene.Length > 0) return;
+            lastSceneHandle = handle;
+            string now = active.name;
             if (now == lastScene) return;
             lastScene = now;
             PerfPhysicsCrowd.SceneChanged();

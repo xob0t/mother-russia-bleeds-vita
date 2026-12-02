@@ -14,7 +14,7 @@ namespace MrbCompat
         static int decorEvery = -1;
         static float lastCamX = float.NegativeInfinity, lastCamSize = -1f;
         static int lastRunFrame = -1000;
-        static string lastScene;
+        static int lastSceneHandle;
 
         public static bool SkipDecors()
         {
@@ -26,10 +26,10 @@ namespace MrbCompat
             }
             if (decorEvery <= 1) return false;
             int frame = Time.frameCount;
-            string scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
-            if (scene != lastScene)
+            int handle = UnityEngine.SceneManagement.SceneManager.GetActiveScene().GetHashCode();
+            if (handle != lastSceneHandle)
             {
-                lastScene = scene;
+                lastSceneHandle = handle;
                 lastCamX = float.NegativeInfinity;
                 lastCamSize = -1f;
                 lastRunFrame = frame;

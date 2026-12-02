@@ -92,7 +92,10 @@ namespace MrbCompat
         static readonly Color BloodIdle = new Color(0.2647059f, 0.048659172f, 0.048659172f, 1f);
         static readonly Color BloodBright = new Color(1f, 0f, 0f, 1f);
         static bool scoreDirect;
-        string lastScene;
+        int lastSceneHandle;
+        string lastScene = "";
+        float sceneAt;
+        readonly HashSet<int> nonUiAnimators = new HashSet<int>();
         float next;
         string lastLine;
 
@@ -543,10 +546,14 @@ namespace MrbCompat
         void UpdateTimed()
         {
             Live();
-            string activeScene = SceneManager.GetActiveScene().name;
-            if (activeScene != lastScene)
+            Scene active = SceneManager.GetActiveScene();
+            int handle = active.GetHashCode();
+            if (handle != lastSceneHandle)
             {
-                lastScene = activeScene;
+                lastSceneHandle = handle;
+                lastScene = active.name;
+                sceneAt = Time.unscaledTime;
+                nonUiAnimators.Clear();
                 idleSettled.Clear();
                 idleHeld.Clear();
                 lastBools.Clear();
@@ -558,6 +565,7 @@ namespace MrbCompat
                 bloodDrivers.Clear();
                 bloodDriverList.Clear();
             }
+            string activeScene = lastScene;
             if (activeScene == "Menu") return;
             SyncCinematicCanvases();
             if (scoreDriverList.Count > 0) UpdateScoreDrivers();
@@ -580,18 +588,25 @@ namespace MrbCompat
                         a.Update(dt);
                 }
             }
-            if (Time.unscaledTime < next) return;
-            next = Time.unscaledTime + 0.25f;
+            float nowUi = Time.unscaledTime;
+            if (nowUi < next) return;
+            next = nowUi + (nowUi - sceneAt > 2f ? 0.5f : 0.25f);
             animators.Clear();
             long scan = PerfCost.Start();
             if (PerfFind.Enabled)
             {
-                // the registry holds inactive ones too; FindObjectsOfType gave only those on active GameObjects
+                // the registry holds inactive ones too; FindObjectsOfType gave only those on active GameObjects.
+                // Cache non-RectTransform (world/character) animators by instance id: a Transform never becomes a RectTransform.
                 List<Component> all = (animatorFind ?? (animatorFind = new PerfFind(typeof(Animator)))).All();
+                if (nonUiAnimators.Count > 2048) nonUiAnimators.Clear();
                 for (int i = 0; i < all.Count; i++)
                 {
                     Animator a = all[i] as Animator;
-                    if (a != null && a.gameObject.activeInHierarchy && a.transform is RectTransform && a.GetComponentInParent<Canvas>() != null) animators.Add(a);
+                    if (a == null) continue;
+                    int id = a.GetInstanceID();
+                    if (nonUiAnimators.Contains(id)) continue;
+                    if (!(a.transform is RectTransform)) { nonUiAnimators.Add(id); continue; }
+                    if (a.gameObject.activeInHierarchy && a.GetComponentInParent<Canvas>() != null) animators.Add(a);
                 }
             }
             else
@@ -848,7 +863,8 @@ namespace MrbCompat
             if (Time.unscaledTime >= nextOverlay) Letterbox();
             if (!overlay && overlaid.Count == 0) return;
             if (Time.unscaledTime < nextOverlay) return;
-            nextOverlay = Time.unscaledTime + 0.25f;
+            float nowOv = Time.unscaledTime;
+            nextOverlay = nowOv + (nowOv - sceneAt > 2f ? 0.5f : 0.25f);
             if (!overlay)
             {
                 foreach (Canvas c in overlaid.Values)

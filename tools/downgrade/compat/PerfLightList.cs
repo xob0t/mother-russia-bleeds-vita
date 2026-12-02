@@ -66,6 +66,8 @@ namespace MrbCompat
             public float[] written;  // the values last set (vals' layout), null before the first write
             public readonly List<Candidate> reach = new List<Candidate>();  // lazy: every light that scored over the floor then
             public bool stale;  // -mrb-list-slice: lights that reach it moved since its last ranking
+            public Vector3 origin;
+            public bool hasOrigin;
         }
 
         static readonly List<Candidate> candidates = new List<Candidate>();
@@ -932,6 +934,14 @@ namespace MrbCompat
             return false;
         }
 
+        static bool BoundsChanged(Bounds a, Bounds b)
+        {
+            Vector3 dc = a.center - b.center;
+            if (dc.x * dc.x + dc.y * dc.y + dc.z * dc.z > 0.0064f) return true;  // > 0.08 u movement
+            Vector3 de = a.extents - b.extents;
+            return de.x * de.x + de.y * de.y + de.z * de.z > 0.0225f;  // > 0.15 u animation frame resize
+        }
+
         static void UpdateLazy(float now, int perSprite, float floor, float relative, float valuesHz)
         {
             sliceFrame++;
@@ -951,8 +961,7 @@ namespace MrbCompat
                 }
                 Bounds bounds = renderer.bounds;
                 int layer = target.gameObject.layer;
-                bool full = target.count < 0 || !target.visible || setChanged || layer != target.layer || !Same(target.bounds.center, bounds.center) ||
-                            !Same(target.bounds.extents, bounds.extents);
+                bool full = target.count < 0 || !target.visible || setChanged || layer != target.layer || BoundsChanged(target.bounds, bounds);
                 bool rank = full;
                 target.visible = true;
                 // -mrb-list-slice: off its turn, a sprite already stale needs no checks; on its turn a stale one is ranked
@@ -1181,7 +1190,19 @@ namespace MrbCompat
                     vals[b + 8 * 4 + lane] = emptyK;
                 }
             }
-            Vector3 origin = lazy ? target.transform.position : target.renderer.transform.position;
+            Vector3 pos = lazy ? target.transform.position : target.renderer.transform.position;
+            Vector3 origin;
+            if (lazy && target.hasOrigin)
+            {
+                Vector3 d = pos - target.origin;
+                if (d.x * d.x + d.y * d.y + d.z * d.z <= 0.25f) origin = target.origin;
+                else origin = target.origin = pos;
+            }
+            else
+            {
+                origin = pos;
+                if (lazy) { target.origin = pos; target.hasOrigin = true; }
+            }
             for (int j = 0; j < found; j++) order[j] = j;
             if (Skip && found > 1)
             {

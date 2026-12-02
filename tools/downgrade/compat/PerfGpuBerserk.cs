@@ -73,7 +73,7 @@ namespace MrbCompat
         }
 
         static readonly Dictionary<int, Taken> cameras = new Dictionary<int, Taken>();
-        static bool wasActive;
+        static bool wasActive, anyEngaged;
 
         internal static void Apply(PerfGpu.Settings settings)
         {
@@ -311,6 +311,7 @@ namespace MrbCompat
                 {
                     // A Berserk's take-over starts: the settings that stay the same through it.
                     t.engaged = true;
+                    anyEngaged = true;
                     int quality = Convert.ToInt32(lensQuality.GetValue(t.lens));
                     t.samples = Mathf.Max(1, quality == 13 ? (int)lensSamples.GetValue(t.lens) : quality);
                     t.cubic = (float)lensCubic.GetValue(t.lens);
@@ -413,6 +414,7 @@ namespace MrbCompat
 
         internal static void FrameEnd()
         {
+            if (!wasActive && !anyEngaged) return;
             bool any = false;
             foreach (Taken t in cameras.Values)
             {
@@ -420,6 +422,7 @@ namespace MrbCompat
                 if (on) any = true;
                 else t.engaged = false;  // the next Berserk reads its settings again
             }
+            if (!any) anyEngaged = false;
             if (wasActive && (!any || mode == "game"))
             {
                 wasActive = false;

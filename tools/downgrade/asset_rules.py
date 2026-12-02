@@ -154,6 +154,8 @@ PLATFORM_SETTING_RULES = {
 BATCHING = '  m_BuildTargetBatching:\n  - m_BuildTarget: PSP2\n    m_StaticBatching: 1\n    m_DynamicBatching: 1\n'
 PER_PLATFORM_QUALITY = re.compile(r'^  m_PerPlatformDefaultQuality:\n((?:    .*\n)*)', re.MULTILINE)
 ASSET_TO_PREFAB = re.compile(r'^  m_AssetToPrefab:\n((?:    .*\n)*)', re.MULTILINE)
+INPUT_AXIS_BLOCK = re.compile(r'^  - serializedVersion: \d+\n    m_Name: ([^\n]+)\n(?:    .*\n)*', re.MULTILINE)
+VITA_JOY_AXIS = re.compile(r'^Joy([1-4])Axis([1-8])$')
 
 
 def settings_overlay(exported: Path, platform: str):
@@ -186,6 +188,29 @@ def settings_overlay(exported: Path, platform: str):
         sys.exit(f'{q_rel}: {count} PSP2 entries in m_PerPlatformDefaultQuality')
     log(f"Quality: PSP2 default quality level set to Standalone's ({standalone})")
     overlay[q_rel] = (q_text[: block.start(1)] + new_block + q_text[block.end(1) :]).encode('utf-8')
+
+    # InputManager.asset: Rewired defines 389 axes (11 joysticks x 29 axes + Joy9..11 buttons + 10 mouse axes/buttons).
+    # Unity's EarlyUpdate.UpdateInputManager updates every axis each frame (0.36 ms on Vita) and Input.GetAxisRaw scans
+    # all axes linearly by name (0.17 ms). On Vita/PSTV only 4 joysticks x 8 axes (Joy1Axis1..Joy4Axis8) are ever polled
+    # (RewiredInput.Polled + SkipUnityMouse + PerfInput); dropping the other 357 axes trims the manager 12x.
+    if platform == 'vita':
+        in_rel = Path('ProjectSettings') / 'InputManager.asset'
+        in_text = (exported / in_rel).read_text(encoding='utf-8')
+        kept = [0]
+        dropped = [0]
+
+        def keep_vita_axis(m):
+            if VITA_JOY_AXIS.match(m.group(1).strip()):
+                kept[0] += 1
+                return m.group(0)
+            dropped[0] += 1
+            return ''
+
+        trimmed = INPUT_AXIS_BLOCK.sub(keep_vita_axis, in_text)
+        if kept[0] != 32:
+            sys.exit(f'{in_rel}: expected 32 Vita joystick axes (Joy1..4Axis1..8), found {kept[0]}')
+        log(f'InputManager: kept {kept[0]} Vita axes, dropped {dropped[0]} unused Rewired/mouse axes')
+        overlay[in_rel] = trimmed.encode('utf-8')
     return overlay
 
 
