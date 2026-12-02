@@ -348,6 +348,14 @@ namespace MrbCompat
             a.Play(stateName);
         }
 
+        // Returns true if Animator is initialized or owned by ScoreDriver (whose Animator is kept disabled).
+        public static bool IsInitializedOrDriven(Animator a)
+        {
+            if ((object)a == null) return false;
+            if (a.isInitialized) return true;
+            return instance != null && instance.scoreDrivers.ContainsKey(a.GetInstanceID());
+        }
+
         public static void Rebind(Animator a)
         {
             if ((object)a == null) return;

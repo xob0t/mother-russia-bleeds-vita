@@ -33,10 +33,9 @@ partial class DowngradeAssemblies
         return count;
     }
 
-    // PerfParticles: ParticleCheck.LateUpdate (the blood particles' placement) starts with
-    //   if (PerfParticles.Skip(this, this.particle_system)) return;
-    // and right before InitializeIfNeeded() delegates to PerfParticles.RunLateUpdate(...) which hoists
-    // maxParticles/camPos/layerMasks and skips SetParticles when no particle changed.
+    // PerfParticles: ParticleCheck.LateUpdate (the blood particles' placement) delegates right before
+    // InitializeIfNeeded() to PerfParticles.RunLateUpdate(...), which keeps raycast_timer / limit_y_top at exact
+    // frame cadence, throttles the GetParticles copy loop, and skips SetParticles when no particle changed.
     static int HookParticleCheck(ModuleDefinition module)
     {
         TypeDefinition check = GameType(module, "ParticleCheck");
@@ -75,9 +74,6 @@ partial class DowngradeAssemblies
                              Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, check.Fields.Single(f => f.Name == "wall_hit")),
                              Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfParticles", "RunLateUpdate")),
                              Instruction.Create(OpCodes.Brtrue, ret));
-        ReturnAtStartIf(late, OpCodes.Brtrue,
-                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, system),
-                        Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfParticles", "Skip")));
         Count("perf ParticleCheck.LateUpdate", 1);
         return 1;
     }
@@ -363,6 +359,7 @@ partial class DowngradeAssemblies
         MethodReference setTrigger = CompatMethod(module, "PerfUi", "SetTrigger");
         MethodReference play = CompatMethod(module, "PerfUi", "Play");
         MethodReference rebind = CompatMethod(module, "PerfUi", "Rebind");
+        MethodReference isInitOrDriven = CompatMethod(module, "PerfUi", "IsInitializedOrDriven");
 
         TypeDefinition playerGui = GameType(module, "PlayerGUI");
         if (playerGui != null)
@@ -434,6 +431,8 @@ partial class DowngradeAssemblies
                     target = play;
                 else if (owner == "PlayerScore" && called.Name == "Rebind" && called.Parameters.Count == 0)
                     target = rebind;
+                else if (owner == "PlayerScore" && called.Name == "get_isInitialized" && called.Parameters.Count == 0)
+                    target = isInitOrDriven;
                 if (target != null)
                 {
                     i.OpCode = OpCodes.Call;

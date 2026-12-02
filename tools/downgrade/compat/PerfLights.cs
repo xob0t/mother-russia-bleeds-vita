@@ -414,8 +414,9 @@ namespace MrbCompat
             }
             SetAltExtra("");
             nextAlt = 0f;
-            originals.Clear();
-            viewCulled.Clear();
+            // Restore surviving DontDestroyOnLoad lights (e.g. Player ActionPoint/Light) before clearing originals so
+            // view-culled masks never persist as 0 across scene transitions.
+            Restore();
             DiagLights.SceneChanged();
             PerfLightList.SceneChanged();
             Apply(settings, "scene");

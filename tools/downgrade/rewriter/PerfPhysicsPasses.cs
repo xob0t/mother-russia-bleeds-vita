@@ -590,7 +590,7 @@ partial class DowngradeAssemblies
                                         "ejected", "catched", "grab", "crushed", "jump" })
             t.IsFalse(name);
         foreach (string name in new[] { "grab_char_script", "catcher_script", "char_fatality" }) t.IsNull(name);
-        foreach (string name in new[] { "freeze_cooldown", "explosion_timer" }) t.IsZero(name);
+        foreach (string name in new[] { "freeze_cooldown", "explosion_timer", "berserk_time" }) t.IsZero(name);
         il.Emit(OpCodes.Ldsfld, manager.Fields.Single(f => f.Name == "scene_transition" && f.IsStatic)); il.Emit(OpCodes.Brtrue, t.Fail("scene_transition"));
         // Fast accept: NPC-vs-NPC rioter (target_script != null && target_script.char_name >= 4).
         FieldDefinition targetScript = t.Field("target_script");

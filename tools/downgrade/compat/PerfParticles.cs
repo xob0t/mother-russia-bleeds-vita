@@ -62,8 +62,9 @@ namespace MrbCompat
             return Decide(check, system);
         }
 
-        // Fast-path replacement for ParticleCheck.LateUpdate's particle loop: hoists invariant native reads
-        // (maxParticles, camera position, layer masks) and skips SetParticles when no particle changed.
+        // Fast-path replacement for ParticleCheck.LateUpdate: keeps raycast_timer and limit_y_top at exact frame
+        // cadence even while empty or throttled, then skips GetParticles/SetParticles when idle or on off-frames,
+        // and skips SetParticles when no particle changed.
         public static bool RunLateUpdate(Component check, ParticleSystem system, Camera mainCamera, Vector2 fightZone,
             float sceneLimit, float delta, ref ParticleSystem.Particle[] particles, ref float raycastTimer,
             ref float limitYTop, ref int nbHits, ref int oldCount, RaycastHit2D[] wallHit)
@@ -75,16 +76,6 @@ namespace MrbCompat
                 wallTopMask = 1 << LayerMask.NameToLayer("WallTop");
                 wallBottomMask = 1 << LayerMask.NameToLayer("WallBottom");
             }
-            int id = check.GetInstanceID();
-            State state;
-            if (!states.TryGetValue(id, out state))
-            {
-                if (states.Count > 512) states.Clear();
-                states[id] = state = new State();
-            }
-            int maxP = MaxParticles(state, system);
-            if (particles == null || particles.Length < maxP)
-                particles = new ParticleSystem.Particle[maxP];
             raycastTimer -= delta;
             if (raycastTimer <= 0f)
             {
@@ -95,6 +86,27 @@ namespace MrbCompat
                 nbHits = PerfCrowdWall.Linecast(new Vector2(v.x, v.y - 5f), new Vector2(v.x, v.y + 5f), wallHit, wallTopMask);
                 if (nbHits > 0) limitYTop = wallHit[0].point.y - 0.5f;
             }
+            bool skip = logEvery > 0f ? Counted(check, system, Decide(check, system)) : Decide(check, system);
+            if (skip)
+            {
+                if (nbHits == 0)
+                {
+                    Vector3 cp = mainCamera.transform.position;
+                    limitYTop = cp.y - sceneLimit;
+                    if (fightZone != Vector2.zero) limitYTop = fightZone.y - 0.9f;
+                }
+                return true;
+            }
+            int id = check.GetInstanceID();
+            State state;
+            if (!states.TryGetValue(id, out state))
+            {
+                if (states.Count > 512) states.Clear();
+                states[id] = state = new State();
+            }
+            int maxP = MaxParticles(state, system);
+            if (particles == null || particles.Length < maxP)
+                particles = new ParticleSystem.Particle[maxP];
             int num = system.GetParticles(particles);
             Vector3 camPos = mainCamera.transform.position;
             if (nbHits == 0)
