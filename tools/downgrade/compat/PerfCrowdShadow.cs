@@ -139,8 +139,17 @@ namespace MrbCompat
         {
             public Sprite Sprite;
             public SpriteRenderer Reflection;
-            public int Type, DirX;
+            public int Epoch, Type, DirX;
             public float Dist, RotX, RotY, RotZ, RotW, ScaleX, ScaleY;
+        }
+
+        static int xfEpoch = 1;
+
+        // Invalidates all ShadowMaker FastAnimate caches when -mrb-xf-same is toggled live so transforms
+        // modified while Xf was off are never skipped on re-enable.
+        public static void XfToggled()
+        {
+            xfEpoch++;
         }
 
         // Fast-path for ShadowMaker.Animate (gated by PerfCrowdGate.Xf): skips flipX, Math.Round, Euler x2,
@@ -150,7 +159,7 @@ namespace MrbCompat
         {
             if (type == 0 || renderer == null) return true;
             ShadowCache c = cache as ShadowCache;
-            if (c != null && ReferenceEquals(c.Reflection, reflection) && c.Type == type &&
+            if (c != null && c.Epoch == xfEpoch && ReferenceEquals(c.Reflection, reflection) && c.Type == type &&
                 c.Dist == distance && c.DirX == dirX &&
                 c.RotX == rotation.x && c.RotY == rotation.y && c.RotZ == rotation.z && c.RotW == rotation.w &&
                 (type != 2 || (c.ScaleX == parentScale.x && c.ScaleY == parentScale.y)))
@@ -164,6 +173,7 @@ namespace MrbCompat
                 return true;
             }
             if (c == null) cache = c = new ShadowCache();
+            c.Epoch = xfEpoch;
             c.Sprite = sprite;
             c.Reflection = reflection;
             c.Type = type;
@@ -182,7 +192,7 @@ namespace MrbCompat
         public static void SetSprite(SpriteRenderer renderer, SpriteRenderer reflection, Sprite sprite, ref object cache)
         {
             ShadowCache c = cache as ShadowCache;
-            if (PerfCrowdGate.Xf && c != null && ReferenceEquals(c.Reflection, reflection))
+            if (PerfCrowdGate.Xf && c != null && c.Epoch == xfEpoch && ReferenceEquals(c.Reflection, reflection))
             {
                 if (ReferenceEquals(c.Sprite, sprite)) return;
                 c.Sprite = sprite;
@@ -190,7 +200,7 @@ namespace MrbCompat
                 if (reflection != null) reflection.sprite = sprite;
                 return;
             }
-            if (c != null) c.Sprite = sprite;
+            if (c != null && c.Epoch == xfEpoch) c.Sprite = sprite;
             if (renderer != null) PerfCrowdXf.SetSprite(renderer, sprite);
             if (reflection != null) PerfCrowdXf.SetSprite(reflection, sprite);
         }

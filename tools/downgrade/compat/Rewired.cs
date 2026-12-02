@@ -19,6 +19,7 @@ namespace MrbCompat
     public static class RewiredInput
     {
         const int VitaAxes = 8;
+        const int VitaJoysticks = 4;
 
         static int trimState;  // 0 unset, 1 off, 2 on
         static string[] names;
@@ -30,6 +31,13 @@ namespace MrbCompat
         {
             if (trimState == 0) trimState = (MrbCompat.Platform.Vita && MrbCompat.Platform.Value("-mrb-rewired") != "game") ? 2 : 1;
             return trimState == 2;
+        }
+
+        // Vita's InputManager.asset trims mouse axes/buttons (asset_rules.py) and Vita has no mouse,
+        // so UnityUnifiedMouseSource must stay skipped on Vita even under -mrb-rewired game.
+        public static bool SkipMouse()
+        {
+            return MrbCompat.Platform.Vita || Trimmed();
         }
 
         static void RefreshSlots(int frame)
@@ -48,14 +56,16 @@ namespace MrbCompat
 
         // joystick: Rewired's 1-based Unity slot; axis: 0-based.
         // Called ~539 times/frame when Rewired polls: uses PerfCrowdAnim.Frame + bitmask to avoid 539 Time.frameCount icalls/frame.
+        // Under -mrb-rewired game on Vita, still bounds checks (joystick 1..4, axis 0..7) so deleted InputManager axes never throw.
         public static bool Polled(int joystick, int axis)
         {
-            if (trimState == 0 && !Trimmed()) return true;
-            if (trimState != 2) return true;
+            if (trimState == 0) Trimmed();
+            int bit = joystick - 1;
+            if (trimState != 2)
+                return !MrbCompat.Platform.Vita || ((uint)axis < VitaAxes && (uint)bit < VitaJoysticks);
             int frame = PerfCrowdAnim.Frame;
             if (names == null || frame - namesFrame >= 120 || ++pollTicks >= 64000) RefreshSlots(frame);
-            int bit = joystick - 1;
-            return (uint)axis < VitaAxes && (uint)bit < 31 && (slotMask & (1 << bit)) != 0;
+            return (uint)axis < VitaAxes && (uint)bit < VitaJoysticks && (slotMask & (1 << bit)) != 0;
         }
     }
 

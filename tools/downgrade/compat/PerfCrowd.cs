@@ -148,7 +148,9 @@ namespace MrbCompat
         static void Set(Settings s)
         {
             PerfCrowdGate.Anim = s.AnimHash == "on";
-            PerfCrowdGate.Xf = s.XfSame == "on";
+            bool nextXf = s.XfSame == "on";
+            if (nextXf != PerfCrowdGate.Xf) PerfCrowdShadow.XfToggled();
+            PerfCrowdGate.Xf = nextXf;
             PerfCrowdWeapon.Configure(s.WeaponRest);
             PerfCrowdCast.Configure(s.CastReuse);
             PerfCrowdWall.Configure(s.WallCast);

@@ -69,9 +69,23 @@ namespace MrbCompat
             if ((object)animator == (object)mruAnim) mruAnim = null;
         }
 
-        // Keep cached values across throttled Character.LateUpdate gaps (2, 4, or 6 frames); only auto-clear
-        // if an Animator hasn't been written for > 12 frames (e.g. disabled/reactivated outside Rebind).
-        const int StaleGap = 12;
+        // Keep cached values across consecutive frames only; PerfPhysicsCrowd.SkipLate calls KeepAlive(anim)
+        // on frames it intentionally throttles an active Character's LateUpdate, so deactivated/reactivated
+        // GameObjects (e.g. PlayerSelection avatars) always clear their cache after any unguarded frame gap.
+        public static void KeepAlive(Animator animator)
+        {
+            if (!PerfCrowdGate.Anim || (object)animator == null) return;
+            int frame = Frame;
+            Slot s;
+            if ((object)animator == (object)mruAnim && mruSlot != null)
+            {
+                s = mruSlot;
+                if (s.LastFrame == frame - 1) s.LastFrame = frame;
+                return;
+            }
+            if (slots.TryGetValue(animator.GetInstanceID(), out s) && s.LastFrame == frame - 1)
+                s.LastFrame = frame;
+        }
 
         static Slot SlotFor(Animator animator)
         {
@@ -80,7 +94,7 @@ namespace MrbCompat
             if ((object)animator == (object)mruAnim && mruSlot != null)
             {
                 s = mruSlot;
-                if (frame - s.LastFrame > StaleGap) s.Clear(frame);
+                if (frame - s.LastFrame > 1) s.Clear(frame);
                 else s.LastFrame = frame;
                 return s;
             }
@@ -91,7 +105,7 @@ namespace MrbCompat
                 s = new Slot { Id = id, LastFrame = frame };
                 slots[id] = s;
             }
-            else if (frame - s.LastFrame > StaleGap)
+            else if (frame - s.LastFrame > 1)
             {
                 s.Clear(frame);
             }

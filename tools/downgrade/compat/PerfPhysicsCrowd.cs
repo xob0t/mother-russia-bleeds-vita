@@ -242,6 +242,7 @@ namespace MrbCompat
                 return false;
             }
             lateSkipped++;
+            PerfCrowdAnim.KeepAlive(anim);
             return true;
         }
 
@@ -338,6 +339,7 @@ namespace MrbCompat
                 }
             }
             else late = 0;
+            if (skip) PerfCrowdAnim.KeepAlive(anim);
             if (anim == null)
             {
                 animState = 0;
