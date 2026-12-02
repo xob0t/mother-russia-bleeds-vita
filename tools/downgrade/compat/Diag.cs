@@ -47,6 +47,7 @@ namespace MrbCompat
             }
             Guard("PowerWatch", PowerWatch.Install);
             Guard("Clock", Clock.Install);
+            Guard("Trophies", Trophies.Install);
             Guard("Gc", Gc.Install);
             Guard("Phases", () => Phases.Install(args));
         }

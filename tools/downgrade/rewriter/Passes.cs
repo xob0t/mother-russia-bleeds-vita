@@ -185,6 +185,46 @@ partial class DowngradeAssemblies
         return count;
     }
 
+    // ---- trophies -----------------------------------------------------------------------------------------
+
+    // Route Toolbox.SetAchievement(AchievementType, bool) and Toolbox.CheckAchievements(Dictionary<AchievementType, bool>)
+    // to MrbCompat.TrophySync -> MrbCompat.Trophies.Unlock so unlocks during play and achievements restored from
+    // Savegame.nekro unlock PS Vita trophies (deduplicated against the console's trophy database; no-op on Windows).
+    static int RouteAchievements(ModuleDefinition module)
+    {
+        TypeDefinition toolbox = GameType(module, "Toolbox");
+        if (toolbox == null) return 0;
+        int count = 0;
+
+        MethodDefinition setAch = toolbox.Methods.SingleOrDefault(m =>
+            m.Name == "SetAchievement" && m.HasBody && m.IsStatic && m.Parameters.Count >= 1 &&
+            m.Parameters[0].ParameterType.Name == "AchievementType");
+        if (setAch != null)
+        {
+            TypeReference achType = setAch.Parameters[0].ParameterType;
+            MethodReference unlock = CompatMethod(module, "TrophySync", "Unlock");
+            Prepend(setAch,
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Box, achType),
+                    Instruction.Create(OpCodes.Call, unlock));
+            count++;
+        }
+
+        MethodDefinition checkAch = toolbox.Methods.SingleOrDefault(m =>
+            m.Name == "CheckAchievements" && m.HasBody && !m.IsStatic && m.Parameters.Count == 1);
+        if (checkAch != null)
+        {
+            MethodReference syncDict = CompatMethod(module, "TrophySync", "SyncDict");
+            Prepend(checkAch,
+                    Instruction.Create(OpCodes.Ldarg_1),
+                    Instruction.Create(OpCodes.Call, syncDict));
+            count++;
+        }
+
+        Count("trophies Toolbox hooks", count);
+        return count;
+    }
+
     // ---- platform -----------------------------------------------------------------------------------------
     // Screen.SetResolution and Screen.set_fullScreen go through kit:rewriter/Redirect.cs -> kit:compat/Window.cs.
 

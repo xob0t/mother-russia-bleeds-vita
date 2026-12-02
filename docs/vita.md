@@ -4,6 +4,7 @@
 
 `tools/downgrade/vita.py`, `tools/downgrade/drive.py`, and `tools/downgrade/lock.py` are thin shims onto `vita-port-kit`.
 The port's title ID is `MRBV00001`, app lives in `ux0:app/MRBV00001`, logs/args/shots live in `ux0:data/mrb` (case-insensitive FAT32 on Vita), and saves live in `ux0:data/MRB/Savegame.nekro`.
+PS Vita trophies (`MRBV00001_00`, Platinum + 33 trophies, requires NoTrpDrm on retail firmware) are documented in [docs/trophies.md](trophies.md).
 
 ## Commands
 
