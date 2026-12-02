@@ -35,12 +35,47 @@ partial class DowngradeAssemblies
 
     // PerfParticles: ParticleCheck.LateUpdate (the blood particles' placement) starts with
     //   if (PerfParticles.Skip(this, this.particle_system)) return;
+    // and right before InitializeIfNeeded() delegates to PerfParticles.RunLateUpdate(...) which hoists
+    // maxParticles/camPos/layerMasks and skips SetParticles when no particle changed.
     static int HookParticleCheck(ModuleDefinition module)
     {
         TypeDefinition check = GameType(module, "ParticleCheck");
         if (check == null) return 0;
+        MethodDefinition late = MenuMethod(check, "LateUpdate");
         FieldDefinition system = check.Fields.Single(f => f.Name == "particle_system");
-        ReturnAtStartIf(MenuMethod(check, "LateUpdate"), OpCodes.Brtrue,
+        // Insert fast-path right before InitializeIfNeeded() (after IsPlayerWaiting / IsPlayingFatality check).
+        Instruction initCall = late.Body.Instructions.Single(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) && Calls(i, "ParticleCheck", "InitializeIfNeeded"));
+        Instruction initStart = initCall.Previous;
+        if (initStart == null || initStart.OpCode != OpCodes.Ldarg_0)
+            throw new InvalidOperationException("ParticleCheck.LateUpdate: expected ldarg.0 before InitializeIfNeeded");
+        TypeDefinition manager = GameType(module, "GameManager");
+        FieldDefinition delta = manager.Fields.Single(f => f.Name == "delta" && f.IsStatic);
+        FieldDefinition following = check.Fields.Single(f => f.Name == "following");
+        MethodReference getFightZone = module.ImportReference(following.FieldType.Resolve().Methods.Single(m => m.Name == "GetFightZone" && m.Parameters.Count == 0));
+        Instruction ret = late.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
+        // Handle nullable following safely: following != null ? following.GetFightZone() : Vector2.zero
+        MethodReference vec2Zero = module.ImportReference(getFightZone.ReturnType.Resolve().Methods.Single(m => m.Name == "get_zero" && m.IsStatic));
+        Instruction noFollow = Instruction.Create(OpCodes.Pop);
+        Instruction haveFightZone = Instruction.Create(OpCodes.Ldarg_0);
+        InsertBeforeRetarget(late, initStart,
+                             Instruction.Create(OpCodes.Ldarg_0),
+                             Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, system),
+                             Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, check.Fields.Single(f => f.Name == "main_camera")),
+                             Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, following),
+                             Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Brfalse, noFollow),
+                             Instruction.Create(OpCodes.Callvirt, getFightZone), Instruction.Create(OpCodes.Br, haveFightZone),
+                             noFollow, Instruction.Create(OpCodes.Call, vec2Zero),
+                             haveFightZone, Instruction.Create(OpCodes.Ldfld, check.Fields.Single(f => f.Name == "scene_limit")),
+                             Instruction.Create(OpCodes.Ldsfld, delta),
+                             Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, check.Fields.Single(f => f.Name == "particles")),
+                             Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, check.Fields.Single(f => f.Name == "raycast_timer")),
+                             Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, check.Fields.Single(f => f.Name == "limit_y_top")),
+                             Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, check.Fields.Single(f => f.Name == "nb_hits")),
+                             Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, check.Fields.Single(f => f.Name == "old_count")),
+                             Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, check.Fields.Single(f => f.Name == "wall_hit")),
+                             Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfParticles", "RunLateUpdate")),
+                             Instruction.Create(OpCodes.Brtrue, ret));
+        ReturnAtStartIf(late, OpCodes.Brtrue,
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, system),
                         Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfParticles", "Skip")));
         Count("perf ParticleCheck.LateUpdate", 1);

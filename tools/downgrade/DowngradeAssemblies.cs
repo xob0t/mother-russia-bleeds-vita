@@ -77,6 +77,7 @@ partial class DowngradeAssemblies
         passes.Add(new Pass("script", Scope.Game, HookPerfScriptInstall));
         passes.Add(new Pass("script", Scope.Game, HookOffscreenDecor));
         passes.Add(new Pass("crowd", Scope.Game, HookPerfCrowdInstall));
+        passes.Add(new Pass("crowd", Scope.Game, HookCharacterHotPaths));
         passes.Add(new Pass("crowd", Scope.Game, HookAnimatorNames));
         passes.Add(new Pass("crowd", Scope.Game, HookWeaponRest));
         passes.Add(new Pass("crowd", Scope.Game, HookSameTransformWrites));

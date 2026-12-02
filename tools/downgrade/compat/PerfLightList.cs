@@ -39,6 +39,7 @@ namespace MrbCompat
             public bool spot, changed;  // changed: colour, intensity or range differ from the last frame's
             // lazy only: one record per light, kept across frames
             public Transform transform;
+            public LightType type;
             public float spotAngle = float.NaN;  // the angle the cone constants are for
             public int seen = -1;  // the tick it was last a candidate in
             public int version;  // counts the frames its geometry or values changed
@@ -68,10 +69,12 @@ namespace MrbCompat
             public bool stale;  // -mrb-list-slice: lights that reach it moved since its last ranking
             public Vector3 origin;
             public bool hasOrigin;
+            public Box cachedBox;
         }
 
         static readonly List<Candidate> candidates = new List<Candidate>();
         static readonly List<Candidate> directionals = new List<Candidate>();
+        static readonly List<Transform> changedLightTransforms = new List<Transform>();
         static readonly Dictionary<int, int> candidateById = new Dictionary<int, int>();
         static readonly Dictionary<int, Vector4> previousValues = new Dictionary<int, Vector4>();
         // A sum over what decides the ranking apart from intensity and range: the lights' positions, directions, cones,
@@ -494,18 +497,49 @@ namespace MrbCompat
         // Lazy: the lights as records kept across frames, each compared with its last frame. Fills live (the point
         // and spot lights, in lights' order, so ties rank as in game mode), moved, pendingValues, liveDirectionals,
         // setChanged and directionalsChanged.
-        static void PrepareLazy(List<Light> lights)
+        static void PrepareLazy(List<Light> lights, bool readValues)
         {
             tick++;
             int n = 0, d = 0;
             bool set = false, dirs = false;
             moved.Clear();
-            foreach (Light light in lights)
+            changedLightTransforms.Clear();
+            for (int i = 0; i < lights.Count; i++)
             {
+                Light light = lights[i];
                 if (light == null || !light.isActiveAndEnabled) continue;
+                int id = light.GetInstanceID();
+                Candidate c;
+                bool knownRec = records.TryGetValue(id, out c);
+                bool present = knownRec && c.seen == tick - 1;
+                if (present && c.type != LightType.Directional && !readValues)
+                {
+                    c.seen = tick;
+                    if (n == live.Count) live.Add(c);
+                    else live[n] = c;
+                    c.index = n;
+                    n++;
+                    if (c.transform.hasChanged)
+                    {
+                        // Defer clearing hasChanged until after all lights and targets finish reading it,
+                        // so multiple lights or a light+sprite sharing one Transform all observe movement.
+                        changedLightTransforms.Add(c.transform);
+                        Vector3 pos = c.transform.position;
+                        Vector3 fwd = c.transform.forward;
+                        if (!Same(c.position, pos) || !Same(c.forward, fwd))
+                        {
+                            c.position = pos;
+                            c.forward = fwd;
+                            if (c.spot) c.axis = -fwd;
+                            c.version++;
+                            moved.Add(c);
+                        }
+                    }
+                    continue;
+                }
                 int mask = light.cullingMask;
                 if (mask == 0) continue;
-                LightType type = light.type;
+                LightType type = knownRec ? c.type : light.type;
                 if (type == LightType.Directional)
                 {
                     float strength = light.intensity;
@@ -517,7 +551,7 @@ namespace MrbCompat
                     dir.luminance = Mathf.Max(dir.colour.r, Mathf.Max(dir.colour.g, dir.colour.b));
                     dir.mask = mask;
                     dir.axis = -light.transform.forward;
-                    Vector4 idState = new Vector4(light.GetInstanceID(), mask, 0f, 0f);
+                    Vector4 idState = new Vector4(id, mask, 0f, 0f);
                     Vector4 axisState = dir.axis;
                     Vector4 colourState = dir.colour;
                     if (directionalState.Count < (d + 1) * 3)
@@ -541,22 +575,27 @@ namespace MrbCompat
                 float intensity = light.intensity;
                 float range = light.range;
                 if (intensity <= 0f || range <= 0f) continue;
-                int id = light.GetInstanceID();
-                Candidate c;
-                if (!records.TryGetValue(id, out c))
+                if (!knownRec)
                 {
-                    c = new Candidate { light = light, id = id, transform = light.transform };
+                    c = new Candidate { light = light, id = id, transform = light.transform, type = type };
                     records[id] = c;
                 }
-                bool present = c.seen == tick - 1;
                 if (!present) set = true;
                 c.seen = tick;
                 if (n == live.Count) live.Add(c);
                 else live[n] = c;
                 c.index = n;
                 n++;
-                Vector3 position = c.transform.position;
-                Vector3 forward = c.transform.forward;
+                bool hasChanged = c.transform.hasChanged;
+                bool xfChanged = !present || Verify || hasChanged;
+                Vector3 position = c.position;
+                Vector3 forward = c.forward;
+                if (xfChanged)
+                {
+                    if (hasChanged) changedLightTransforms.Add(c.transform);
+                    position = c.transform.position;
+                    forward = c.transform.forward;
+                }
                 bool spot = type == LightType.Spot;
                 if (spot)
                 {
@@ -577,7 +616,7 @@ namespace MrbCompat
                     present = false;
                 }
                 Color colour = light.color * intensity;
-                bool geometry = !present || c.spot != spot || c.mask != mask || !Same(c.position, position) || !Same(c.forward, forward);
+                bool geometry = !present || c.spot != spot || c.mask != mask || (xfChanged && (!Same(c.position, position) || !Same(c.forward, forward)));
                 bool values = c.version == 0 || c.range != range || c.colour.r != colour.r || c.colour.g != colour.g || c.colour.b != colour.b ||
                               c.colour.a != colour.a;
                 if (geometry)
@@ -848,11 +887,21 @@ namespace MrbCompat
             if (tileSize > 0f) PerfSpriteTiles.Sync();
             part.Reset();
             part.Start();
-            if (lazy) PrepareLazy(lights);
+            bool lazyValues = Verify || valuesHz <= 0f || now >= nextValues;
+            if (lazy) PrepareLazy(lights, lazyValues);
             else PrepareLights(lights);
             part.Stop();
             prepareMs += part.Elapsed.TotalMilliseconds;
-            if (lazy) UpdateLazy(now, perSprite, floor, relative, valuesHz);
+            if (lazy)
+            {
+                UpdateLazy(now, perSprite, floor, relative, valuesHz, lazyValues);
+                for (int i = 0; i < changedLightTransforms.Count; i++)
+                {
+                    Transform t = changedLightTransforms[i];
+                    if (t != null) t.hasChanged = false;
+                }
+                changedLightTransforms.Clear();
+            }
             else UpdateGame(now, perSprite, floor, relative);
             watch.Stop();
             frames++;
@@ -908,7 +957,7 @@ namespace MrbCompat
                     target.bounds = bounds;
                     target.geometry = geometryState;
                     if (moved || !Same(target, found, values))
-                        WriteRanked(target, found, layer, false);
+                        WriteRanked(target, found, layer, false, perSprite);
                 }
                 else if (values && Changed(target))
                 {
@@ -922,7 +971,7 @@ namespace MrbCompat
                         else best[found++] = index;
                     }
                     if (missing) found = Rank(candidates, ref box, Capped(target, perSprite), floor, relative);
-                    WriteRanked(target, found, layer, false);
+                    WriteRanked(target, found, layer, false, perSprite);
                 }
             }
         }
@@ -942,10 +991,9 @@ namespace MrbCompat
             return de.x * de.x + de.y * de.y + de.z * de.z > 0.0225f;  // > 0.15 u animation frame resize
         }
 
-        static void UpdateLazy(float now, int perSprite, float floor, float relative, float valuesHz)
+        static void UpdateLazy(float now, int perSprite, float floor, float relative, float valuesHz, bool values)
         {
             sliceFrame++;
-            bool values = valuesHz <= 0f || now >= nextValues;
             if (values && valuesHz > 0f) nextValues = now + 1f / valuesHz;
             movedSum += moved.Count;
             if (values) valuesSum += pendingValues.Count;
@@ -954,11 +1002,32 @@ namespace MrbCompat
                 Target target = targets[i];
                 SpriteRenderer renderer = target.renderer;
                 if (renderer == null) continue;
+                bool turn = Slice <= 1 || (sliceFrame + i) % Slice == 0;
+                // On off-slice frames, stationary already-visible sprites skip isVisible/bounds/layer native calls
+                // and only check moved/changed lights against their cached box.
+                if (!turn && !Verify && target.count >= 0 && target.visible && !setChanged && !directionalsChanged && !target.transform.hasChanged)
+                {
+                    if (target.stale) continue;
+                    bool hit = false;
+                    for (int m = 0; !hit && m < moved.Count; m++)
+                    {
+                        Candidate c = moved[m];
+                        if (Chosen(target, c) || Score(c, ref target.cachedBox) > floor) hit = true;
+                    }
+                    for (int m = 0; values && !hit && m < pendingValues.Count; m++)
+                    {
+                        Candidate c = pendingValues[m];
+                        if (Chosen(target, c) || Score(c, ref target.cachedBox) > floor) hit = true;
+                    }
+                    if (hit) target.stale = true;
+                    continue;
+                }
                 if (!renderer.isVisible)
                 {
                     target.visible = false;
                     continue;
                 }
+                target.transform.hasChanged = false;
                 Bounds bounds = renderer.bounds;
                 int layer = target.gameObject.layer;
                 bool full = target.count < 0 || !target.visible || setChanged || layer != target.layer || BoundsChanged(target.bounds, bounds);
@@ -966,7 +1035,6 @@ namespace MrbCompat
                 target.visible = true;
                 // -mrb-list-slice: off its turn, a sprite already stale needs no checks; on its turn a stale one is ranked
                 // over every light.
-                bool turn = Slice <= 1 || (sliceFrame + i) % Slice == 0;
                 if (!full && !turn && target.stale) continue;
                 if (!full && turn && target.stale)
                 {
@@ -974,6 +1042,7 @@ namespace MrbCompat
                     rank = true;
                 }
                 Box box = new Box(bounds, layer);
+                target.cachedBox = box;
                 for (int m = 0; !rank && m < moved.Count; m++)
                 {
                     Candidate c = moved[m];
@@ -1036,7 +1105,7 @@ namespace MrbCompat
                 else continue;
                 long middle = System.Diagnostics.Stopwatch.GetTimestamp();
                 rankMs += (middle - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                Write(target, picks, found, layer, true);
+                Write(target, picks, found, layer, true, perSprite);
                 writeMs += Ms(middle);
             }
             if (values)
@@ -1083,13 +1152,17 @@ namespace MrbCompat
                     continue;
                 }
                 for (int j = 0; j < found; j++) picks[j] = live[best[j]];
-                Lanes(target, picks, found, layer, true);
+                Lanes(target, picks, found, layer, true, perSprite);
+                bool twoGroups = perSprite > 4;
                 for (int k = 0; k < Values; k++)
+                {
+                    if (!twoGroups && k >= 48 && k < 96) continue;
                     if (vals[k] != target.written[k])
                     {
                         verifyValues++;
                         break;
                     }
+                }
             }
         }
 
@@ -1115,26 +1188,30 @@ namespace MrbCompat
             return false;
         }
 
-        static void WriteRanked(Target target, int found, int layer, bool diff)
+        static void WriteRanked(Target target, int found, int layer, bool diff, int perSprite)
         {
             for (int j = 0; j < found; j++) picks[j] = candidates[best[j]];
-            Write(target, picks, found, layer, diff);
+            Write(target, picks, found, layer, diff, perSprite);
         }
 
         // The target's list: the lights in picked[0..found), the directional lights for its layer, its origin. diff:
         // set only the values that differ from the last write (none: no write).
-        static void Write(Target target, Candidate[] picked, int found, int layer, bool diff)
+        static void Write(Target target, Candidate[] picked, int found, int layer, bool diff, int perSprite)
         {
-            Lanes(target, picked, found, layer, diff);
+            bool twoGroups = perSprite > 4;
+            Lanes(target, picked, found, layer, diff, perSprite);
             float[] last = diff ? target.written : null;
             bool any = last == null;
             if (!any)
                 for (int i = 0; i < Values; i++)
+                {
+                    if (!twoGroups && i == 48) { i = 95; continue; }
                     if (vals[i] != last[i])
                     {
                         any = true;
                         break;
                     }
+                }
             if (diff)
             {
                 target.count = found;
@@ -1152,6 +1229,7 @@ namespace MrbCompat
             if (last != null && block.GetFloat(ids[29]) != 1f) last = null;
             for (int i = 0; i < Vectors; i++)
             {
+                if (!twoGroups && i >= 12 && i < 24) continue;
                 int v = i * 4;
                 if (last != null && vals[v] == last[v] && vals[v + 1] == last[v + 1] && vals[v + 2] == last[v + 2] && vals[v + 3] == last[v + 3])
                     continue;
@@ -1174,12 +1252,13 @@ namespace MrbCompat
         // The list's values into vals[] (ids' order, 4 floats each): 0-23 the two groups of 12 lanes, 24 the count,
         // 25-28 the directional lights, 29 listed, 30 the origin, 31 which groups hold a spot. Floats rather than
         // Vector4s: IL2CPP calls the Vector4 indexer as a method. lazy: the lazy records' directional lights.
-        static void Lanes(Target target, Candidate[] picked, int found, int layer, bool lazy)
+        static void Lanes(Target target, Candidate[] picked, int found, int layer, bool lazy, int perSprite)
         {
             // Empty lanes: cone offset 1, the rest 0 (with -mrb-list-skip, 200 units away along x with 25 / range^2 = 1,
             // so they reach nothing and a group can be skipped).
             float emptyX = Skip ? 200f : 0f, emptyK = Skip ? 1f : 0f;
-            for (int g = 0; g < 2; g++)
+            int groups = perSprite > 4 ? 2 : 1;
+            for (int g = 0; g < groups; g++)
             {
                 int b = g * 48;
                 for (int k = 0; k < 48; k++) vals[b + k] = 0f;
@@ -1195,7 +1274,7 @@ namespace MrbCompat
             if (lazy && target.hasOrigin)
             {
                 Vector3 d = pos - target.origin;
-                if (d.x * d.x + d.y * d.y + d.z * d.z <= 0.25f) origin = target.origin;
+                if (d.x * d.x + d.y * d.y + d.z * d.z <= 4.0f) origin = target.origin;
                 else origin = target.origin = pos;
             }
             else
