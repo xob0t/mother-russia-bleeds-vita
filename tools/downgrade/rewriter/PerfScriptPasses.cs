@@ -73,13 +73,15 @@ partial class DowngradeAssemblies
                                  Instruction.Create(OpCodes.Ldfld, sprite.Fields.Single(f => f.Name == "sprite_renderer")),
                                  Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfScriptDecor", "SkipSprite")),
                                  Instruction.Create(OpCodes.Brtrue, ret));
-            // Same-frame fast-path at the start of AnimatedSprite.Update for simple looping decor sprites:
-            // skips sprite_renderer.color, SkipSprite and r.sprite native calls when frame index is unchanged.
+            // Same-frame fast-path at the start of AnimatedSprite.Update for paused, looping, follow_music_pitch,
+            // and non-terminal play_once sprites: skips sprite_renderer.color, SkipSprite, r.sprite and
+            // shadow_maker.Animate native calls whenever the displayed frame index hasn't changed.
             TypeDefinition manager = GameType(module, "GameManager");
             if (manager != null)
             {
                 FieldDefinition lastFrame = AddCounter(module, sprite, "mrb_frame", module.TypeSystem.Int32);
                 FieldDefinition delta = manager.Fields.Single(f => f.Name == "delta" && f.IsStatic);
+                MethodDefinition getMusic = manager.Methods.Single(m => m.Name == "GetMusicSource" && m.IsStatic && m.Parameters.Count == 0);
                 FieldDefinition spritesField = sprite.Fields.Single(f => f.Name == "sprites");
                 MethodReference getCount = module.ImportReference(spritesField.FieldType.Resolve().Methods.Single(m => m.Name == "get_Count"));
                 var spritesGeneric = spritesField.FieldType as GenericInstanceType;
@@ -102,20 +104,38 @@ partial class DowngradeAssemblies
                 InsertAfter(update.Body.GetILProcessor(), skipBranch,
                             skipReset, Instruction.Create(OpCodes.Ldc_I4_M1), Instruction.Create(OpCodes.Stfld, lastFrame),
                             Instruction.Create(OpCodes.Br, ret));
+                var stepLocal = new VariableDefinition(module.TypeSystem.Single);
+                var pitchLocal = new VariableDefinition(module.TypeSystem.Single);
+                update.Body.Variables.Add(stepLocal);
+                update.Body.Variables.Add(pitchLocal);
+                Instruction afterPitch = Instruction.Create(OpCodes.Ldarg_0);
+                Instruction mulPitch = Instruction.Create(OpCodes.Ldloc, stepLocal);
                 Prepend(update,
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, sprite.Fields.Single(f => f.Name == "started")), Instruction.Create(OpCodes.Brfalse, origFirst),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, spritesField), Instruction.Create(OpCodes.Brfalse, origFirst),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, sprite.Fields.Single(f => f.Name == "do_fade")), Instruction.Create(OpCodes.Brtrue, origFirst),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, sprite.Fields.Single(f => f.Name == "always_order")), Instruction.Create(OpCodes.Brtrue, origFirst),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, sprite.Fields.Single(f => f.Name == "move")), Instruction.Create(OpCodes.Brtrue, origFirst),
-                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, sprite.Fields.Single(f => f.Name == "play_once")), Instruction.Create(OpCodes.Brtrue, origFirst),
-                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, sprite.Fields.Single(f => f.Name == "follow_music_pitch")), Instruction.Create(OpCodes.Brtrue, origFirst),
-                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, sprite.Fields.Single(f => f.Name == "current_pause")), Instruction.Create(OpCodes.Ldc_R4, 0f), Instruction.Create(OpCodes.Bgt_Un, origFirst),
-                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, currentTime),
+                        Instruction.Create(OpCodes.Ldsfld, delta),
+                        Instruction.Create(OpCodes.Stloc, stepLocal),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, sprite.Fields.Single(f => f.Name == "follow_music_pitch")), Instruction.Create(OpCodes.Brfalse, afterPitch),
+                        Instruction.Create(OpCodes.Ldloca, pitchLocal),
+                        Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfScriptDecor", "HasCachedPitch")),
+                        Instruction.Create(OpCodes.Brtrue, mulPitch),
+                        Instruction.Create(OpCodes.Call, getMusic),
+                        Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfScriptDecor", "CachePitch")),
+                        Instruction.Create(OpCodes.Stloc, pitchLocal),
+                        mulPitch,
+                        Instruction.Create(OpCodes.Ldloc, pitchLocal),
+                        Instruction.Create(OpCodes.Mul),
+                        Instruction.Create(OpCodes.Stloc, stepLocal),
+                        afterPitch, Instruction.Create(OpCodes.Ldflda, currentTime),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, sprite.Fields.Single(f => f.Name == "current_pause")),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, sprite.Fields.Single(f => f.Name == "dir")),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, sprite.Fields.Single(f => f.Name == "animation_time")),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, sprite.Fields.Single(f => f.Name == "pause_time")),
-                        Instruction.Create(OpCodes.Ldsfld, delta),
+                        Instruction.Create(OpCodes.Ldloc, stepLocal),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, sprite.Fields.Single(f => f.Name == "play_once")),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, spritesField), Instruction.Create(OpCodes.Callvirt, getCount),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, lastFrame),
                         Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfScriptDecor", "SameSpriteFrame")),
@@ -162,6 +182,71 @@ partial class DowngradeAssemblies
                 cursor = next;
             }
             Count("script BlinkingLight.Update", 1);
+            count++;
+        }
+        // Twilight.Update calls transform.GetComponent<SpriteRenderer>() on 40-60 parallax layers every frame in 4-3 & Survival 4.
+        TypeDefinition twilight = GameType(module, "Twilight");
+        if (twilight != null)
+        {
+            MethodDefinition update = MenuMethod(twilight, "Update");
+            MethodReference getSr = CompatMethod(module, "PerfScriptDecor", "GetSpriteRenderer");
+            int cached = 0;
+            foreach (Instruction call in update.Body.Instructions.Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt).ToArray())
+            {
+                var generic = call.Operand as GenericInstanceMethod;
+                if (generic == null || generic.Name != "GetComponent" || generic.Parameters.Count != 0 ||
+                    generic.GenericArguments.Count != 1 || generic.GenericArguments[0].FullName != "UnityEngine.SpriteRenderer") continue;
+                call.OpCode = OpCodes.Call;
+                call.Operand = getSr;
+                cached++;
+            }
+            Count("script Twilight.Update cached SpriteRenderer", cached);
+            count += cached;
+        }
+        // BossNekro.LateUpdate calls particle_smoke/particle_blood.GetComponent<Renderer>() every frame in Level 8-5 Phase 3.
+        TypeDefinition nekro = GameType(module, "BossNekro");
+        if (nekro != null)
+        {
+            MethodDefinition late = MenuMethod(nekro, "LateUpdate");
+            MethodReference getR = CompatMethod(module, "PerfScriptDecor", "GetRenderer");
+            int cached = 0;
+            foreach (Instruction call in late.Body.Instructions.Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt).ToArray())
+            {
+                var generic = call.Operand as GenericInstanceMethod;
+                if (generic == null || generic.Name != "GetComponent" || generic.Parameters.Count != 0 ||
+                    generic.GenericArguments.Count != 1 || generic.GenericArguments[0].FullName != "UnityEngine.Renderer") continue;
+                call.OpCode = OpCodes.Call;
+                call.Operand = getR;
+                cached++;
+            }
+            Count("script BossNekro.LateUpdate cached Renderer", cached);
+            count += cached;
+        }
+        // BossBubble.Update: replace 6 native transform calls + 2 Euler calls per bubble (up to 32 bubbles in 8-5 Phase 3/4)
+        // with PerfScriptDecor.StepBossBubble (one-time rotation + direct world-space position update).
+        TypeDefinition bubble = GameType(module, "BossBubble");
+        TypeDefinition gm = GameType(module, "GameManager");
+        if (bubble != null && gm != null)
+        {
+            FieldDefinition mrbRot = AddCounter(module, bubble, "mrb_rot", module.TypeSystem.Boolean);
+            MethodDefinition startMove = bubble.Methods.Single(m => m.Name == "StartMovement" && m.HasBody);
+            Prepend(startMove, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldc_I4_0), Instruction.Create(OpCodes.Stfld, mrbRot));
+            MethodDefinition bUpd = MenuMethod(bubble, "Update");
+            MethodReference compGetTf = bUpd.Body.Instructions.Where(i => Calls(i, "UnityEngine.Component", "get_transform")).Select(i => (MethodReference)i.Operand).First();
+            FieldDefinition gmDelta = gm.Fields.Single(f => f.Name == "delta" && f.IsStatic);
+            Instruction bRet = bUpd.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
+            Prepend(bUpd,
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, compGetTf),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, bubble.Fields.Single(f => f.Name == "shadow")),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, bubble.Fields.Single(f => f.Name == "move_angle")),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, bubble.Fields.Single(f => f.Name == "move_dir")),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, bubble.Fields.Single(f => f.Name == "move_speed")),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, bubble.Fields.Single(f => f.Name == "shadow_decal")),
+                    Instruction.Create(OpCodes.Ldsfld, gmDelta),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, mrbRot),
+                    Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfScriptDecor", "StepBossBubble")),
+                    Instruction.Create(OpCodes.Brtrue, bRet));
+            Count("script BossBubble.Update fast step", 1);
             count++;
         }
         return count;

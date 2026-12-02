@@ -20,10 +20,18 @@ namespace MrbCompat
         static Material material;
         static string described = "native";
         static string activeScene;
+        static int steadyFrames;
+        static bool skipCached, skipResult;
 
         public static string Described
         {
             get { return described; }
+        }
+
+        internal static void SettingsChanged()
+        {
+            steadyFrames = 0;
+            skipCached = false;
         }
 
         internal static void SceneLoaded()
@@ -31,6 +39,8 @@ namespace MrbCompat
             // The scene's camera is a new one; the old one went with its scene, and its canvases with it (a canvas kept
             // across scenes, such as the game's _Global, stays scaled and stays listed).
             main = null;
+            steadyFrames = 0;
+            skipCached = false;
             activeScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
             nextPixelScale = 0f;
             nextCanvasScan = 0f;
@@ -44,18 +54,35 @@ namespace MrbCompat
         {
             try
             {
-                if (activeScene == null) activeScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
-                string scene = activeScene;
-                if (settings == null || !settings.Scaled || scene == "Menu" || scene == "Loading" || scene == "Credits" || scene == "EndScore" ||
-                    (settings.resSkip != null && PerfGpu.ContainsAny(scene, settings.resSkip)))
+                if (settings == null || !settings.Scaled)
+                {
+                    Stop();
+                    return;
+                }
+                if (!skipCached)
+                {
+                    if (activeScene == null) activeScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+                    string scene = activeScene;
+                    skipResult = scene == "Menu" || scene == "Loading" || scene == "Credits" || scene == "EndScore" ||
+                                 (settings.resSkip != null && PerfGpu.ContainsAny(scene, settings.resSkip));
+                    skipCached = true;
+                }
+                if (skipResult)
                 {
                     Stop();
                     return;
                 }
                 Camera camera = PerfCache.MainCamera();
+                if (steadyFrames >= 30 && (++steadyFrames & 15) != 0 && texture != null && camera == main && camera != null && presenter != null)
+                {
+                    RenderTexture cur = camera.targetTexture;
+                    if (cur == texture) return;
+                    if (cur == null) { camera.targetTexture = texture; return; }
+                }
                 if (camera == null || (camera.targetTexture != null && camera.targetTexture != texture))
                 {
                     // No main camera, or one the game itself renders to a texture: leave it.
+                    steadyFrames = 0;
                     if (presenter != null && presenter.cam.enabled) presenter.cam.enabled = false;
                     return;
                 }
@@ -64,6 +91,7 @@ namespace MrbCompat
                     if (main != null) Release(main);
                     main = camera;
                     gameRect = camera.rect;
+                    steadyFrames = 0;
                 }
                 // CameraZoom.Start sets the rect after the scene loads; take the game's latest as the area to present to.
                 Rect camRect = camera.rect;
@@ -109,6 +137,7 @@ namespace MrbCompat
                 if (camera.targetTexture != texture) camera.targetTexture = texture;
                 ScaleCanvases(camera, (float)width / (Screen.width * gameRect.width));
                 Presenter().Show(camera.depth);
+                if (steadyFrames < 30) steadyFrames++;
             }
             catch (Exception exception)
             {
@@ -261,6 +290,7 @@ namespace MrbCompat
 
         static void Stop()
         {
+            steadyFrames = 0;
             if (texture == null && main == null && (presenter == null || !presenter.cam.enabled)) return;
             Release(main);
             main = null;

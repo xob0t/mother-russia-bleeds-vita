@@ -31,7 +31,75 @@ namespace MrbCompat
         static readonly Dictionary<int, Light> lights = new Dictionary<int, Light>();
         static readonly Dictionary<int, Vector2> blinkVals = new Dictionary<int, Vector2>();
         static readonly Dictionary<int, Renderer> renderers = new Dictionary<int, Renderer>();
+        static readonly Dictionary<int, SpriteRenderer> spriteRenderers = new Dictionary<int, SpriteRenderer>();
+        static int pitchFrame = -1;
+        static float cachedPitch = 1f;
         public static int spotsSkipped, spritesSkipped, wigglesSkipped;
+
+        // Cached GetComponent<SpriteRenderer>() for Twilight.Update (40-60 parallax layers/frame in 4-3 & Survival 4).
+        public static SpriteRenderer GetSpriteRenderer(Transform t)
+        {
+            if ((object)t == null) return null;
+            int id = t.GetInstanceID();
+            SpriteRenderer sr;
+            if (spriteRenderers.TryGetValue(id, out sr) && sr != null) return sr;
+            if (spriteRenderers.Count > 1024) spriteRenderers.Clear();
+            sr = t.GetComponent<SpriteRenderer>();
+            if (sr != null) spriteRenderers[id] = sr;
+            return sr;
+        }
+
+        // Cached GetComponent<Renderer>() for BossNekro.LateUpdate (particle_smoke / particle_blood).
+        public static Renderer GetRenderer(Component c)
+        {
+            if ((object)c == null) return null;
+            int id = c.GetInstanceID();
+            Renderer r;
+            if (renderers.TryGetValue(id, out r) && r != null) return r;
+            if (renderers.Count > 1024) renderers.Clear();
+            r = c.GetComponent<Renderer>();
+            if (r != null) renderers[id] = r;
+            return r;
+        }
+
+        // Per-frame cache of GameManager.GetMusicSource().pitch for AnimatedSprite.follow_music_pitch (12x/frame in 8-5).
+        public static bool HasCachedPitch(out float pitch)
+        {
+            if (pitchFrame == Time.frameCount)
+            {
+                pitch = cachedPitch;
+                return true;
+            }
+            pitch = 1f;
+            return false;
+        }
+
+        public static float CachePitch(AudioSource source)
+        {
+            pitchFrame = Time.frameCount;
+            cachedPitch = source != null ? source.pitch : 1f;
+            return cachedPitch;
+        }
+
+        // BossBubble.Update: replaces rotation=0 + Translate + rotation=angle + shadow.position (6 native calls +
+        // 2 Quaternion.Euler per bubble per frame, up to 32 bubbles in Level 8-5 Phase 3/4) with one-time rotation
+        // and direct world-space position update (100% identical kinematics).
+        public static bool StepBossBubble(Transform tr, Transform shadow, float angle, Vector3 dir, Vector2 speed, float shadowDecal, float delta, ref bool rotated)
+        {
+            if (!On) return false;
+            if (speed.x == 0f && speed.y == 0f) return true;
+            if (!rotated)
+            {
+                rotated = true;
+                tr.rotation = Quaternion.Euler(0f, 0f, angle);
+            }
+            Vector3 p = tr.position;
+            p.x += dir.x * speed.x * delta;
+            p.y += dir.y * speed.y * delta;
+            tr.position = p;
+            if (shadow != null) shadow.position = new Vector3(p.x, p.y - shadowDecal, 0f);
+            return true;
+        }
 
         // BlinkingLight.Update: caches GetComponent<Light>() and skips native intensity/range writes while light_on
         // holds them constant (saves ~0.35 ms/frame in Level 6-2, ~0.20 ms in 2-2).
@@ -151,16 +219,28 @@ namespace MrbCompat
             return skip;
         }
 
-        // AnimatedSprite pure-loop fast-path: advances current_time and returns true to skip the rest of Update()
-        // when the animation frame index hasn't changed (avoiding sprite_renderer.color, SkipSprite, r.sprite and
-        // shadow_maker.Animate native calls on ~80% of frames).
-        public static bool SameSpriteFrame(ref float currentTime, int dir, float animTime, float pauseTime, float delta, int count, ref int lastFrame)
+        // AnimatedSprite fast-path: handles paused frames (current_pause > 0), looping, follow_music_pitch, and
+        // non-terminal play_once frames in pure C#, skipping sprite_renderer.color, SkipSprite, r.sprite and
+        // shadow_maker.Animate native calls whenever the displayed frame index hasn't changed.
+        public static bool SameSpriteFrame(ref float currentTime, ref float currentPause, int dir, float animTime, float pauseTime, float delta, bool playOnce, int count, ref int lastFrame)
         {
             if (!On || count <= 0 || animTime <= 0f) { lastFrame = -1; return false; }
+            if (currentPause > 0f)
+            {
+                float nextPause = currentPause - delta;
+                if (nextPause > 0f)
+                {
+                    currentPause = nextPause;
+                    spritesSkipped++;
+                    return true;
+                }
+                lastFrame = -1;
+                return false;
+            }
             float next = currentTime + dir * delta;
             if ((dir == 1 && next >= animTime) || (dir == -1 && next <= 0f))
             {
-                if (pauseTime > 0f && dir == 1) { lastFrame = -1; return false; }
+                if (playOnce || (pauseTime > 0f && dir == 1) || dir == -1) { lastFrame = -1; return false; }
                 next = 0f;
             }
             int idx = (int)Mathf.Floor(next / (animTime / count));

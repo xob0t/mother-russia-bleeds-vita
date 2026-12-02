@@ -24,27 +24,130 @@ namespace MrbCompat
         class State
         {
             public int count;
+            public int maxParticles;
             public float grew = -10f, full = -10f;
         }
 
         static readonly Dictionary<int, State> states = new Dictionary<int, State>();
         static int mode = -1;
+        static int wallTopMask, wallBottomMask;
         static float logEvery = -1f, nextLog;
         static int calls, passes, atMax, copied;
         static readonly HashSet<int> checks = new HashSet<int>();
 
+        static int MaxParticles(State state, ParticleSystem system)
+        {
+            if (state.maxParticles <= 0)
+            {
+                int m = system.main.maxParticles;
+                state.maxParticles = m > 0 ? m : 1000;
+            }
+            return state.maxParticles;
+        }
+
+        static void EnsureMode()
+        {
+            if (mode >= 0) return;
+            mode = (Platform.Value("-mrb-particle-check") ?? (Platform.Vita ? "skip" : "game")) == "skip" ? 1 : 0;
+            float s;
+            string v = Platform.Value("-mrb-particle-log");
+            logEvery = v != null && float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out s) && s > 0f ? s : 0f;
+        }
+
         public static bool Skip(Component check, ParticleSystem system)
         {
-            if (mode < 0)
-            {
-                mode = (Platform.Value("-mrb-particle-check") ?? (Platform.Vita ? "skip" : "game")) == "skip" ? 1 : 0;
-                float s;
-                string v = Platform.Value("-mrb-particle-log");
-                logEvery = v != null && float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out s) && s > 0f ? s : 0f;
-            }
+            EnsureMode();
             if (logEvery > 0f) return Counted(check, system, mode == 0 || system == null ? false : Decide(check, system));
             if (mode == 0 || system == null) return false;
             return Decide(check, system);
+        }
+
+        // Fast-path replacement for ParticleCheck.LateUpdate's particle loop: hoists invariant native reads
+        // (maxParticles, camera position, layer masks) and skips SetParticles when no particle changed.
+        public static bool RunLateUpdate(Component check, ParticleSystem system, Camera mainCamera, Vector2 fightZone,
+            float sceneLimit, float delta, ref ParticleSystem.Particle[] particles, ref float raycastTimer,
+            ref float limitYTop, ref int nbHits, ref int oldCount, RaycastHit2D[] wallHit)
+        {
+            EnsureMode();
+            if (mode == 0 || system == null || mainCamera == null || wallHit == null) return false;
+            if (wallTopMask == 0)
+            {
+                wallTopMask = 1 << LayerMask.NameToLayer("WallTop");
+                wallBottomMask = 1 << LayerMask.NameToLayer("WallBottom");
+            }
+            int id = check.GetInstanceID();
+            State state;
+            if (!states.TryGetValue(id, out state))
+            {
+                if (states.Count > 512) states.Clear();
+                states[id] = state = new State();
+            }
+            int maxP = MaxParticles(state, system);
+            if (particles == null || particles.Length < maxP)
+                particles = new ParticleSystem.Particle[maxP];
+            raycastTimer -= delta;
+            if (raycastTimer <= 0f)
+            {
+                raycastTimer = 0.5f;
+                Camera cam = PerfCache.MainCamera();
+                Vector2 v = (cam != null ? cam : mainCamera).transform.position;
+                limitYTop = 0f;
+                nbHits = PerfCrowdWall.Linecast(new Vector2(v.x, v.y - 5f), new Vector2(v.x, v.y + 5f), wallHit, wallTopMask);
+                if (nbHits > 0) limitYTop = wallHit[0].point.y - 0.5f;
+            }
+            int num = system.GetParticles(particles);
+            Vector3 camPos = mainCamera.transform.position;
+            if (nbHits == 0)
+            {
+                limitYTop = camPos.y - sceneLimit;
+                if (fightZone != Vector2.zero) limitYTop = fightZone.y - 0.9f;
+            }
+            if (num == 0) return true;
+            float minX = camPos.x - 20f;
+            bool full = num >= maxP;
+            int half = num / 2;
+            bool dirty = false;
+            for (int i = 0; i < num; i++)
+            {
+                ParticleSystem.Particle p = particles[i];
+                if (p.remainingLifetime < p.startLifetime - 1f) continue;
+                Vector3 pos = p.position;
+                if ((full && i < half) || pos.x < minX)
+                {
+                    p.remainingLifetime = 0f;
+                    particles[i] = p;
+                    oldCount--;
+                    dirty = true;
+                    continue;
+                }
+                if (pos.y > limitYTop)
+                {
+                    pos.y = limitYTop - (float)UnityEngine.Random.Range(0, 1);
+                    p.position = pos;
+                    particles[i] = p;
+                    dirty = true;
+                    continue;
+                }
+                nbHits = PerfCrowdWall.Linecast(pos, new Vector2(pos.x, pos.y + 10f), wallHit, wallBottomMask);
+                if (nbHits > 0)
+                {
+                    p.remainingLifetime = 0f;
+                    particles[i] = p;
+                    oldCount--;
+                    dirty = true;
+                    continue;
+                }
+                nbHits = PerfCrowdWall.Linecast(pos, new Vector2(pos.x, pos.y - 10f), wallHit, wallTopMask);
+                if (nbHits > 0)
+                {
+                    p.remainingLifetime = 0f;
+                    particles[i] = p;
+                    oldCount--;
+                    dirty = true;
+                }
+            }
+            if (dirty) system.SetParticles(particles, num);
+            return true;
         }
 
         static bool Counted(Component check, ParticleSystem system, bool skip)
@@ -82,14 +185,15 @@ namespace MrbCompat
             }
             float now = Time.time;
             int count = system.particleCount;
-            if (count > state.count || count >= system.main.maxParticles) state.grew = now;
+            int maxP = MaxParticles(state, system);
+            if (count > state.count || count >= maxP) state.grew = now;
             state.count = count;
             if (count == 0) return true;
             if (now - state.grew < 1.1f)
             {
                 // Stagger active blood wall-checks to 30 Hz (alternate frames by id): still checks every new
                 // droplet ~30 times within its 1 s landing window while halving ParticleCheck.LateUpdate cost.
-                if (((Time.frameCount ^ id) & 1) != 0 && count < system.main.maxParticles) return true;
+                if (((Time.frameCount ^ id) & 1) != 0 && count < maxP) return true;
                 state.full = now;
                 return false;
             }

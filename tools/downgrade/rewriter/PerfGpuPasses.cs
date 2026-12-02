@@ -48,7 +48,28 @@ partial class DowngradeAssemblies
                 Instruction.Create(OpCodes.Ldnull),
                 Instruction.Create(OpCodes.Starg, pulse.Parameters[0]));
         Count("gpu CameraZoom.Pulse heal hook", 1);
-        return 1;
+        int extra = 0;
+        // Disable RGBSplit while Amount == 0f (Level 8-5 Phase 4 before Real Nekro takes damage) to avoid a
+        // 6 ms/frame no-op Graphics.Blit pass; re-enables immediately when percent > 0.
+        FieldDefinition rgbSplitField = zoom.Fields.SingleOrDefault(f => f.Name == "rgb_split");
+        MethodReference syncRgb = CompatMethod(module, "PerfGpu", "SyncRgbSplit");
+        if (rgbSplitField != null)
+        {
+            FieldReference rgbAmount = module.ImportReference(rgbSplitField.FieldType.Resolve().Fields.Single(f => f.Name == "Amount"));
+            foreach (string mname in new[] { "ActivateRGBSplitEffect", "UpdateRGBSplitEffect" })
+            {
+                MethodDefinition m = zoom.Methods.SingleOrDefault(x => x.Name == mname && x.HasBody);
+                if (m == null) continue;
+                Instruction ret = m.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
+                InsertBeforeRetarget(m, ret,
+                                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, rgbSplitField),
+                                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, rgbSplitField), Instruction.Create(OpCodes.Ldfld, rgbAmount),
+                                     Instruction.Create(OpCodes.Call, syncRgb));
+                extra++;
+            }
+            Count("gpu CameraZoom RGBSplit zero-skip", extra);
+        }
+        return 1 + extra;
     }
 
     // PerfGpuBerserk: the merged and tint passes are passes 1 and 2 of the game's own SubShader of

@@ -56,6 +56,8 @@ namespace MrbCompat
 
         static bool on, auto, skip, sweeping, stay;
         static float sweepSeconds, loadTimeout, scoreHold;
+        static int bossPhase;
+        static float nextBossPhase;
         static readonly Queue<int> queue = new Queue<int>();
         static readonly Stopwatch clock = Stopwatch.StartNew();
 
@@ -85,6 +87,7 @@ namespace MrbCompat
             loadTimeout = DiagFlags.Number("-mrb-load-timeout", 180f);
             MenuSettle = DiagFlags.Number("-mrb-menu-settle", 1.5f);
             scoreHold = DiagFlags.Number("-mrb-score-hold", 0f);
+            bossPhase = (int)DiagFlags.Number("-mrb-boss-phase", 0f);
             stay = DiagFlags.Has("-mrb-sweep-stay");
             if (DiagFlags.Has("-mrb-sweep"))
             {
@@ -261,6 +264,7 @@ namespace MrbCompat
         internal static void Update()
         {
             if (!on) return;
+            if (bossPhase >= 2 && Scene == "Level 8-5" && !Loading) AdvanceBoss85();
             EndLongScene();
             if (target < 0) return;
             double now = Now;
@@ -301,6 +305,90 @@ namespace MrbCompat
                 return;
             }
             if (now - startedAt >= sweepSeconds) Finish("ok");
+        }
+
+        // -mrb-boss-phase <2|3|4>: diagnostic helper to advance Level 8-5 directly to Phase 2 (BossLegs/BossMouth),
+        // Phase 3 (BossNekro), or Phase 4 (Dual BossNekro + RGBSplit) using the same damage paths as the game's F9 key.
+        static void AdvanceBoss85()
+        {
+            float now = Time.realtimeSinceStartup;
+            if (now < nextBossPhase) return;
+            nextBossPhase = now + 0.5f;
+            try
+            {
+                Type wallType = DiagGame.Type("BossWall");
+                if (wallType != null)
+                {
+                    UnityEngine.Object[] walls = UnityEngine.Object.FindObjectsOfType(wallType);
+                    if (walls != null && walls.Length > 0)
+                    {
+                        FieldInfo curLife = wallType.GetField("current_life", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                        MethodInfo takeDmg = wallType.GetMethod("TakeDamage", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        foreach (UnityEngine.Object w in walls)
+                        {
+                            float hp = curLife != null ? (float)curLife.GetValue(w) : 1f;
+                            if (hp > 0f && takeDmg != null)
+                            {
+                                for (int k = 0; k < 25 && (curLife == null || (float)curLife.GetValue(w) > 0f); k++)
+                                    takeDmg.Invoke(w, new object[] { true });
+                                Debug.Log("MRB_BOSS85 skipped BossWall " + w.name + " toward phase " + bossPhase);
+                            }
+                        }
+                    }
+                }
+                if (bossPhase >= 3)
+                {
+                    Type legType = DiagGame.Type("BossLeg");
+                    if (legType != null)
+                    {
+                        UnityEngine.Object[] legs = UnityEngine.Object.FindObjectsOfType(legType);
+                        if (legs != null && legs.Length > 0)
+                        {
+                            MethodInfo doDmg = legType.GetMethod("DoDamage", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                            FieldInfo curLife = legType.GetField("current_life", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.FlattenHierarchy);
+                            foreach (UnityEngine.Object l in legs)
+                            {
+                                float hp = curLife != null ? (float)curLife.GetValue(l) : 1f;
+                                if (hp > 0f && doDmg != null)
+                                {
+                                    doDmg.Invoke(l, new object[] { 1000f });
+                                    Debug.Log("MRB_BOSS85 skipped BossLeg " + l.name + " toward phase " + bossPhase);
+                                }
+                            }
+                        }
+                    }
+                }
+                if (bossPhase >= 4)
+                {
+                    Type nekroType = DiagGame.Type("BossNekro");
+                    if (nekroType != null)
+                    {
+                        UnityEngine.Object[] nekros = UnityEngine.Object.FindObjectsOfType(nekroType);
+                        if (nekros != null && nekros.Length > 0)
+                        {
+                            FieldInfo nekrosArr = nekroType.GetField("nekros", BindingFlags.Instance | BindingFlags.Public);
+                            FieldInfo invinc = nekroType.GetField("invincible", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.FlattenHierarchy);
+                            FieldInfo curLife = nekroType.GetField("current_life", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.FlattenHierarchy);
+                            MethodInfo dmg = nekroType.GetMethod("Damage", BindingFlags.Instance | BindingFlags.Public, null, new[] { typeof(Vector2) }, null);
+                            foreach (UnityEngine.Object n in nekros)
+                            {
+                                GameObject[] arr = nekrosArr != null ? nekrosArr.GetValue(n) as GameObject[] : null;
+                                float hp = curLife != null ? (float)curLife.GetValue(n) : 0f;
+                                if (arr != null && arr.Length > 0 && hp > 0f && dmg != null)
+                                {
+                                    if (invinc != null) invinc.SetValue(n, false);
+                                    dmg.Invoke(n, new object[] { new Vector2(10000f, 0f) });
+                                    Debug.Log("MRB_BOSS85 triggered SpawnNekros (phase 4 / RGBSplit) on " + n.name);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("MRB_BOSS85 advance failed: " + ex.Message);
+            }
         }
 
         // -mrb-scene-timeout <s>: a level scene still running s seconds after it first started (restarts after a

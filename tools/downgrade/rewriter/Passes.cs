@@ -429,7 +429,59 @@ partial class DowngradeAssemblies
                              Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, hitCollider), Instruction.Create(OpCodes.Ldstr, "Character.Punch"),
                              Instruction.Create(OpCodes.Call, CompatMethod(module, "Guards", "NoCharacter")), Instruction.Create(OpCodes.Br, hurt.Next));
         Count("guards Character.Punch HurtReal on no Character", 1);
-        return 2 + guarded + 2;
+
+        // Level 8-5 BossWall.LateUpdate uses audio_source.pitch before Update() has fetched GameManager.GetMusicSource()
+        // (docs/code.md: 2 guaranteed NREs at the start of Level 8-5). Fetch it lazily and return if still null.
+        int extraGuards = 0;
+        TypeDefinition bossWall = GameType(module, "BossWall");
+        TypeDefinition gameManager = GameType(module, "GameManager");
+        if (bossWall != null && gameManager != null)
+        {
+            MethodDefinition bwLate = MenuMethod(bossWall, "LateUpdate");
+            FieldDefinition managePitch = bossWall.Fields.Single(f => f.Name == "manage_pitch_music");
+            FieldDefinition audioSrc = bossWall.Fields.Single(f => f.Name == "audio_source");
+            MethodDefinition getMusic = gameManager.Methods.Single(m => m.Name == "GetMusicSource" && m.IsStatic && m.Parameters.Count == 0);
+            MethodReference objEq = (MethodReference)parentTests[0].Next.Next.Operand;  // UnityEngine.Object::op_Equality
+            Instruction firstLate = bwLate.Body.Instructions[0];
+            Instruction retLate = bwLate.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
+            Prepend(bwLate,
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, managePitch), Instruction.Create(OpCodes.Brfalse, firstLate),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, audioSrc), Instruction.Create(OpCodes.Ldnull),
+                    Instruction.Create(OpCodes.Call, objEq), Instruction.Create(OpCodes.Brfalse, firstLate),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, getMusic), Instruction.Create(OpCodes.Stfld, audioSrc),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, audioSrc), Instruction.Create(OpCodes.Ldnull),
+                    Instruction.Create(OpCodes.Call, objEq), Instruction.Create(OpCodes.Brtrue, retLate));
+            Count("guards BossWall.LateUpdate audio_source", 1);
+            extraGuards++;
+        }
+
+        // Survival 6 Mortar.Update throws NRE on ReturnToMenu when wait_before_fall_timer > 0 and target player p
+        // (or p.ground_box) was destroyed by GameManager.ResetVariables (docs/code.md).
+        TypeDefinition mortar = GameType(module, "Mortar");
+        if (mortar != null)
+        {
+            MethodDefinition mUpd = MenuMethod(mortar, "Update");
+            FieldDefinition waitTimer = mortar.Fields.Single(f => f.Name == "wait_before_fall_timer");
+            FieldDefinition pField = mortar.Fields.Single(f => f.Name == "p");
+            FieldDefinition groundBox = character.Fields.Single(f => f.Name == "ground_box");
+            MethodReference objEq = (MethodReference)parentTests[0].Next.Next.Operand;  // UnityEngine.Object::op_Equality
+            Instruction firstUpd = mUpd.Body.Instructions[0];
+            Instruction retUpd = mUpd.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
+            Instruction clearTimer = Instruction.Create(OpCodes.Ldarg_0);
+            Prepend(mUpd,
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, waitTimer),
+                    Instruction.Create(OpCodes.Ldc_R4, 0f), Instruction.Create(OpCodes.Ble_Un, firstUpd),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, pField), Instruction.Create(OpCodes.Ldnull),
+                    Instruction.Create(OpCodes.Call, objEq), Instruction.Create(OpCodes.Brtrue, clearTimer),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, pField), Instruction.Create(OpCodes.Ldfld, groundBox),
+                    Instruction.Create(OpCodes.Ldnull), Instruction.Create(OpCodes.Call, objEq), Instruction.Create(OpCodes.Brfalse, firstUpd),
+                    clearTimer, Instruction.Create(OpCodes.Ldc_R4, 0f), Instruction.Create(OpCodes.Stfld, waitTimer),
+                    Instruction.Create(OpCodes.Br, retUpd));
+            Count("guards Mortar.Update destroyed player", 1);
+            extraGuards++;
+        }
+
+        return 2 + guarded + 2 + extraGuards;
     }
 
     // Each collider.transform.parent.GetComponentInChildren<T>() in a method (only T named only, if given) becomes

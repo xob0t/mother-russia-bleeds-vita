@@ -214,7 +214,163 @@ partial class DowngradeAssemblies
             cachedRb++;
         }
         Count("crowd Weapon.CheckBottom cached body_rigidbody2D", cachedRb);
-        return 2 + cachedRb;
+        // Weapon.UpdateBoxes checks `base.transform.parent.name == "ActionPoint"` every fixed step for every held
+        // weapon, allocating a managed string from C++ UTF-8 each time. Replace with PerfCrowd.IsActionPoint(parent).
+        int actionPointCached = 0;
+        MethodDefinition updateBoxes = weapon.Methods.Single(m => m.Name == "UpdateBoxes" && m.HasBody && m.Parameters.Count == 0);
+        MethodReference isActionPoint = CompatMethod(module, "PerfCrowd", "IsActionPoint");
+        foreach (Instruction call in updateBoxes.Body.Instructions.Where(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) && Calls(i, "UnityEngine.Object", "get_name")).ToArray())
+        {
+            if (call.Next != null && call.Next.OpCode == OpCodes.Ldstr && (string)call.Next.Operand == "ActionPoint" &&
+                call.Next.Next != null && Calls(call.Next.Next, "System.String", "op_Equality"))
+            {
+                ILProcessor apIl = updateBoxes.Body.GetILProcessor();
+                Instruction ldstr = call.Next;
+                Instruction eq = ldstr.Next;
+                call.OpCode = OpCodes.Call;
+                call.Operand = isActionPoint;
+                apIl.Remove(ldstr);
+                apIl.Remove(eq);
+                actionPointCached++;
+            }
+        }
+        Count("crowd Weapon.UpdateBoxes cached ActionPoint", actionPointCached);
+        return 2 + cachedRb + actionPointCached;
+    }
+
+    // Character.Update & Character.LateUpdate hot-path trims (runs before HookAnimatorNames so inserted IsName gets hashed):
+    // 1. Character.Update rustine 4/5: gate grounded&&...&&!anim.IsInTransition(0) on (throwing != 0 || catched_back) so
+    //    every idle/walking character skips the native Animator.IsInTransition(0) call on 99.9% of frames.
+    // 2. Character.Update rustine 8: check anim_info.IsName("Ejected") before body_rigidbody2D.velocity == Vector2.zero
+    //    so grounded characters skip the native Rigidbody2D.get_velocity call on 99% of frames.
+    // 3. Character.LateUpdate: replace base.transform.rotation.eulerAngles.z == 180f with PerfCrowd.IsFlipped180Z(transform)
+    //    to skip Quaternion->Euler trig math on the 99.9% of frames with identity rotation.
+    static int HookCharacterHotPaths(ModuleDefinition module)
+    {
+        TypeDefinition character = GameType(module, "Character");
+        if (character == null) return 0;
+        int patched = 0;
+
+        // 1 & 2: Character.Update
+        MethodDefinition upd = MenuMethod(character, "Update");
+        if (upd != null)
+        {
+            FieldDefinition groundedF = character.Fields.Single(f => f.Name == "grounded");
+            FieldDefinition throwingF = character.Fields.Single(f => f.Name == "throwing");
+            FieldDefinition catchedBackF = character.Fields.Single(f => f.Name == "catched_back");
+            FieldDefinition bodyRbF = character.Fields.Single(f => f.Name == "body_rigidbody2D");
+            FieldDefinition animInfoF = character.Fields.Single(f => f.Name == "anim_info");
+
+            // Rustine 4/5: find `ldstr "rustine 4 : "` then walk backwards to the `ldarg.0; ldfld grounded; brfalse <after>`
+            // that guards the whole block containing both rustine 4 (throwing != 0) and rustine 5 (catched_back).
+            Instruction r4 = upd.Body.Instructions.SingleOrDefault(i => i.OpCode == OpCodes.Ldstr && (string)i.Operand == "rustine 4 : ");
+            if (r4 != null)
+            {
+                Instruction guardStart = null;
+                Instruction skipTarget = null;
+                for (Instruction cur = r4.Previous; cur != null; cur = cur.Previous)
+                {
+                    if (cur.OpCode == OpCodes.Ldfld && cur.Operand == groundedF &&
+                        cur.Previous != null && cur.Previous.OpCode == OpCodes.Ldarg_0 &&
+                        cur.Next != null && (cur.Next.OpCode == OpCodes.Brfalse || cur.Next.OpCode == OpCodes.Brfalse_S))
+                    {
+                        guardStart = cur.Previous;
+                        skipTarget = (Instruction)cur.Next.Operand;
+                        break;
+                    }
+                }
+                if (guardStart != null && skipTarget != null)
+                {
+                    InsertBeforeRetarget(upd, guardStart,
+                                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, throwingF), Instruction.Create(OpCodes.Brtrue, guardStart),
+                                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, catchedBackF), Instruction.Create(OpCodes.Brfalse, skipTarget));
+                    Count("crowd Character.Update rustine4/5 gate", 1);
+                    patched++;
+                }
+            }
+
+            // Rustine 8: find `ldstr "rustine 8"`, then walk backwards to `ldarg.0; ldfld body_rigidbody2D; callvirt get_velocity`
+            // and insert `if (!anim_info.IsName("Ejected")) goto skipTarget;` right before it.
+            Instruction r8 = upd.Body.Instructions.SingleOrDefault(i => i.OpCode == OpCodes.Ldstr && (string)i.Operand == "rustine 8");
+            if (r8 != null)
+            {
+                Instruction velLoad = null;
+                Instruction skipTarget = null;
+                MethodReference isNameMethod = null;
+                for (Instruction cur = r8.Previous; cur != null; cur = cur.Previous)
+                {
+                    if (isNameMethod == null && (cur.OpCode == OpCodes.Call || cur.OpCode == OpCodes.Callvirt) && Calls(cur, "UnityEngine.AnimatorStateInfo", "IsName"))
+                        isNameMethod = (MethodReference)cur.Operand;
+                    if (cur.OpCode == OpCodes.Ldfld && cur.Operand == bodyRbF &&
+                        cur.Previous != null && cur.Previous.OpCode == OpCodes.Ldarg_0 &&
+                        cur.Next != null && Calls(cur.Next, "UnityEngine.Rigidbody2D", "get_velocity"))
+                    {
+                        velLoad = cur.Previous;
+                        // Find the brfalse right after Vector2.op_Equality(velocity, Vector2.zero)
+                        for (Instruction fwd = cur.Next; fwd != null && fwd != r8; fwd = fwd.Next)
+                        {
+                            if (fwd.OpCode == OpCodes.Brfalse || fwd.OpCode == OpCodes.Brfalse_S)
+                            {
+                                skipTarget = (Instruction)fwd.Operand;
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                }
+                if (velLoad != null && skipTarget != null && isNameMethod != null)
+                {
+                    InsertBeforeRetarget(upd, velLoad,
+                                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, animInfoF),
+                                         Instruction.Create(OpCodes.Ldstr, "Ejected"),
+                                         Instruction.Create(OpCodes.Call, isNameMethod),
+                                         Instruction.Create(OpCodes.Brfalse, skipTarget));
+                    Count("crowd Character.Update rustine8 Ejected-first", 1);
+                    patched++;
+                }
+            }
+        }
+
+        // 3: Character.LateUpdate: base.transform.rotation.eulerAngles.z == 180f -> PerfCrowd.IsFlipped180Z(base.transform)
+        MethodDefinition late = MenuMethod(character, "LateUpdate");
+        if (late != null)
+        {
+            MethodReference isFlipped = CompatMethod(module, "PerfCrowd", "IsFlipped180Z");
+            foreach (Instruction ldc in late.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldc_R4 && (float)i.Operand == 180f).ToArray())
+            {
+                // Expect: ... get_transform -> get_rotation -> (stloc/ldloca) -> get_eulerAngles -> (stloc/ldloca) -> ldfld z -> ldc.r4 180 -> bne.un <target>
+                Instruction br = ldc.Next;
+                if (br == null || (br.OpCode != OpCodes.Bne_Un && br.OpCode != OpCodes.Bne_Un_S)) continue;
+                Instruction zFld = ldc.Previous;
+                if (zFld == null || zFld.OpCode != OpCodes.Ldfld || ((FieldReference)zFld.Operand).Name != "z") continue;
+                Instruction getRot = null;
+                int back = 0;
+                for (Instruction cur = zFld.Previous; cur != null && back < 10; cur = cur.Previous, back++)
+                {
+                    if ((cur.OpCode == OpCodes.Call || cur.OpCode == OpCodes.Callvirt) && Calls(cur, "UnityEngine.Transform", "get_rotation"))
+                    {
+                        getRot = cur;
+                        break;
+                    }
+                }
+                if (getRot == null) continue;
+                ILProcessor il = late.Body.GetILProcessor();
+                // Replace get_rotation..ldc.r4 180 with Call IsFlipped180Z, and change bne.un -> brfalse.
+                getRot.OpCode = OpCodes.Call;
+                getRot.Operand = isFlipped;
+                Instruction curDel = getRot.Next;
+                while (curDel != null && curDel != br)
+                {
+                    Instruction nextDel = curDel.Next;
+                    il.Remove(curDel);
+                    curDel = nextDel;
+                }
+                br.OpCode = br.OpCode == OpCodes.Bne_Un_S ? OpCodes.Brfalse_S : OpCodes.Brfalse;
+                Count("crowd Character.LateUpdate IsFlipped180Z", 1);
+                patched++;
+            }
+        }
+        return patched;
     }
 
     // -mrb-xf-same (PerfCrowdXf.cs): the transform writes of Character and the types derived from it, Weapon,

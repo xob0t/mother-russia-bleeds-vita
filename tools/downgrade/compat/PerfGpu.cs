@@ -320,6 +320,7 @@ namespace MrbCompat
 
         void Start()
         {
+            isLevel85 = SceneName() == "Level_8-5";
             ReadLive(true);
             if (settings == null) Apply(Parse(Platform.Args, Platform.Vita), "start");
         }
@@ -327,9 +328,12 @@ namespace MrbCompat
         // The active scene changed (OnLevelWasLoaded didn't come for the levels on the console: the game loads them
         // asynchronously behind its Loading scene).
         int sceneIndex = -2;
+        bool isLevel85;
 
         void SceneChanged()
         {
+            isLevel85 = SceneName() == "Level_8-5";
+            particleSpawnSeen = -1;
             particleOriginals.Clear();
             hidden.Clear();
             nextEffects = nextParticles = nextHide = 0f;
@@ -431,7 +435,7 @@ namespace MrbCompat
                 nextEffects = now + 0.25f;
                 ManageEffects();
             }
-            if (now >= nextParticles && (settings.particles != 1f || particleOriginals.Count > 0 || (Platform.Vita && SceneName() == "Level_8-5")))
+            if (now >= nextParticles && (settings.particles != 1f || particleOriginals.Count > 0 || (Platform.Vita && isLevel85)))
             {
                 nextParticles = now + 0.5f;
                 ScaleParticles();
@@ -482,6 +486,7 @@ namespace MrbCompat
         void Apply(Settings next, string why)
         {
             // The particle and hide settings start again from the game's state.
+            particleSpawnSeen = -1;
             foreach (ParticleOriginal original in particleOriginals.Values)
                 if (original.system != null) Restore(original);
             particleOriginals.Clear();
@@ -497,6 +502,7 @@ namespace MrbCompat
             PerfGpuDelirium.Apply(settings);
             PerfGpuHeal.Apply(settings);
             PerfGpuKeepRt.Apply(settings);
+            PerfGpuRes.SettingsChanged();
             Log(why);
         }
 
@@ -591,17 +597,16 @@ namespace MrbCompat
                         Behaviour b = o as Behaviour;
                         if (b == null || !b.gameObject.scene.IsValid()) continue;  // assets and prefabs
                         bool wanted = !Neutral(b);
-                        string state = b.GetInstanceID() + (wanted ? " on" : " off") + GammaText(b);
                         if (b.enabled != wanted)
                         {
                             b.enabled = wanted;
                             if (bcgTouched.Count > 64) Prune();
-                            bcgTouched[b.GetInstanceID()] = b;
-                            Debug.Log("MRB_GPU bcg " + (wanted ? "on " : "off ") + b.name + (wanted ? " (not neutral)" : " (neutral)") + GammaText(b));
+                            int id = b.GetInstanceID();
+                            bcgTouched[id] = b;
+                            string gamma = GammaText(b);
+                            bcgLast = id + (wanted ? " on" : " off") + gamma;
+                            Debug.Log("MRB_GPU bcg " + (wanted ? "on " : "off ") + b.name + (wanted ? " (not neutral)" : " (neutral)") + gamma);
                         }
-                        else if (state != bcgLast && bcgTouched.ContainsKey(b.GetInstanceID()))
-                            Debug.Log("MRB_GPU bcg check " + b.name + " enabled=" + b.enabled + GammaText(b));
-                        bcgLast = state;
                     }
                 }
                 else if (bcgTouched.Count > 0)
@@ -620,6 +625,18 @@ namespace MrbCompat
 
         static readonly string[] DefaultRainNames = { "Rain", "_Test" };
         PerfFind particleFind;
+        int particleSpawnSeen = -1;
+
+        // Disable RGBSplit while its Amount is 0 (no-op Graphics.Blit in Phase 4 before Real Nekro is damaged),
+        // matching -mrb-gpu-bcg auto: avoids a 6 ms/frame 960x540 RT pass that changes zero pixels.
+        public static void SyncRgbSplit(Behaviour rgbSplit, float amount)
+        {
+            if (rgbSplit == null) return;
+            Settings s = instance != null ? instance.settings : null;
+            if (s == null || s.bcg != "auto") return;
+            bool want = amount > 0.001f;
+            if (rgbSplit.enabled != want) rgbSplit.enabled = want;
+        }
 
         // -mrb-gpu-particles: emission rate and bursts times f; the originals come back when f returns to 1.
         void ScaleParticles()
@@ -627,7 +644,7 @@ namespace MrbCompat
             if (settings == null) return;
             float f = settings.particles;
             string[] names = settings.particleNames;
-            if (f == 1f && names == null && Platform.Vita && SceneName() == "Level_8-5")
+            if (f == 1f && names == null && Platform.Vita && isLevel85)
             {
                 f = 0.5f;
                 names = DefaultRainNames;
@@ -638,12 +655,15 @@ namespace MrbCompat
                 foreach (ParticleOriginal original in particleOriginals.Values)
                     if (original.system != null) Restore(original);
                 particleOriginals.Clear();
+                particleSpawnSeen = -1;
                 return;
             }
+            if (PerfFind.Enabled && particleFind != null && particleSpawnSeen == PerfSpawn.Made) return;
             IEnumerable<ParticleSystem> systems;
             if (PerfFind.Enabled)
             {
                 if (particleFind == null) particleFind = new PerfFind(typeof(ParticleSystem));
+                particleSpawnSeen = PerfSpawn.Made;
                 var list = new List<ParticleSystem>();
                 foreach (Component c in particleFind.All())
                 {

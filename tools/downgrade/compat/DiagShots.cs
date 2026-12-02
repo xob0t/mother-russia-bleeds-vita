@@ -105,7 +105,7 @@ namespace MrbCompat
                     RenderTexture.active = target;
                 }
                 picture.ReadPixels(new Rect(0, 0, width, height), 0, 0, false);
-                picture.Apply(false);
+                if (!Platform.Vita) picture.Apply(false);
                 File.WriteAllBytes(path, ImageConversion.EncodeToPNG(picture));
                 Debug.Log("MRB_SHOT " + path + " ms=" + DiagFlags.F(watch.Elapsed.TotalMilliseconds, 0));
             }

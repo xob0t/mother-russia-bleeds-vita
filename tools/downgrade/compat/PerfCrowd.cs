@@ -53,6 +53,31 @@ namespace MrbCompat
 
     public class PerfCrowd : MonoBehaviour
     {
+        static readonly Dictionary<int, bool> actionPointCache = new Dictionary<int, bool>();
+
+        // Character.LateUpdate: avoids Quaternion -> Euler trig math on the 99.9% of frames with identity rotation.
+        public static bool IsFlipped180Z(Transform t)
+        {
+            if ((object)t == null) return false;
+            Quaternion q = t.rotation;
+            if (q.z == 0f && q.x == 0f && q.y == 0f) return false;
+            return q.eulerAngles.z == 180f;
+        }
+
+        // Weapon.UpdateBoxes: caches parent.name == "ActionPoint" per Transform instance to avoid allocating a
+        // managed string on every FixedUpdate of every held weapon.
+        public static bool IsActionPoint(Transform parent)
+        {
+            if ((object)parent == null) return false;
+            int id = parent.GetInstanceID();
+            bool result;
+            if (actionPointCache.TryGetValue(id, out result)) return result;
+            if (actionPointCache.Count > 512) actionPointCache.Clear();
+            result = parent.name == "ActionPoint";
+            actionPointCache[id] = result;
+            return result;
+        }
+
         static bool installed;
         static readonly string[] Flags = { "-mrb-anim-hash", "-mrb-weapon-rest", "-mrb-xf-same", "-mrb-cast-reuse", "-mrb-crowd-sleep", "-mrb-crowd-ko", "-mrb-crowd-hz", "-mrb-crowd-hz-load", "-mrb-crowd-shadows", "-mrb-crowd-ab", "-mrb-crowd-profile", "-mrb-crowd-alt", "-mrb-wall-cast", "-mrb-anim-batch", "-mrb-enemy-count" };
 
