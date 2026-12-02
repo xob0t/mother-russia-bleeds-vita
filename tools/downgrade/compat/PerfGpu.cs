@@ -629,6 +629,7 @@ namespace MrbCompat
 
         static readonly string[] DefaultRainNames = { "Rain", "_Test" };
         PerfFind particleFind;
+        readonly List<ParticleSystem> particleScratch = new List<ParticleSystem>();
         int particleSpawnSeen = -1, particleEpochSeen = -1, particleSceneSig = int.MinValue;
 
         static int SceneSig()
@@ -679,23 +680,22 @@ namespace MrbCompat
                 int made = PerfSpawn.Made;
                 if (particleFind != null && particleSpawnSeen == made && particleEpochSeen == epoch && particleSceneSig == sig) return;
                 if (particleFind == null) particleFind = new PerfFind(typeof(ParticleSystem));
-                int beforeCollects = particleFind.Collects;
                 List<Component> all = particleFind.All();
-                // Cache snapshot only after a successful Collect() so a throttled/failed Collect retries next tick.
-                if (particleFind.Collects > beforeCollects)
+                // Cache the exact spawn generation that All() actually consumed once synchronized.
+                if (particleFind.Valid)
                 {
-                    particleSpawnSeen = made;
+                    particleSpawnSeen = particleFind.LastMade;
                     particleEpochSeen = epoch;
                     particleSceneSig = sig;
                 }
-                var list = new List<ParticleSystem>(all.Count);
+                particleScratch.Clear();
                 for (int i = 0; i < all.Count; i++)
                 {
                     ParticleSystem ps = all[i] as ParticleSystem;
                     // Scale inactive scene systems too so activating one later (e.g. Weapon.cs) inherits scaling.
-                    if (ps != null) list.Add(ps);
+                    if (ps != null) particleScratch.Add(ps);
                 }
-                systems = list;
+                systems = particleScratch;
             }
             else systems = FindObjectsOfType<ParticleSystem>();
             foreach (ParticleSystem system in systems)
