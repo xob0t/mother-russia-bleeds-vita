@@ -115,7 +115,7 @@ To check on the PS Vita, look for these lines in `ux0:data/MRB/log.txt`:
 
 Then:
 - walk the lists up and down, and open and close CONTROLS in both menus;
-- check that the player selection shows only PLAYER 1, that Cross adds only PLAYER 1, and that the ready screen shows no ADD BOT prompt (outside VERSUS);
+- check that the player selection shows only PLAYER 1, that Cross adds only PLAYER 1, and that the ready screen shows the ADD BOT prompt (or hides it outside VERSUS when `-mrb-players solo` is passed);
 - check that a level's HUD shows no PRESS START for players 2-4;
 - check that the loading screen says PRESS START;
 - in both options lists, check that 30 FPS LOCK sits between MUSIC and GAMMA with no gap, that up and down pass over it in order, and that left and right switch it between OFF and ON, each change logging `MRB_FPSLOCK on -> vsync 2` or `off -> vsync 1` and, 3 s later, `MRB_FPSLOCK measured`: about 30 fps with ON, and whatever the scene reaches up to 60 with OFF;
