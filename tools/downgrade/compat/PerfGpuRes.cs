@@ -123,6 +123,7 @@ namespace MrbCompat
         }
 
         static readonly System.Collections.Generic.Dictionary<int, CanvasOriginal> canvases = new System.Collections.Generic.Dictionary<int, CanvasOriginal>();
+        static PerfFind canvasFind;
         static float nextCanvasScan, canvasScale = 1f;
 
         static void ScaleCanvases(Camera camera, float scale)
@@ -149,7 +150,18 @@ namespace MrbCompat
             nextCanvasScan = now + 2f;
             if (scale != canvasScale) RestoreCanvases();
             canvasScale = scale;
-            foreach (Canvas canvas in UnityEngine.Object.FindObjectsOfType<Canvas>())
+            System.Collections.Generic.List<Canvas> allCanvases = new System.Collections.Generic.List<Canvas>();
+            if (PerfFind.Enabled)
+            {
+                if (canvasFind == null) canvasFind = new PerfFind(typeof(Canvas));
+                foreach (Component c in canvasFind.All())
+                {
+                    Canvas cv = c as Canvas;
+                    if (cv != null && cv.gameObject.activeInHierarchy) allCanvases.Add(cv);
+                }
+            }
+            else allCanvases.AddRange(UnityEngine.Object.FindObjectsOfType<Canvas>());
+            foreach (Canvas canvas in allCanvases)
             {
                 if (!canvas.isRootCanvas || canvas.renderMode != RenderMode.ScreenSpaceCamera || canvas.worldCamera != camera) continue;
                 if (canvases.ContainsKey(canvas.GetInstanceID())) continue;

@@ -12,8 +12,11 @@ namespace MrbCompat
     public static class PerfCache
     {
         static int mode = -1;
-        static Camera main;
-        static int mainFrame = -1;
+        static Camera main, vpCam;
+        static int mainFrame = -1, vpFrame = -1;
+        static bool vpValid;
+        static Vector3 vpPos;
+        static float vpInvW, vpInvH;
         static readonly Dictionary<string, int> layers = new Dictionary<string, int>();
         static readonly string[] seenNames = new string[16];
         static readonly int[] seenLayers = new int[16];
@@ -38,6 +41,38 @@ namespace MrbCompat
                 mainFrame = frame;
             }
             return main;
+        }
+
+        public static Vector3 WorldToViewportPoint(Camera cam, Vector3 p)
+        {
+            if (!On || (object)cam == null) return cam.WorldToViewportPoint(p);
+            int frame = Time.frameCount;
+            if (frame != vpFrame || !ReferenceEquals(cam, vpCam))
+            {
+                vpCam = cam;
+                vpFrame = frame;
+                vpValid = false;
+                if (cam != null && cam.orthographic && cam.isActiveAndEnabled)
+                {
+                    Transform t = cam.transform;
+                    Quaternion rot = t.rotation;
+                    if (rot.x == 0f && rot.y == 0f && rot.z == 0f)
+                    {
+                        float h = cam.orthographicSize;
+                        float w = h * cam.aspect;
+                        if (h > 0f && w > 0f)
+                        {
+                            vpPos = t.position;
+                            vpInvW = 0.5f / w;
+                            vpInvH = 0.5f / h;
+                            vpValid = true;
+                        }
+                    }
+                }
+            }
+            if (vpValid)
+                return new Vector3((p.x - vpPos.x) * vpInvW + 0.5f, (p.y - vpPos.y) * vpInvH + 0.5f, p.z - vpPos.z);
+            return cam.WorldToViewportPoint(p);
         }
 
         public static int NameToLayer(string name)

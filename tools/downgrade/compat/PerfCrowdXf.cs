@@ -94,5 +94,25 @@ namespace MrbCompat
             if (PerfCrowdGate.Xf) Written++;
             rb.velocity = v;
         }
+
+        public static void SetSortingOrder(Renderer r, int order)
+        {
+            if (PerfCrowdGate.Xf)
+            {
+                if (r.sortingOrder == order) { Skipped++; return; }
+                Written++;
+            }
+            r.sortingOrder = order;
+        }
+
+        public static void SetFlipX(SpriteRenderer r, bool flip)
+        {
+            if (PerfCrowdGate.Xf)
+            {
+                if (r.flipX == flip) { Skipped++; return; }
+                Written++;
+            }
+            r.flipX = flip;
+        }
     }
 }

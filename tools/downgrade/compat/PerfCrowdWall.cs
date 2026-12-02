@@ -322,6 +322,22 @@ namespace MrbCompat
             return found;
         }
 
+        static readonly RaycastHit2D[] emptyHits = new RaycastHit2D[0];
+        static readonly RaycastHit2D[] scratchHits = new RaycastHit2D[24];
+        static readonly RaycastHit2D[][] hitPools = new RaycastHit2D[24][];
+
+        // Zero-alloc LinecastAll replacement for Enemy.DetectTarget (consumed synchronously before returning).
+        public static RaycastHit2D[] LinecastAll(Vector2 start, Vector2 end, int layerMask)
+        {
+            int n = Physics2D.LinecastNonAlloc(start, end, scratchHits, layerMask);
+            if (n <= 0) return emptyHits;
+            if (n >= scratchHits.Length) return Physics2D.LinecastAll(start, end, layerMask);
+            RaycastHit2D[] pool = hitPools[n];
+            if (pool == null) pool = hitPools[n] = new RaycastHit2D[n];
+            System.Array.Copy(scratchHits, pool, n);
+            return pool;
+        }
+
         public static int Count { get { return walls.Count; } }
     }
 }

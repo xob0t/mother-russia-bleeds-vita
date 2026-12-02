@@ -159,7 +159,7 @@ namespace MrbCompat
         }
 
         // The per-frame gates.
-        static int lateEvery, animEvery, updateEvery, crowdAiEvery, frameStagger;
+        static int lateEvery, animEvery, updateEvery, crowdAiEvery, crowdLateEvery, frameStagger;
         static bool animEver, updateEver;
         static int enemyFrame = -1, enemyCountThisFrame, prevEnemyCount;
 
@@ -167,23 +167,25 @@ namespace MrbCompat
         public static int AnimEvery { get { return animEvery; } }
         public static int UpdateEvery { get { return updateEvery; } }
         public static int CrowdAiEvery { get { return crowdAiEvery; } }
+        public static int CrowdLateEvery { get { return crowdLateEvery; } }
 
-        public static void ConfigureFrame(int late, int anim, int update, int crowdAi = 0)
+        public static void ConfigureFrame(int late, int anim, int update, int crowdAi = 0, int crowdLate = 0)
         {
             lateEvery = late > 1 ? late : 0;
             animEvery = anim > 1 ? anim : 0;
             updateEvery = update > 1 ? update : 0;
             crowdAiEvery = crowdAi > 1 ? crowdAi : 0;
+            crowdLateEvery = crowdLate > 1 ? crowdLate : 0;
             animEver |= animEvery > 1;
             updateEver |= updateEvery > 1 || crowdAiEvery > 1;
             // Once on, the hooks keep running so paused Animators and owed time are given back.
-            PerfPhysicsGate.Late = lateEvery > 1 || animEver || batchEver;
+            PerfPhysicsGate.Late = lateEvery > 1 || crowdLateEvery > 1 || animEver || batchEver;
             PerfPhysicsGate.Update = updateEver;
         }
 
         // mrb_late counts down to the next full LateUpdate (0: not idle); mrb_anim to the next Animator step (0: the
         // game's, enabled; > 0 paused by us), mrb_anim_dt the time it owes.
-        public static bool SkipLate(bool quiet, ref int late, ref int animState, ref float animTime, Animator anim, bool controls)
+        public static bool SkipLate(bool quiet, bool crowdLate, bool visible, ref int late, ref int animState, ref float animTime, Animator anim, bool controls)
         {
             lateCalls++;
             if (batchEvery > 1 || animState < 0 || (animState > 0 && animEvery <= 1)) return BatchLate(quiet, controls, ref late, ref animState, ref animTime, anim);
@@ -225,16 +227,18 @@ namespace MrbCompat
                 animState = 0;
                 animTime = 0f;
             }
-            if (!quiet || lateEvery <= 1)
+            int rate = quiet && lateEvery > 1 ? lateEvery :
+                       (crowdLate && crowdLateEvery > 1 ? (!visible ? 4 : (prevEnemyCount >= 8 ? crowdLateEvery : 0)) : 0);
+            if (rate <= 1)
             {
                 late = 0;
                 return false;
             }
             lateQuiet++;
-            if (late <= 0 || late > lateEvery) late = 1 + frameStagger++ % lateEvery;
+            if (late <= 0 || late > rate) late = 1 + frameStagger++ % rate;
             if (--late == 0)
             {
-                late = lateEvery;
+                late = rate;
                 return false;
             }
             lateSkipped++;
@@ -282,7 +286,7 @@ namespace MrbCompat
         {
             batchEvery = n > 1 ? n : 0;
             batchEver |= batchEvery > 1;
-            PerfPhysicsGate.Late = lateEvery > 1 || animEver || batchEver;
+            PerfPhysicsGate.Late = lateEvery > 1 || crowdLateEvery > 1 || animEver || batchEver;
         }
 
         public static void Wake(Animator anim)
@@ -443,7 +447,7 @@ namespace MrbCompat
         static bool deltaRaised;
         static float deltaKept;
 
-        public static bool SkipUpdate(bool quiet, bool crowdWalk, ref int count, ref float owed, ref float delta)
+        public static bool SkipUpdate(bool quiet, bool crowdWalk, bool visible, ref int count, ref float owed, ref float delta)
         {
             if (deltaRaised)
             {
@@ -459,7 +463,8 @@ namespace MrbCompat
             }
             enemyCountThisFrame++;
             updateCalls++;
-            int rate = quiet && updateEvery > 1 ? updateEvery : (crowdWalk && crowdAiEvery > 1 && prevEnemyCount >= 6 ? crowdAiEvery : 0);
+            int rate = quiet && updateEvery > 1 ? updateEvery :
+                       (crowdWalk && crowdAiEvery > 1 ? (!visible ? 4 : (prevEnemyCount >= 6 ? crowdAiEvery : 0)) : 0);
             if (rate > 1)
             {
                 updateQuiet++;

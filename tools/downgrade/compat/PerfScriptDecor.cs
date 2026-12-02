@@ -48,6 +48,7 @@ namespace MrbCompat
                 blinkVals.Remove(id);
             }
             if (light == null) return;
+            if (On && light.cullingMask == 0) return;
             Vector2 prev;
             if (On && blinkVals.TryGetValue(id, out prev) && prev.x == intensity && prev.y == range) return;
             blinkVals[id] = new Vector2(intensity, range);

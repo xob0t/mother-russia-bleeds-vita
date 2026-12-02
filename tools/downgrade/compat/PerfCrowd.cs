@@ -161,7 +161,7 @@ namespace MrbCompat
             else PerfCrowdShadow.Configure(0, 0);
             hzLoad = s.HzLoad;
             hzFixed = s.Hz;
-            PerfPhysicsStep.ForceHz(s.Hz > 0 ? s.Hz : loaded ? 30 : 0);
+            PerfPhysicsStep.ForceHz(s.Hz > 0 ? s.Hz : loadedHz);
         }
 
         static void Apply(Settings s, string why)
@@ -296,44 +296,60 @@ namespace MrbCompat
         // rate once it stays above 55 fps for 3 s, and never sooner than 5 s after a change. Off in Menu/Loading. A heavy
         // fight then runs fewer fixed steps a frame; a calm stretch near 60 fps keeps the game's 50 Hz. MRB_CROWD hz-load lines.
         static int hzLoad, hzFixed;
-        static bool loaded;
-        float loadAvg = 1f / 60f, loadBelow, loadAbove, loadSince, loadStart;
+        static int loadedHz;
+        float loadAvg = 1f / 60f, loadBelow, loadSevere, loadMid, loadAbove, loadSince, loadStart;
         int loadEpoch = -1;
 
         void LoadTick()
         {
             if (hzLoad <= 0 || hzFixed > 0)
             {
-                if (loaded && hzFixed <= 0) { loaded = false; PerfPhysicsStep.ForceHz(0); }
+                if (loadedHz != 0 && hzFixed <= 0) { loadedHz = 0; PerfPhysicsStep.ForceHz(0); }
                 return;
             }
             string scene = Scene();
             bool level = scene.StartsWith("Level_") || scene.StartsWith("Survival_");
             // A level's first seconds (its start and each checkpoint restart: PerfFind.LevelEpoch) have the load's long frames.
             if (PerfFind.LevelEpoch != loadEpoch) { loadEpoch = PerfFind.LevelEpoch; loadStart = Time.realtimeSinceStartup; }
-            if (Time.realtimeSinceStartup - loadStart < 3f) { loadBelow = loadAbove = 0f; return; }
+            if (Time.realtimeSinceStartup - loadStart < 3f) { loadBelow = loadSevere = loadMid = loadAbove = 0f; return; }
             float dt = Time.unscaledDeltaTime;
             if (!level || dt <= 0f || dt > 0.5f)
             {
-                if (!level && loaded) { loaded = false; PerfPhysicsStep.ForceHz(0); Debug.Log("MRB_CROWD hz-load off (" + scene + ")"); }
-                loadBelow = loadAbove = 0f;
+                if (!level && loadedHz != 0) { loadedHz = 0; PerfPhysicsStep.ForceHz(0); Debug.Log("MRB_CROWD hz-load off (" + scene + ")"); }
+                loadBelow = loadSevere = loadMid = loadAbove = 0f;
                 return;
             }
             loadAvg += (dt - loadAvg) * Mathf.Min(1f, dt);
             float fps = 1f / loadAvg, now = Time.realtimeSinceStartup;
             loadBelow = fps < hzLoad ? loadBelow + dt : 0f;
+            loadSevere = fps < 42f ? loadSevere + dt : 0f;
+            loadMid = fps > 47f ? loadMid + dt : 0f;
             loadAbove = fps > 55f ? loadAbove + dt : 0f;
-            if (now - loadSince < 5f) return;
-            if (!loaded && loadBelow >= 1f)
+            if (now - loadSince < 4f) return;
+            if (loadedHz != 24 && loadSevere >= 1.5f)
             {
-                loaded = true;
+                loadedHz = 24;
+                loadSince = now;
+                PerfPhysicsStep.ForceHz(24);
+                Debug.Log("MRB_CROWD hz-load 24 at " + fps.ToString("F1") + " fps in " + scene);
+            }
+            else if (loadedHz == 0 && loadBelow >= 1f)
+            {
+                loadedHz = 30;
                 loadSince = now;
                 PerfPhysicsStep.ForceHz(30);
                 Debug.Log("MRB_CROWD hz-load 30 at " + fps.ToString("F1") + " fps in " + scene);
             }
-            else if (loaded && loadAbove >= 3f)
+            else if (loadedHz == 24 && loadMid >= 2f)
             {
-                loaded = false;
+                loadedHz = 30;
+                loadSince = now;
+                PerfPhysicsStep.ForceHz(30);
+                Debug.Log("MRB_CROWD hz-load 30 (from 24) at " + fps.ToString("F1") + " fps in " + scene);
+            }
+            else if (loadedHz != 0 && loadAbove >= 3f)
+            {
+                loadedHz = 0;
                 loadSince = now;
                 PerfPhysicsStep.ForceHz(0);
                 Debug.Log("MRB_CROWD hz-load back at " + fps.ToString("F1") + " fps in " + scene);

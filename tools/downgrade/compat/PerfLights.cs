@@ -142,6 +142,7 @@ namespace MrbCompat
             public int cullMask;  // the layers to take out
             public string cullText = "";
             public float min = 0.001f;
+            public bool cullView = true;
             public string baked = "off";
             public string sceneLit = DefaultSceneLit;
             // -mrb-light-tiles: with list / list8, sprites larger than this are tiled (0 off). Off by default: list8
@@ -215,6 +216,7 @@ namespace MrbCompat
             }
             float f;
             if ((v = Value(words, "-mrb-light-min")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.min = f;
+            if ((v = Value(words, "-mrb-light-cull-view")) != null) s.cullView = v.ToLowerInvariant() == "on";
             if ((v = Value(words, "-mrb-light-baked")) != null) s.baked = v.ToLowerInvariant();
             if ((v = Value(words, "-mrb-light-tiles")) != null && float.TryParse(v, NumberStyles.Float, Inv, out f)) s.tiles = f;
             if ((v = Value(words, "-mrb-list-update")) != null) s.listUpdate = v.ToLowerInvariant() == "game" ? "game" : v.ToLowerInvariant() == "lazy-full" ? "lazy-full" : "lazy";
@@ -455,7 +457,7 @@ namespace MrbCompat
                 // a lit shader not seen yet), not Resources.FindObjectsOfTypeAll every second (8 ms on the console).
                 if (lit != "game" && ShadersMayHaveChanged()) ApplyShaders();
             }
-            if (settings.min > 0f && now >= nextFade)
+            if ((settings.min > 0f || settings.cullView) && now >= nextFade)
             {
                 nextFade = now + 0.1f;
                 FadeLights();
@@ -792,15 +794,40 @@ namespace MrbCompat
             }
         }
 
-        // -mrb-light-min: a light faded to (nearly) nothing still takes a pixel light's slot, and an add pass on every
-        // sprite it reaches, or the main directional light's place. Its culling mask goes to 0 while it is that dim.
+        // -mrb-light-min & -mrb-light-cull-view: a light faded to (nearly) nothing, or a local point/spot light whose
+        // sphere lies completely outside the orthographic camera view (+4 u margin, in non-list modes), gets culling
+        // mask 0 until it brightens or approaches the view again.
         void FadeLights()
         {
-            if (settings.min <= 0f) return;
+            if (settings.min <= 0f && !settings.cullView) return;
+            bool cullView = settings.cullView && lit != "list" && lit != "list8";
+            float minX = 0f, maxX = 0f, minY = 0f, maxY = 0f;
+            if (cullView)
+            {
+                Camera cam = PerfCache.MainCamera();
+                if (cam != null && cam.orthographic && cam.isActiveAndEnabled)
+                {
+                    Vector3 cp = cam.transform.position;
+                    float halfH = cam.orthographicSize;
+                    float halfW = halfH * cam.aspect;
+                    minX = cp.x - halfW - 4f;
+                    maxX = cp.x + halfW + 4f;
+                    minY = cp.y - halfH - 4f;
+                    maxY = cp.y + halfH + 4f;
+                }
+                else cullView = false;
+            }
             foreach (Light light in lights)
             {
                 if (light == null) continue;
-                bool dim = light.intensity < settings.min || Mathf.Max(light.color.r, Mathf.Max(light.color.g, light.color.b)) * light.intensity < settings.min;
+                bool dim = settings.min > 0f && (light.intensity < settings.min || Mathf.Max(light.color.r, Mathf.Max(light.color.g, light.color.b)) * light.intensity < settings.min);
+                if (!dim && cullView && (light.type == LightType.Point || light.type == LightType.Spot))
+                {
+                    Vector3 lp = light.transform.position;
+                    float r = light.range;
+                    if (lp.x + r < minX || lp.x - r > maxX || lp.y + r < minY || lp.y - r > maxY)
+                        dim = true;
+                }
                 Original original;
                 originals.TryGetValue(light.GetInstanceID(), out original);
                 if (dim && (original == null || !original.zeroed))
