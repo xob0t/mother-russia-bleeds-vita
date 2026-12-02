@@ -80,9 +80,9 @@ namespace MrbCompat
             return pads;
         }
 
-        // One player on the PS Vita: the player selection screen adds no bot (Triangle, Menu.AddBot) and shows no
-        // ADD BOT prompt, except in VERSUS (game mode 1), which needs an opponent and has only bots for one.
-        //   -mrb-players coop   bots in every mode, as in the game
+        // Optional solo-only mode on PS Vita (-mrb-players solo): hides ADD BOT and blocks Menu.AddBot outside VERSUS.
+        // Defaults off so solo handheld players can add an AI bot partner with Triangle (needed for co-op play and the
+        // 4 co-op trophies + Platinum); phantom human slots 2-4 remain hidden via KeyboardPlayer and JoystickCount.
         static bool? single;
 
         public static bool SinglePlayer
@@ -91,7 +91,7 @@ namespace MrbCompat
             {
                 if (single == null)
                 {
-                    single = Trimmed && Platform.Value("-mrb-players") != "coop";
+                    single = Trimmed && Platform.Value("-mrb-players") == "solo";
                     if (single.Value) Debug.Log("MRB_MENUS one player: bots only in VERSUS");
                 }
                 return single.Value;

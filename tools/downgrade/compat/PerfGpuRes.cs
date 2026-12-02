@@ -44,6 +44,8 @@ namespace MrbCompat
             activeScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
             nextPixelScale = 0f;
             nextCanvasScan = 0f;
+            pendingCanvases.Clear();
+            pendingIds.Clear();
             var gone = new System.Collections.Generic.List<int>();
             foreach (var pair in canvases)
                 if (pair.Value.canvas == null) gone.Add(pair.Key);
@@ -76,9 +78,12 @@ namespace MrbCompat
                 if (steadyFrames >= 30 && (++steadyFrames & 15) != 0 && texture != null && camera == main && camera != null && presenter != null)
                 {
                     RenderTexture cur = camera.targetTexture;
-                    if (cur == texture) return;
-                    if (cur == null) { camera.targetTexture = texture; return; }
+                    if (cur == null) camera.targetTexture = texture;
+                    else if (cur != texture) goto fullCheck;
+                    if (pendingCanvases.Count > 0) CheckPendingCanvases(camera, canvasScale);
+                    return;
                 }
+            fullCheck:
                 if (camera == null || (camera.targetTexture != null && camera.targetTexture != texture))
                 {
                     // No main camera, or one the game itself renders to a texture: leave it.
@@ -158,8 +163,64 @@ namespace MrbCompat
         }
 
         static readonly System.Collections.Generic.Dictionary<int, CanvasOriginal> canvases = new System.Collections.Generic.Dictionary<int, CanvasOriginal>();
+        // Inactive or non-main-camera root canvases discovered in the scene (e.g. chained CinematicDialog / SkipCanvas
+        // / _Loader): checked cheaply every frame so newly activated dialogs scale on Frame 0 instead of drawing 2x.
+        static readonly System.Collections.Generic.List<Canvas> pendingCanvases = new System.Collections.Generic.List<Canvas>();
+        static readonly System.Collections.Generic.HashSet<int> pendingIds = new System.Collections.Generic.HashSet<int>();
         static PerfFind canvasFind;
         static float nextCanvasScan, canvasScale = 1f;
+
+        static void ScaleOne(Canvas canvas, float scale)
+        {
+            int id = canvas.GetInstanceID();
+            if (canvases.ContainsKey(id)) return;
+            CanvasOriginal original = new CanvasOriginal { canvas = canvas, scaler = canvas.GetComponent<UnityEngine.UI.CanvasScaler>() };
+            if (original.scaler != null && original.scaler.enabled)
+            {
+                original.reference = original.scaler.referenceResolution;
+                original.factor = original.scaler.scaleFactor;
+                if (original.scaler.uiScaleMode == UnityEngine.UI.CanvasScaler.ScaleMode.ScaleWithScreenSize)
+                    original.scaler.referenceResolution = original.reference / scale;
+                else if (original.scaler.uiScaleMode == UnityEngine.UI.CanvasScaler.ScaleMode.ConstantPixelSize)
+                    original.scaler.scaleFactor = original.factor * scale;
+                else return;
+                // CanvasScaler.Update already ran before PerfGpu.LateUpdate; toggling enabled forces OnEnable->Handle()
+                // synchronously so newly activated canvases (CinematicText, SkipCanvas) render at the right scale on Frame 0.
+                if (canvas.gameObject.activeInHierarchy)
+                {
+                    original.scaler.enabled = false;
+                    original.scaler.enabled = true;
+                }
+            }
+            else
+            {
+                original.scaler = null;
+                original.factor = canvas.scaleFactor;
+                canvas.scaleFactor = original.factor * scale;
+            }
+            canvases[id] = original;
+        }
+
+        static void CheckPendingCanvases(Camera camera, float scale)
+        {
+            for (int i = pendingCanvases.Count - 1; i >= 0; i--)
+            {
+                Canvas c = pendingCanvases[i];
+                if (c == null)
+                {
+                    int last = pendingCanvases.Count - 1;
+                    pendingCanvases[i] = pendingCanvases[last];
+                    pendingCanvases.RemoveAt(last);
+                    continue;
+                }
+                if (!c.gameObject.activeInHierarchy || !c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera || c.worldCamera != camera) continue;
+                ScaleOne(c, scale);
+                pendingIds.Remove(c.GetInstanceID());
+                int end = pendingCanvases.Count - 1;
+                pendingCanvases[i] = pendingCanvases[end];
+                pendingCanvases.RemoveAt(end);
+            }
+        }
 
         static void ScaleCanvases(Camera camera, float scale)
         {
@@ -181,43 +242,38 @@ namespace MrbCompat
                     foreach (int id in moved) RestoreOne(id);
             }
             float now = Time.realtimeSinceStartup;
-            if (now < nextCanvasScan && scale == canvasScale) return;
+            if (now < nextCanvasScan && scale == canvasScale)
+            {
+                if (pendingCanvases.Count > 0) CheckPendingCanvases(camera, scale);
+                return;
+            }
             nextCanvasScan = now + 2f;
             if (scale != canvasScale) RestoreCanvases();
             canvasScale = scale;
-            System.Collections.Generic.List<Canvas> allCanvases = new System.Collections.Generic.List<Canvas>();
+            pendingCanvases.Clear();
+            pendingIds.Clear();
             if (PerfFind.Enabled)
             {
                 if (canvasFind == null) canvasFind = new PerfFind(typeof(Canvas));
                 foreach (Component c in canvasFind.All())
                 {
                     Canvas cv = c as Canvas;
-                    if (cv != null && cv.gameObject.activeInHierarchy) allCanvases.Add(cv);
+                    if (cv == null || !cv.isRootCanvas) continue;
+                    int id = cv.GetInstanceID();
+                    if (canvases.ContainsKey(id)) continue;
+                    if (cv.gameObject.activeInHierarchy && cv.renderMode == RenderMode.ScreenSpaceCamera && cv.worldCamera == camera)
+                        ScaleOne(cv, scale);
+                    else if ((!cv.gameObject.activeInHierarchy || cv.renderMode == RenderMode.ScreenSpaceCamera) && pendingIds.Add(id))
+                        pendingCanvases.Add(cv);
                 }
             }
-            else allCanvases.AddRange(UnityEngine.Object.FindObjectsOfType<Canvas>());
-            foreach (Canvas canvas in allCanvases)
+            else
             {
-                if (!canvas.isRootCanvas || canvas.renderMode != RenderMode.ScreenSpaceCamera || canvas.worldCamera != camera) continue;
-                if (canvases.ContainsKey(canvas.GetInstanceID())) continue;
-                CanvasOriginal original = new CanvasOriginal { canvas = canvas, scaler = canvas.GetComponent<UnityEngine.UI.CanvasScaler>() };
-                if (original.scaler != null && original.scaler.enabled)
+                foreach (Canvas canvas in UnityEngine.Object.FindObjectsOfType<Canvas>())
                 {
-                    original.reference = original.scaler.referenceResolution;
-                    original.factor = original.scaler.scaleFactor;
-                    if (original.scaler.uiScaleMode == UnityEngine.UI.CanvasScaler.ScaleMode.ScaleWithScreenSize)
-                        original.scaler.referenceResolution = original.reference / scale;
-                    else if (original.scaler.uiScaleMode == UnityEngine.UI.CanvasScaler.ScaleMode.ConstantPixelSize)
-                        original.scaler.scaleFactor = original.factor * scale;
-                    else continue;
+                    if (!canvas.isRootCanvas || canvas.renderMode != RenderMode.ScreenSpaceCamera || canvas.worldCamera != camera) continue;
+                    ScaleOne(canvas, scale);
                 }
-                else
-                {
-                    original.scaler = null;
-                    original.factor = canvas.scaleFactor;
-                    canvas.scaleFactor = original.factor * scale;
-                }
-                canvases[canvas.GetInstanceID()] = original;
             }
         }
 
@@ -291,6 +347,8 @@ namespace MrbCompat
         static void Stop()
         {
             steadyFrames = 0;
+            pendingCanvases.Clear();
+            pendingIds.Clear();
             if (texture == null && main == null && (presenter == null || !presenter.cam.enabled)) return;
             Release(main);
             main = null;

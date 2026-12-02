@@ -7,10 +7,10 @@ using UnityEngine;
 // in its first second: kept under the wall's top edge, killed when it lands behind a wall (two Linecasts each), and
 // the oldest half dropped when the system is full or particles fall 20 units behind the camera. Older particles are
 // skipped, but still copied twice a frame: 5 ms of each frame in Level 3-2 on the console.
-// With the rewriter's HookParticleCheck (PerfPasses.cs), LateUpdate starts with
-//   if (PerfParticles.Skip(this, particle_system)) return;
-// which skips a frame when no particle of that system is in its first second (no emission for 1.1 s: the count
-// hasn't grown) and the last full pass was under 0.25 s ago. The full pass still runs every 0.25 s for the pruning.
+// With the rewriter's HookParticleCheck (PerfPasses.cs), LateUpdate delegates right before InitializeIfNeeded() to
+// PerfParticles.RunLateUpdate(...), which keeps raycast_timer and wall-top linecasts at exact frame cadence, then
+// skips GetParticles/SetParticles when no particle is in its first second (no emission for 1.1 s and last full pass
+// under 0.25 s ago, or alternate frames during emission), and skips SetParticles whenever no particle mutated.
 // Its particleCount read waits for the frame's particle jobs (Unity runs every system's update on the worker threads
 // from just before LateUpdate): 1.0-1.4 ms in Level 3-2 with every checked system empty. Reading the counts in
 // Update instead was tried (2026-11-27, docs/perf.md "Snow"): the wait moved to prerender and the frame didn't change.
@@ -62,8 +62,9 @@ namespace MrbCompat
             return Decide(check, system);
         }
 
-        // Fast-path replacement for ParticleCheck.LateUpdate's particle loop: hoists invariant native reads
-        // (maxParticles, camera position, layer masks) and skips SetParticles when no particle changed.
+        // Fast-path replacement for ParticleCheck.LateUpdate: keeps raycast_timer and limit_y_top at exact frame
+        // cadence even while empty or throttled, then skips GetParticles/SetParticles when idle or on off-frames,
+        // and skips SetParticles when no particle changed.
         public static bool RunLateUpdate(Component check, ParticleSystem system, Camera mainCamera, Vector2 fightZone,
             float sceneLimit, float delta, ref ParticleSystem.Particle[] particles, ref float raycastTimer,
             ref float limitYTop, ref int nbHits, ref int oldCount, RaycastHit2D[] wallHit)
@@ -75,16 +76,6 @@ namespace MrbCompat
                 wallTopMask = 1 << LayerMask.NameToLayer("WallTop");
                 wallBottomMask = 1 << LayerMask.NameToLayer("WallBottom");
             }
-            int id = check.GetInstanceID();
-            State state;
-            if (!states.TryGetValue(id, out state))
-            {
-                if (states.Count > 512) states.Clear();
-                states[id] = state = new State();
-            }
-            int maxP = MaxParticles(state, system);
-            if (particles == null || particles.Length < maxP)
-                particles = new ParticleSystem.Particle[maxP];
             raycastTimer -= delta;
             if (raycastTimer <= 0f)
             {
@@ -95,6 +86,18 @@ namespace MrbCompat
                 nbHits = PerfCrowdWall.Linecast(new Vector2(v.x, v.y - 5f), new Vector2(v.x, v.y + 5f), wallHit, wallTopMask);
                 if (nbHits > 0) limitYTop = wallHit[0].point.y - 0.5f;
             }
+            bool skip = logEvery > 0f ? Counted(check, system, Decide(check, system)) : Decide(check, system);
+            if (skip) return true;
+            int id = check.GetInstanceID();
+            State state;
+            if (!states.TryGetValue(id, out state))
+            {
+                if (states.Count > 512) states.Clear();
+                states[id] = state = new State();
+            }
+            int maxP = MaxParticles(state, system);
+            if (particles == null || particles.Length < maxP)
+                particles = new ParticleSystem.Particle[maxP];
             int num = system.GetParticles(particles);
             Vector3 camPos = mainCamera.transform.position;
             if (nbHits == 0)

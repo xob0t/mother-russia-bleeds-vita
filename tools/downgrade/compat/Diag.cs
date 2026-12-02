@@ -39,7 +39,10 @@ namespace MrbCompat
             UnityEngine.Debug.Log("MRB_DIAG runtime: gfxMT=" + UnityEngine.SystemInfo.graphicsMultiThreaded +
                                   " autoSync2D=" + UnityEngine.Physics2D.autoSyncTransforms +
                                   " cpuCount=" + UnityEngine.SystemInfo.processorCount);
-            string autoSync = Platform.Value("-mrb-autosync") ?? (Platform.Vita ? "off" : "game");
+            // Keep Physics2D.autoSyncTransforms at Unity's default (true, matching Unity 5.3) so combat queries
+            // after Transform.position writes (e.g. hit recoil) never read stale collider positions.
+            // Opt-in "-mrb-autosync off" remains available for A/B measurements.
+            string autoSync = Platform.Value("-mrb-autosync") ?? "game";
             if (autoSync == "off")
             {
                 UnityEngine.Physics2D.autoSyncTransforms = false;

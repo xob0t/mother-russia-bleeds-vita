@@ -153,6 +153,8 @@ namespace MrbCompat
                         Light light = ActionLight(player);
                         if (light == null) continue;
                         int id = light.GetInstanceID();
+                        // Never capture cullingMask = 0 from a PerfLights view-culled light (e.g. off-screen spawn / intro pan).
+                        if (PerfLights.IsViewCulled(id)) continue;
                         Held h;
                         if (!held.TryGetValue(id, out h))
                         {

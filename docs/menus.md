@@ -54,7 +54,7 @@ Players:
 - There, only Player1's keyboard map counts (`Menus.KeyboardPlayer`, at the four calls of `Remapping.GetKeyboardAssignement` in `Menu.ShowPlayers` and the two in `CheckPlayerSelections`). Player 1 has the pad anyway.
 - The joysticks need the same care. The PS Vita player reports four Unity joystick slots whatever is connected, and all but the pad's have an empty name (`MRB_REWIRED joystick slots: 1="PS Vita", 2="", 3="", 4=""`). Rewired makes a joystick of each (`joysticks 4`) and hands them to Player1-4, so every player had a joystick, and the first Vita3K build showed PRESS START for players 2-4 at the top of the level.
 - The `controllers.joystickCount` read in each of those two places goes through `Menus.JoystickCount`. On the PS Vita, it counts a joystick only if its Unity slot (Rewired's 1-based `unityId`) has a name, or is slot 1, the built-in pad, whose name Unity fills in only some seconds after startup.
-- One player: Player 1 adds bots (Triangle) only in VERSUS (unreachable, above), which has no opponent without one (`Menus.NoBot` at the start of `Menu.AddBot`), and the ready screen shows the ADD BOT prompt only there (`Menus.BotPrompt`). `-mrb-players coop` in `args.txt` gives bots in every mode, as in the game. Log line: `MRB_MENUS one player: bots only in VERSUS`, the first time it is asked.
+- Bots: Player 1 can add AI bot partners (Triangle, `Menu.AddBot`) in Story, Survival, and Versus so solo handheld players can play co-op and unlock the 4 co-op trophies and Platinum (`docs/trophies.md`). Passing `-mrb-players solo` in `args.txt` opts into single-player-only mode (bots only in VERSUS; logs `MRB_MENUS one player: bots only in VERSUS`).
 - Rewired numbers its players from 0 at runtime (`MRB_DIRECT Rewired players found; ids Player1=0 Player2=1 Player3=2 Player4=3 System=9999999`), whatever the asset's ids. Until 2026-11-27 the direct pad reads (`PerfInput`, docs/perf.md) answered ids 0 and 1 as the pad, so Player2 read it too and pressing Cross on the player selection screen added a second fighter on the same pad. They now answer Player1's and the System player's ids as read from the players.
 - A slot still opens for any joystick, so a PS TV with more pads would offer them their slots. Huntdown removed player two outright; here nothing more was needed.
 
@@ -115,7 +115,7 @@ To check on the PS Vita, look for these lines in `ux0:data/MRB/log.txt`:
 
 Then:
 - walk the lists up and down, and open and close CONTROLS in both menus;
-- check that the player selection shows only PLAYER 1, that Cross adds only PLAYER 1, and that the ready screen shows no ADD BOT prompt (outside VERSUS);
+- check that the player selection shows only PLAYER 1, that Cross adds only PLAYER 1, and that the ready screen shows the ADD BOT prompt (or hides it outside VERSUS when `-mrb-players solo` is passed);
 - check that a level's HUD shows no PRESS START for players 2-4;
 - check that the loading screen says PRESS START;
 - in both options lists, check that 30 FPS LOCK sits between MUSIC and GAMMA with no gap, that up and down pass over it in order, and that left and right switch it between OFF and ON, each change logging `MRB_FPSLOCK on -> vsync 2` or `off -> vsync 1` and, 3 s later, `MRB_FPSLOCK measured`: about 30 fps with ON, and whatever the scene reaches up to 60 with OFF;
