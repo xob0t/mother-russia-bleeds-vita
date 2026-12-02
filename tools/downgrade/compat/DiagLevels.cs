@@ -264,7 +264,7 @@ namespace MrbCompat
             EndLongScene();
             if (target < 0) return;
             double now = Now;
-            if (level != null && Time.realtimeSinceStartup - lastSample >= 1f)
+            if (level != null && Time.realtimeSinceStartup - lastSample >= 4f)
             {
                 lastSample = Time.realtimeSinceStartup;
                 level.Sample();
@@ -342,7 +342,7 @@ namespace MrbCompat
         static void Finish(string status)
         {
             DiagHeartbeat.Frames f = level ?? new DiagHeartbeat.Frames();
-            f.Sample();
+            f.Sample(true);
             var line = new StringBuilder("MRB_SWEEP i=").Append(target).Append(" scene=").Append(DiagHeartbeat.Name(Scenes[target]))
                 .Append(" status=").Append(status)
                 .Append(" load_ms=").Append(DiagFlags.F(loadMs, 0))
@@ -476,6 +476,8 @@ namespace MrbCompat
     {
         const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
         static readonly Dictionary<string, Type> types = new Dictionary<string, Type>();
+        static readonly Dictionary<string, FieldInfo> fields = new Dictionary<string, FieldInfo>();
+        static readonly Dictionary<string, MethodInfo> methods = new Dictionary<string, MethodInfo>();
 
         public static Type Type(string name)
         {
@@ -490,8 +492,13 @@ namespace MrbCompat
 
         public static FieldInfo Field(string type, string name)
         {
+            string key = type + "." + name;
+            FieldInfo field;
+            if (fields.TryGetValue(key, out field)) return field;
             Type t = Type(type);
-            return t == null ? null : t.GetField(name, All);
+            field = t == null ? null : t.GetField(name, All);
+            fields[key] = field;
+            return field;
         }
 
         public static object Static(string type, string name)
@@ -521,8 +528,12 @@ namespace MrbCompat
 
         static MethodInfo Method(Type type, string name, int parameters)
         {
-            MethodInfo method = type.GetMethods(All).FirstOrDefault(m => m.Name == name && m.GetParameters().Length == parameters);
+            string key = type.FullName + "." + name + "/" + parameters;
+            MethodInfo method;
+            if (methods.TryGetValue(key, out method)) return method;
+            method = type.GetMethods(All).FirstOrDefault(m => m.Name == name && m.GetParameters().Length == parameters);
             if (method == null) throw new MissingMethodException(type.Name, name);
+            methods[key] = method;
             return method;
         }
     }

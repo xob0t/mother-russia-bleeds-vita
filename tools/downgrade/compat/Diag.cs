@@ -39,7 +39,8 @@ namespace MrbCompat
             UnityEngine.Debug.Log("MRB_DIAG runtime: gfxMT=" + UnityEngine.SystemInfo.graphicsMultiThreaded +
                                   " autoSync2D=" + UnityEngine.Physics2D.autoSyncTransforms +
                                   " cpuCount=" + UnityEngine.SystemInfo.processorCount);
-            if (Platform.Value("-mrb-autosync") == "off")
+            string autoSync = Platform.Value("-mrb-autosync") ?? (Platform.Vita ? "off" : "game");
+            if (autoSync == "off")
             {
                 UnityEngine.Physics2D.autoSyncTransforms = false;
                 UnityEngine.Debug.Log("MRB_DIAG autoSync2D -> False");

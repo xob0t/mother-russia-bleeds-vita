@@ -29,14 +29,15 @@ namespace MrbCompat
 {
     public class PerfUi : MonoBehaviour
     {
-        static bool hidden, idle, nest, off, layoutOff, overlay;
+        static bool hidden, idle, nest, off, layoutOff, overlay, disablePixelPerfect, traceRebuilds;
         static int rate = 1, layoutRate = 1;
+        static readonly string[] Zeros = { "", "0", "00", "000", "0000", "00000", "000000", "0000000", "00000000" };
         static string[] layoutNames;  // layout-off=<a+b>: only layout components whose path contains one of these
         static PerfUi instance;
         const float IdleHold = 0.5f;
         static readonly HashSet<string> IdleControllers = new HashSet<string>
         {
-            "LifeGauge", "Syringue", "BloodMark", "Score", "Achievement",
+            "LifeGauge", "Syringue", "BloodMark", "Score", "Achievement", "Avatar",
         };
         readonly List<Behaviour> layouts = new List<Behaviour>();
         readonly HashSet<int> layoutsStopped = new HashSet<int>();
@@ -48,6 +49,31 @@ namespace MrbCompat
         readonly Dictionary<int, float> idleHeld = new Dictionary<int, float>();
         readonly Dictionary<long, bool> lastBools = new Dictionary<long, bool>();
         readonly Dictionary<int, Vector2> lastLife = new Dictionary<int, Vector2>();
+        readonly List<Canvas> cinematicCanvases = new List<Canvas>();
+        readonly HashSet<int> cinematicSeen = new HashSet<int>();
+
+        // ScoreReal's Animator only animates Text.m_Color across 8 states (Combo, Hurry, Bonus, RewardScore,
+        // RewardCount, RewardName, Idle, Dead). On Vita 2018.2, Animator applying m_Color calls
+        // Text.OnDidApplyAnimationProperties -> SetAllDirty -> LayoutRebuilder + 68pt font mesh rebuild +
+        // render-thread flush = 6.0-8.4 ms/frame during combat. Driving CanvasRenderer.SetColor directly with
+        // Text.color = Color.white reproduces the exact colors/blinks at ~0.002 ms/frame with zero rebuilds.
+        sealed class ScoreDriver
+        {
+            public Animator Anim;
+            public UnityEngine.UI.Text Text;
+            public CanvasRenderer Renderer;
+            public string State = "Idle";
+            public bool Hurry, Dead;
+            public float StateTime;
+            public Color LastColor;
+        }
+        readonly Dictionary<int, ScoreDriver> scoreDrivers = new Dictionary<int, ScoreDriver>();
+        readonly List<ScoreDriver> scoreDriverList = new List<ScoreDriver>();
+        static readonly Color ScoreOrange = new Color(0.9372549f, 0.53333336f, 0f, 1f);
+        static readonly Color ScoreCombo = new Color(1f, 0.3f, 0.3f, 1f);
+        static readonly Color ScoreBonus = new Color(0.6f, 0.8f, 1f, 1f);
+        static readonly Color ScoreDead = new Color(0.36078432f, 0.36078432f, 0.36078432f, 1f);
+        static bool scoreDirect;
         string lastScene;
         float next;
         string lastLine;
@@ -56,6 +82,9 @@ namespace MrbCompat
         static void Install()
         {
             string value = Platform.Value("-mrb-ui-anim") ?? (Platform.Vita ? "hidden,idle,nest,overlay" : "game");
+            disablePixelPerfect = (Platform.Value("-mrb-ui-pp") ?? (Platform.Vita ? "off" : "game")) == "off";
+            scoreDirect = (Platform.Value("-mrb-score-anim") ?? (Platform.Vita ? "direct" : "game")) == "direct";
+            traceRebuilds = Array.IndexOf(Platform.Args, "-mrb-phases") >= 0;
             if (value == "game" && !Platform.Vita) return;
             Parse(value);
             var host = new GameObject("MrbPerfUi");
@@ -97,9 +126,91 @@ namespace MrbCompat
             return false;
         }
 
+        static ScoreDriver TakeOverScore(Animator a)
+        {
+            if (!scoreDirect || instance == null || (object)a == null) return null;
+            int id = a.GetInstanceID();
+            ScoreDriver d;
+            if (instance.scoreDrivers.TryGetValue(id, out d)) return d;
+            RuntimeAnimatorController ctrl = a.runtimeAnimatorController;
+            if (ctrl == null || ctrl.name != "Score") return null;
+            var text = a.GetComponent<UnityEngine.UI.Text>();
+            var cr = a.GetComponent<CanvasRenderer>();
+            if (text == null || cr == null) return null;
+            d = new ScoreDriver { Anim = a, Text = text, Renderer = cr, State = "Idle", LastColor = new Color(-1f, -1f, -1f, -1f) };
+            instance.scoreDrivers[id] = d;
+            instance.scoreDriverList.Add(d);
+            if (a.enabled)
+            {
+                a.keepAnimatorControllerStateOnDisable = true;
+                a.enabled = false;
+                instance.stoppedByUs.Add(id);
+            }
+            text.color = Color.white;
+            ApplyScoreColor(d, ScoreOrange);
+            return d;
+        }
+
+        static void ApplyScoreColor(ScoreDriver d, Color c)
+        {
+            if (d.Renderer == null) return;
+            if (c.r == d.LastColor.r && c.g == d.LastColor.g && c.b == d.LastColor.b && c.a == d.LastColor.a) return;
+            d.LastColor = c;
+            d.Renderer.SetColor(c);
+        }
+
+        static Color EvalScoreColor(ScoreDriver d)
+        {
+            if (d.Dead) return ScoreDead;
+            if (d.State == "Combo" && d.Hurry)
+            {
+                float phase = Mathf.PingPong(d.StateTime * 6f, 1f);
+                float gb = 0.3f + 0.7f * phase;
+                return new Color(1f, gb, gb, 1f);
+            }
+            if (d.State == "Combo") return ScoreCombo;
+            if (d.State == "Bonus") return ScoreBonus;
+            if (d.State == "RewardName")
+            {
+                float t = Mathf.Repeat(d.StateTime, 1f);
+                return new Color(1f, t, t, 1f);
+            }
+            return ScoreOrange;
+        }
+
+        void UpdateScoreDrivers()
+        {
+            float dt = Time.deltaTime;
+            for (int i = scoreDriverList.Count - 1; i >= 0; i--)
+            {
+                ScoreDriver d = scoreDriverList[i];
+                if (d.Anim == null || d.Renderer == null)
+                {
+                    scoreDriverList.RemoveAt(i);
+                    continue;
+                }
+                if (!d.Dead && ((d.State == "Combo" && d.Hurry) || d.State == "RewardName"))
+                {
+                    d.StateTime += dt;
+                    ApplyScoreColor(d, EvalScoreColor(d));
+                }
+            }
+        }
+
         public static void SetBool(Animator a, string name, bool value)
         {
             if ((object)a == null) return;
+            ScoreDriver sd = TakeOverScore(a);
+            if (sd != null)
+            {
+                if (name == "Hurry")
+                {
+                    if (sd.Hurry != value) { sd.Hurry = value; sd.StateTime = 0f; }
+                }
+                else if (name == "Dead") sd.Dead = value;
+                ApplyScoreColor(sd, EvalScoreColor(sd));
+                return;
+            }
             if (instance != null && idle)
             {
                 int id = a.GetInstanceID();
@@ -123,6 +234,14 @@ namespace MrbCompat
         public static void Play(Animator a, string stateName)
         {
             if ((object)a == null) return;
+            ScoreDriver sd = TakeOverScore(a);
+            if (sd != null)
+            {
+                if (sd.State != stateName) sd.StateTime = 0f;
+                sd.State = stateName ?? "Idle";
+                ApplyScoreColor(sd, EvalScoreColor(sd));
+                return;
+            }
             Wake(a);
             a.Play(stateName);
         }
@@ -130,8 +249,125 @@ namespace MrbCompat
         public static void Rebind(Animator a)
         {
             if ((object)a == null) return;
+            ScoreDriver sd = TakeOverScore(a);
+            if (sd != null)
+            {
+                sd.State = "Idle";
+                sd.Hurry = false;
+                sd.Dead = false;
+                sd.StateTime = 0f;
+                ApplyScoreColor(sd, EvalScoreColor(sd));
+                return;
+            }
             Wake(a);
             a.Rebind();
+        }
+
+        // Replaces PlayerScore.SetScore's 6x per-frame score_gray_text.text += "0" loop with single conditional writes.
+        public static void SetScoreText(UnityEngine.UI.Text scoreText, UnityEngine.UI.Text grayText, int score, int nbChars)
+        {
+            string s = score.ToString();
+            if (scoreText != null && scoreText.text != s) scoreText.text = s;
+            if (grayText != null)
+            {
+                int need = nbChars - s.Length;
+                string g = need <= 0 ? "" : need < Zeros.Length ? Zeros[need] : new string('0', need);
+                if (grayText.text != g) grayText.text = g;
+            }
+        }
+
+        // Diagnostic spy (active only with -mrb-phases): inspects CanvasUpdateRegistry's pending layout & graphic
+        // rebuild queues right before PostLateUpdate.PlayerUpdateCanvases runs (after LateUpdate and
+        // DirectorUpdateAnimationEnd), logging every 2 s when non-empty. Uses IList<ICanvasElement> indexing
+        // because Unity's IndexedSet<T>.GetEnumerator() throws NotImplementedException.
+        static System.Reflection.FieldInfo regLayoutField, regGraphicField;
+        static bool regFieldsLooked, loopHooked;
+        static float nextTrace;
+
+        void OnEnable()
+        {
+            if (traceRebuilds && !loopHooked)
+            {
+                loopHooked = true;
+                HookPreCanvasTrace();
+            }
+        }
+
+        static void HookPreCanvasTrace()
+        {
+            var loop = PlayerLoops.Current;
+            var top = loop.subSystemList;
+            if (top == null) return;
+            for (int t = 0; t < top.Length; t++)
+            {
+                if (top[t].type == null || top[t].type.Name != "PostLateUpdate" || top[t].subSystemList == null) continue;
+                var steps = new List<UnityEngine.Experimental.LowLevel.PlayerLoopSystem>(top[t].subSystemList.Length + 1);
+                foreach (var step in top[t].subSystemList)
+                {
+                    if (step.type != null && step.type.Name == "PlayerUpdateCanvases")
+                    {
+                        steps.Add(new UnityEngine.Experimental.LowLevel.PlayerLoopSystem
+                        {
+                            type = typeof(PerfUi),
+                            updateDelegate = TracePendingRebuilds,
+                        });
+                    }
+                    steps.Add(step);
+                }
+                top[t].subSystemList = steps.ToArray();
+                PlayerLoops.Set(loop);
+                return;
+            }
+        }
+
+        static void TracePendingRebuilds()
+        {
+            if (!traceRebuilds || Time.unscaledTime < nextTrace) return;
+            UnityEngine.UI.CanvasUpdateRegistry reg = UnityEngine.UI.CanvasUpdateRegistry.instance;
+            if (reg == null) return;
+            if (!regFieldsLooked)
+            {
+                regFieldsLooked = true;
+                const System.Reflection.BindingFlags bf = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+                regLayoutField = typeof(UnityEngine.UI.CanvasUpdateRegistry).GetField("m_LayoutRebuildQueue", bf);
+                regGraphicField = typeof(UnityEngine.UI.CanvasUpdateRegistry).GetField("m_GraphicRebuildQueue", bf);
+            }
+            var layoutsQ = regLayoutField != null ? regLayoutField.GetValue(reg) as IList<UnityEngine.UI.ICanvasElement> : null;
+            var graphicsQ = regGraphicField != null ? regGraphicField.GetValue(reg) as IList<UnityEngine.UI.ICanvasElement> : null;
+            string lText = FormatQueue(layoutsQ, 6), gText = FormatQueue(graphicsQ, 8);
+            if (lText.Length == 0 && gText.Length == 0) return;
+            nextTrace = Time.unscaledTime + 2f;
+            var sb = new System.Text.StringBuilder("MRB_UI_REBUILD scene=").Append(SceneManager.GetActiveScene().name.Replace(' ', '_'));
+            if (lText.Length > 0) sb.Append(" L[").Append(lText).Append(']');
+            if (gText.Length > 0) sb.Append(" G[").Append(gText).Append(']');
+            Debug.Log(sb.ToString());
+        }
+
+        static string FormatQueue(IList<UnityEngine.UI.ICanvasElement> q, int max)
+        {
+            if (q == null || q.Count == 0) return "";
+            var sb = new System.Text.StringBuilder();
+            int n = q.Count;
+            int limit = Math.Min(n, max);
+            for (int i = 0; i < limit; i++)
+            {
+                if (i > 0) sb.Append(',');
+                var item = q[i];
+                var comp = item as Component;
+                if (comp != null) sb.Append(PathOf(comp.transform)).Append('(').Append(comp.GetType().Name).Append(')');
+                else sb.Append(item != null ? item.GetType().Name : "null");
+            }
+            if (n > limit) sb.Append(",+").Append(n - limit);
+            return sb.ToString();
+        }
+
+        static string PathOf(Transform t)
+        {
+            if (t == null) return "?";
+            string p = t.name;
+            int depth = 0;
+            for (t = t.parent; t != null && depth < 3; t = t.parent, depth++) p = t.name + "/" + p;
+            return p;
         }
 
         static bool IsSettled(Animator a)
@@ -188,8 +424,7 @@ namespace MrbCompat
         {
             if (!Platform.Vita || Time.unscaledTime < nextLive) return;
             nextLive = Time.unscaledTime + 2f;
-            string path = Platform.DataFolder + "/perf.txt";
-            string text = System.IO.File.Exists(path) ? System.IO.File.ReadAllText(path) : "";
+            string text = PerfLive.PerfText();
             if (text == liveText) return;
             liveText = text;
             string[] words = text.Split(new[] { ' ', '\t', '\r', '\n' }, System.StringSplitOptions.RemoveEmptyEntries);
@@ -220,8 +455,14 @@ namespace MrbCompat
                 idleHeld.Clear();
                 lastBools.Clear();
                 lastLife.Clear();
+                cinematicCanvases.Clear();
+                cinematicSeen.Clear();
+                scoreDrivers.Clear();
+                scoreDriverList.Clear();
             }
             if (activeScene == "Menu") return;
+            SyncCinematicCanvases();
+            if (scoreDriverList.Count > 0) UpdateScoreDrivers();
             long part = PerfCost.Start();
             Layouts();
             PerfCost.Stop("PerfUi layouts", part);
@@ -262,6 +503,11 @@ namespace MrbCompat
                 if (!a.gameObject.activeInHierarchy) continue;
                 count++;
                 int id = a.GetInstanceID();
+                if (TakeOverScore(a) != null)
+                {
+                    idleCount++;
+                    continue;
+                }
                 bool hide = off || (hidden && Hidden(a.transform));
                 if (hide) hiddenNow.Add(id);
                 bool pauseIdle = false;
@@ -399,6 +645,48 @@ namespace MrbCompat
             return fitted;
         }
 
+        static bool HasActiveChild(Transform t)
+        {
+            int count = t.childCount;
+            for (int i = 0; i < count; i++)
+                if (t.GetChild(i).gameObject.activeSelf) return true;
+            return false;
+        }
+
+        void SyncCinematicCanvases()
+        {
+            for (int i = cinematicCanvases.Count - 1; i >= 0; i--)
+            {
+                Canvas c = cinematicCanvases[i];
+                if (c == null)
+                {
+                    cinematicCanvases.RemoveAt(i);
+                    continue;
+                }
+                bool active = HasActiveChild(c.transform);
+                if (c.enabled != active) c.enabled = active;
+            }
+        }
+
+        // PlayerUI/Background/Score updates ScoreGray.text + ScoreReal.text + its HorizontalLayoutGroup;
+        // _Global/TimerGroup updates TimerSecondText every second (otherwise dirtying all 129 graphics on _Global).
+        static void IsolatePlayerScore(Canvas c)
+        {
+            if (!nest || c == null) return;
+            if (c.name.StartsWith("Player", StringComparison.Ordinal))
+            {
+                Transform score = c.transform.Find("Background/Score");
+                if (score != null && score.GetComponent<Canvas>() == null)
+                    PerfSpawn.Added(score.gameObject.AddComponent<Canvas>());
+            }
+            else if (c.name == "_Global")
+            {
+                Transform timer = c.transform.Find("TimerGroup");
+                if (timer != null && timer.GetComponent<Canvas>() == null)
+                    PerfSpawn.Added(timer.gameObject.AddComponent<Canvas>());
+            }
+        }
+
         static bool OverlayNamed(string name)
         {
             foreach (string n in overlayNames)
@@ -485,10 +773,22 @@ namespace MrbCompat
             int roots = 0;
             foreach (Canvas c in allCanvases)
             {
+                if (disablePixelPerfect && c.pixelPerfect) c.pixelPerfect = false;
                 long step = PerfCost.Start();
                 bool candidate = c.isRootCanvas && c.renderMode == RenderMode.ScreenSpaceCamera;
                 PerfCost.Stop(costCanvasRoot, step);
                 if (!candidate) continue;
+                if (c.name == "CinematicText")
+                {
+                    int cid = c.GetInstanceID();
+                    if (cinematicSeen.Add(cid))
+                    {
+                        cinematicCanvases.Add(c);
+                        bool hasActive = HasActiveChild(c.transform);
+                        if (c.enabled != hasActive) c.enabled = hasActive;
+                    }
+                    continue;
+                }
                 roots++;
                 step = PerfCost.Start();
                 if (PerfFind.Enabled && UnderLoader(c.transform)) loaderCanvases.Add(c);
@@ -504,7 +804,9 @@ namespace MrbCompat
                     continue;
                 }
                 c.renderMode = RenderMode.ScreenSpaceOverlay;
+                PerfGpuRes.RestoreCanvas(c);
                 int fitted = Fit(c);
+                IsolatePlayerScore(c);
                 names.Add(c.name + (fitted > 0 ? " (" + fitted + " fitted)" : ""));
                 overlaid[c.GetInstanceID()] = c;
                 changed++;

@@ -53,6 +53,8 @@ namespace MrbCompat
             // Not where a wall can move (PerfCrowdCast.SceneOff): the skipped steps hold the weapon's security casts.
             if (!quiet || every <= 1 || PerfCrowdCast.SceneOff || bodyRb == null || groundRb == null || ground == null)
             {
+                if (rest > 0 && groundRb != null && groundRb.sleepMode != RigidbodySleepMode2D.NeverSleep)
+                    groundRb.sleepMode = RigidbodySleepMode2D.NeverSleep;
                 rest = 0;
                 return false;
             }
@@ -65,9 +67,13 @@ namespace MrbCompat
             gy = g.y;
             if (!still)
             {
+                if (rest > 0 && groundRb.sleepMode != RigidbodySleepMode2D.NeverSleep)
+                    groundRb.sleepMode = RigidbodySleepMode2D.NeverSleep;
                 rest = 0;
                 return false;
             }
+            if (groundRb.sleepMode == RigidbodySleepMode2D.NeverSleep)
+                groundRb.sleepMode = RigidbodySleepMode2D.StartAwake;
             rests++;
             if (rest <= 0 || rest > every) rest = 1 + stagger++ % every;
             if (--rest == 0)

@@ -194,6 +194,7 @@ partial class DowngradeAssemblies
         FieldDefinition debt = AddCounter(module, enemy, "mrb_upd_dt", module.TypeSystem.Single);
         FieldDefinition delta = manager.Fields.Single(f => f.Name == "delta" && f.IsStatic);
         MethodDefinition test = AddCampIdleTest(module, enemy, manager);
+        MethodDefinition crowdTest = AddCrowdWalkTest(module, enemy, manager);
         MethodReference done = CompatMethod(module, "PerfPhysicsCrowd", "UpdateDone");
         Instruction first = update.Body.Instructions[0];
         Instruction ret = update.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
@@ -201,6 +202,7 @@ partial class DowngradeAssemblies
         Prepend(update,
                 Instruction.Create(OpCodes.Ldsfld, Gate(module, "Update")), Instruction.Create(OpCodes.Brfalse, first),
                 Instruction.Create(OpCodes.Ldarg_0), callTest,
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, crowdTest),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, count),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, debt),
                 Instruction.Create(OpCodes.Ldsflda, delta),
@@ -515,6 +517,29 @@ partial class DowngradeAssemblies
         t.IsZero("explosion_timer");
         TypeDefinition vector2 = t.Field("target_destination").FieldType.Resolve();
         t.Load("target_destination"); t.Vector2Zero(vector2, "target_destination");
+        il.Emit(OpCodes.Ldsfld, manager.Fields.Single(f => f.Name == "scene_transition" && f.IsStatic)); il.Emit(OpCodes.Brtrue, t.Fail("scene_transition"));
+        return t.Finish(CompatMethod(module, "PerfPhysicsCrowd", "NotQuiet"));
+    }
+
+    // bool Enemy.MrbCrowdWalk(): non-boss, living, grounded AI enemy not mid-attack, hit, grab, dash or charge.
+    // Under crowd load (>= 6 enemies), Enemy.Update ticks at 30 Hz with accumulated GameManager.delta; the instant
+    // the enemy attacks, jumps, grabs or takes a hit it returns to full 60 Hz.
+    static MethodDefinition AddCrowdWalkTest(ModuleDefinition module, TypeDefinition enemy, TypeDefinition manager)
+    {
+        var t = new QuietTest(module, enemy, "MrbCrowdWalk", "crowd:");
+        ILProcessor il = t.Il;
+        TypeDefinition character = enemy.BaseType.Resolve();
+        MethodReference isBoss = character.Methods.Single(m => m.Name == "IsBoss" && m.Parameters.Count == 0);
+        t.Load("char_name"); il.Emit(OpCodes.Ldc_I4_4); il.Emit(OpCodes.Blt, t.Fail("player"));
+        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Call, isBoss); il.Emit(OpCodes.Brtrue, t.Fail("boss"));
+        t.IsTrue("grounded");
+        t.Load("current_life"); il.Emit(OpCodes.Ldc_R4, 0f); il.Emit(OpCodes.Ble_Un, t.Fail("dead"));
+        foreach (string name in new[] { "is_player", "dead", "disappear", "cinematic_only", "spawn_waiting", "punched", "struck", "hited",
+                                        "hard_punched", "ejected", "catched", "grab", "sliding", "slashing", "crushed", "jump", "punch",
+                                        "combo", "focus", "blocking", "special", "charge", "throwing", "dash" })
+            t.IsFalse(name);
+        foreach (string name in new[] { "grab_char_script", "catcher_script", "char_fatality" }) t.IsNull(name);
+        foreach (string name in new[] { "freeze_cooldown", "explosion_timer" }) t.IsZero(name);
         il.Emit(OpCodes.Ldsfld, manager.Fields.Single(f => f.Name == "scene_transition" && f.IsStatic)); il.Emit(OpCodes.Brtrue, t.Fail("scene_transition"));
         return t.Finish(CompatMethod(module, "PerfPhysicsCrowd", "NotQuiet"));
     }

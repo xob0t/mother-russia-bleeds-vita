@@ -247,10 +247,29 @@ partial class DowngradeAssemblies
             rootWakes += loads.Length;
         }
         if (rootWakes < 7) throw new InvalidOperationException("Menu: " + rootWakes + " Menu.animator write wakes, expected at least 7");
+        // Also wake Menu's root Animator right before Menu's ExecuteEvents.Execute (submit/cancel) so serialized
+        // UnityEvent Animator.SetTrigger calls in Menu.unity (SelectLevel -> DisplayPlayers, Options, Back, etc.)
+        // never hit a paused root Animator.
+        MethodReference wakeRoot = CompatMethod(module, "PerfMenu", "WakeRoot");
+        int eventWakes = 0;
+        foreach (MethodDefinition method in Bodies(module).Where(m => OuterType(m.DeclaringType) == menu).ToArray())
+        {
+            Instruction[] execs = method.Body.Instructions.Where(i =>
+            {
+                if (i.OpCode != OpCodes.Call && i.OpCode != OpCodes.Callvirt) return false;
+                var called = i.Operand as MethodReference;
+                return called != null && called.Name == "Execute" && called.DeclaringType.FullName == "UnityEngine.EventSystems.ExecuteEvents";
+            }).ToArray();
+            ILProcessor il = method.Body.GetILProcessor();
+            foreach (Instruction exec in execs) il.InsertBefore(exec, Instruction.Create(OpCodes.Call, wakeRoot));
+            eventWakes += execs.Length;
+        }
+        if (eventWakes < 2) throw new InvalidOperationException("Menu: " + eventWakes + " ExecuteEvents.Execute wakes, expected at least 2");
         Count("perf Menu GetComponent<Animator> wakes", inMenu);
         Count("perf Menu.animator root wakes", rootWakes);
+        Count("perf Menu ExecuteEvents root wakes", eventWakes);
         Count("perf other GetComponent<Animator> wakes", count - inMenu);
-        return count + rootWakes;
+        return count + rootWakes + eventWakes;
     }
 
     // PerfUi idle HUD animators (LifeGauge, Syringue, BloodMark, Score, Achievement):
@@ -296,7 +315,7 @@ partial class DowngradeAssemblies
                 {
                     if (i.OpCode != OpCodes.Ldfld) return false;
                     var f = i.Operand as FieldReference;
-                    return f != null && f.Name == "background_animator" && f.DeclaringType.Name == "PlayerGUI";
+                    return f != null && (f.Name == "background_animator" || f.Name == "avatar_animator") && f.DeclaringType.Name == "PlayerGUI";
                 }).ToArray();
                 foreach (Instruction load in loads)
                     InsertAfter(method.Body.GetILProcessor(), load, Instruction.Create(OpCodes.Call, wake));
@@ -329,6 +348,24 @@ partial class DowngradeAssemblies
                     count++;
                 }
             }
+        }
+        TypeDefinition playerScore = GameType(module, "PlayerScore");
+        if (playerScore != null)
+        {
+            MethodDefinition setScore = playerScore.Methods.Single(m => m.Name == "SetScore" && m.HasBody && m.Parameters.Count == 0);
+            MethodDefinition getScore = playerScore.Methods.Single(m => m.Name == "GetScore" && m.HasBody && m.Parameters.Count == 0);
+            FieldDefinition scoreText = playerScore.Fields.Single(f => f.Name == "score_text");
+            FieldDefinition grayText = playerScore.Fields.Single(f => f.Name == "score_gray_text");
+            FieldDefinition nbChars = playerScore.Fields.Single(f => f.Name == "nb_chars");
+            MethodReference setScoreText = CompatMethod(module, "PerfUi", "SetScoreText");
+            Prepend(setScore,
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, scoreText),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, grayText),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, getScore),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, nbChars),
+                    Instruction.Create(OpCodes.Call, setScoreText),
+                    Instruction.Create(OpCodes.Ret));
+            count++;
         }
         if (count < 15) throw new InvalidOperationException("HookUiAnimators: only " + count + " sites, expected at least 15");
         Count("perf UI idle animator wakes", count);

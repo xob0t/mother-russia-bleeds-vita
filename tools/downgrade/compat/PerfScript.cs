@@ -61,8 +61,7 @@ namespace MrbCompat
             nextLive = Time.unscaledTime + 2f;
             try
             {
-                string path = Platform.DataFolder + "/perf.txt";
-                string text = System.IO.File.Exists(path) ? System.IO.File.ReadAllText(path) : "";
+                string text = PerfLive.PerfText();
                 if (text == liveText) return;
                 liveText = text;
                 string[] words = text.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);

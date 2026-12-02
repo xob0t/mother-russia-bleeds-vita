@@ -137,13 +137,13 @@ namespace MrbCompat
             float knock;
             if (float.TryParse(Platform.Value("-mrb-knock-test") ?? "", NumberStyles.Float, Inv, out knock) && knock > 0f)
                 gameObject.AddComponent<PerfPhysicsKnock>().Period = knock;
-            iterations = Iterations(Platform.Value("-mrb-physics-iter"));
+            iterations = Iterations(Platform.Value("-mrb-physics-iter") ?? (vita ? "4,2" : null));
             PerfPhysicsGate.Profile = Array.IndexOf(Platform.Args, "-mrb-fixed-profile") >= 0;
             PerfPhysicsCrowd.Configure(Number(Platform.Value("-mrb-fixed-idle"), vita ? 4 : 0),
                                        (Platform.Value("-mrb-fixed-cache") ?? (vita ? "on" : "game")) == "on",
-                                       Platform.Value("-mrb-idle-sleep") == "on");
+                                       (Platform.Value("-mrb-idle-sleep") ?? (vita ? "on" : "game")) == "on");
             PerfPhysicsCrowd.ConfigureFrame(Number(Platform.Value("-mrb-late-idle"), vita ? 4 : 0), Number(Platform.Value("-mrb-anim-idle"), 0),
-                                            Number(Platform.Value("-mrb-update-idle"), vita ? 4 : 0));
+                                            Number(Platform.Value("-mrb-update-idle"), vita ? 4 : 0), Number(Platform.Value("-mrb-crowd-ai"), vita ? 2 : 0));
             lastScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
             Apply("settings");
             realStart = Time.realtimeSinceStartup;
@@ -182,8 +182,13 @@ namespace MrbCompat
                 if (iterations != null)
                 {
                     string[] parts = iterations.Split(',');
-                    Physics2D.velocityIterations = int.Parse(parts[0], Inv);
-                    Physics2D.positionIterations = int.Parse(parts[1], Inv);
+                    int vi = int.Parse(parts[0], Inv);
+                    int pi = int.Parse(parts[1], Inv);
+                    // Under crowd load (forcedHz 30 Hz active), relax Box2D solver to 3,1 to cut heavy-crowd Physics2D cost.
+                    if (forcedHz > 0 && vi > 3) vi = 3;
+                    if (forcedHz > 0 && pi > 1) pi = 1;
+                    Physics2D.velocityIterations = vi;
+                    Physics2D.positionIterations = pi;
                 }
                 else
                 {
@@ -208,16 +213,7 @@ namespace MrbCompat
         {
             if (Time.unscaledTime < nextLive) return;
             nextLive = Time.unscaledTime + 2f;
-            string path = Platform.DataFolder + "/perf.txt";
-            string text;
-            try
-            {
-                text = Platform.Vita && File.Exists(path) ? File.ReadAllText(path) : "";
-            }
-            catch (Exception)
-            {
-                return;
-            }
+            string text = PerfLive.PerfText();
             if (text == liveText) return;
             bool first = liveText == null;
             liveText = text;

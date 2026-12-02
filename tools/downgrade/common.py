@@ -54,3 +54,6 @@ add_switches(
         'MRB_MIXER_BYPASS': Switch('project', '', '', '', ('vita',)),
     }
 )
+# On Unity 2018.2 PSP2, gfx-enable-gfx-jobs=1 disables the dedicated render thread (gfxMT=False) and adds ~1 ms/frame
+# to FinishFrameRendering; defaulting MRB_GFX_JOBS=off re-enables UnityGfxDeviceWorker (gfxMT=True).
+_kit.BUILD_SWITCHES['MRB_GFX_JOBS'] = Switch('player', 'on off', 'off', 'off', ('vita',))

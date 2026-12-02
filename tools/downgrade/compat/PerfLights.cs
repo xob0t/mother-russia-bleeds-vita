@@ -104,7 +104,7 @@ namespace MrbCompat
         // ran 33-40 fps on the console, with 4 51-53, and the owner chose that (2026-11-28; it loses some floor pools).
         // (2-2 was in it: its sprites get at most 9 point and spot lights, which onepass nearly covers, and its fires
         // flicker every frame; the console ran it at 12.5 fps with list8. docs/lighting.md.)
-        public const string DefaultSceneLit = "5-2=list,7-3=list8,8-1=list8";
+        public const string DefaultSceneLit = "5-2=list,7-3=list,8-1=list";
         public const string DefaultLitFar = "8-5=20";
         readonly HashSet<Shader> litShaders = new HashSet<Shader>();
         string lit = "game";  // settings.lit, or the scene's override
@@ -150,7 +150,7 @@ namespace MrbCompat
             public string listUpdate = "lazy";
             public float listValuesHz = 15f, listMin, listRel;
             public bool listVerify;
-            public int listSlice = 1;
+            public int listSlice = 2;
             public float listRefresh = 1f;
             public string listFind = "hooks";
             public string listCap = "", listOff = "";
@@ -495,8 +495,8 @@ namespace MrbCompat
         {
             try
             {
-                string path = Platform.DataFolder + "/" + LiveFile;
-                if (!File.Exists(path))
+                string text = PerfLive.LightsText();
+                if (text.Length == 0)
                 {
                     if (liveText.Length > 0)
                     {
@@ -507,8 +507,6 @@ namespace MrbCompat
                     }
                     return;
                 }
-                // The text, not the file's time, says whether it changed (a few bytes every 2 s).
-                string text = File.ReadAllText(path).Trim();
                 if (!first && text == liveText) return;
                 liveText = text;
                 altBase = null;  // -mrb-light-alt starts again from these settings

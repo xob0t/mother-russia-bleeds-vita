@@ -64,13 +64,24 @@ partial class DowngradeAssemblies
     {
         var helpers = new Dictionary<string, MethodReference>();
         foreach (string name in AnimatorByName.Values.Distinct()) helpers[name] = CompatMethod(module, "PerfCrowdAnim", name);
-        int site = 0;
+        MethodReference rebindHelper = CompatMethod(module, "PerfCrowdAnim", "Rebind");
+        int site = 0, rebindSites = 0;
         var byName = new Dictionary<string, int>();
         foreach (MethodDefinition method in Bodies(module).ToArray())
         {
             foreach (Instruction call in method.Body.Instructions.Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt).ToArray())
             {
                 var called = (MethodReference)call.Operand;
+                if (called.DeclaringType.FullName == "UnityEngine.Animator" && called.Name == "Rebind" && called.Parameters.Count == 0)
+                {
+                    if (call.Previous == null || call.Previous.OpCode.OpCodeType != OpCodeType.Prefix)
+                    {
+                        call.OpCode = OpCodes.Call;
+                        call.Operand = rebindHelper;
+                        rebindSites++;
+                    }
+                    continue;
+                }
                 string helper;
                 if (called.HasGenericParameters || !AnimatorByName.TryGetValue(CallKey(called), out helper)) continue;
                 if (call.Previous != null && call.Previous.OpCode.OpCodeType == OpCodeType.Prefix) continue;
@@ -84,8 +95,9 @@ partial class DowngradeAssemblies
         }
         if (site >= 8192) throw new InvalidOperationException("anim-hash: " + site + " call sites, PerfCrowdAnim keeps 8192");
         foreach (KeyValuePair<string, int> entry in byName) Count("crowd anim-hash " + entry.Key, entry.Value);
-        report.Add("crowd anim-hash: " + site + " call sites (" + string.Join(", ", byName.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
-        return site;
+        Count("crowd anim-hash Rebind", rebindSites);
+        report.Add("crowd anim-hash: " + site + " call sites, " + rebindSites + " rebinds (" + string.Join(", ", byName.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
+        return site + rebindSites;
     }
 
     // -mrb-weapon-rest: Weapon.FixedUpdate and Weapon.LateUpdate of a weapon at rest (PerfCrowdWeapon.cs).
@@ -176,7 +188,21 @@ partial class DowngradeAssemblies
                 Instruction.Create(OpCodes.Br, ret));
         Count("crowd Weapon.FixedUpdate rest hook", 1);
         Count("crowd Weapon.LateUpdate rest hook", 1);
-        return 2;
+        // Weapon.CheckBottom calls GetComponent<Rigidbody2D>() every step even though body_rigidbody2D is cached.
+        int cachedRb = 0;
+        MethodDefinition checkBottom = weapon.Methods.Single(m => m.Name == "CheckBottom" && m.HasBody && m.Parameters.Count == 0);
+        FieldDefinition bodyRb = field("body_rigidbody2D");
+        foreach (Instruction call in checkBottom.Body.Instructions.Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt).ToArray())
+        {
+            var generic = call.Operand as GenericInstanceMethod;
+            if (generic == null || generic.Name != "GetComponent" || generic.Parameters.Count != 0 || generic.GenericArguments.Count != 1 ||
+                generic.GenericArguments[0].FullName != "UnityEngine.Rigidbody2D") continue;
+            call.OpCode = OpCodes.Ldfld;
+            call.Operand = bodyRb;
+            cachedRb++;
+        }
+        Count("crowd Weapon.CheckBottom cached body_rigidbody2D", cachedRb);
+        return 2 + cachedRb;
     }
 
     // -mrb-xf-same (PerfCrowdXf.cs): the transform writes of Character and the types derived from it, Weapon,
@@ -286,9 +312,23 @@ partial class DowngradeAssemblies
                 byType[owner] = n + 1;
             }
         if (sites < 25) throw new InvalidOperationException("wall-cast: " + sites + " LinecastNonAlloc calls with a layer mask, expected 30 or so");
+        MethodReference boxHelper = CompatMethod(module, "PerfCrowdWall", "BoxCast");
+        int boxSites = 0;
+        foreach (MethodDefinition method in Bodies(module).ToArray())
+            foreach (Instruction call in method.Body.Instructions.Where(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+                                                                              Calls(i, "UnityEngine.Physics2D", "BoxCastNonAlloc")).ToArray())
+            {
+                if (!HasParameters((MethodReference)call.Operand, "UnityEngine.Vector2", "UnityEngine.Vector2", "System.Single", "UnityEngine.Vector2",
+                                   "UnityEngine.RaycastHit2D[]", "System.Single", "System.Int32")) continue;
+                if (call.Previous != null && call.Previous.OpCode.OpCodeType == OpCodeType.Prefix) continue;
+                call.OpCode = OpCodes.Call;
+                call.Operand = boxHelper;
+                boxSites++;
+            }
         Count("crowd wall-cast linecasts", sites);
-        report.Add("crowd wall-cast: " + sites + " linecasts (" + string.Join(", ", byType.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
-        return sites;
+        Count("crowd wall-cast boxcasts", boxSites);
+        report.Add("crowd wall-cast: " + sites + " linecasts, " + boxSites + " boxcasts (" + string.Join(", ", byType.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
+        return sites + boxSites;
     }
 
     // -mrb-enemy-count (PerfCrowdEnemies.cs): in GameManager.GetEnemiesObject and GetBerserksObject,
@@ -298,18 +338,26 @@ partial class DowngradeAssemblies
         TypeDefinition manager = GameType(module, "GameManager"), enemy = GameType(module, "Enemy");
         if (manager == null || enemy == null) return 0;
         MethodReference helper = CompatMethod(module, "PerfCrowdEnemies", "EnemyIn");
+        MethodReference findTag = CompatMethod(module, "PerfCrowdEnemies", "FindByTag");
         // Type.GetTypeFromHandle(RuntimeTypeHandle) in the game's own corlib (typeof(Enemy)).
         var systemType = new TypeReference("System", "Type", module, module.TypeSystem.CoreLibrary);
         var handleType = new TypeReference("System", "RuntimeTypeHandle", module, module.TypeSystem.CoreLibrary, true);
         var typeFromHandle = new MethodReference("GetTypeFromHandle", systemType, systemType) { HasThis = false };
         typeFromHandle.Parameters.Add(new ParameterDefinition(handleType));
-        int sites = 0;
+        int sites = 0, tagSites = 0;
         foreach (string name in new[] { "GetEnemiesObject", "GetBerserksObject" })
         {
             MethodDefinition method = manager.Methods.Single(m => m.Name == name && m.HasBody && m.Parameters.Count == 0);
-            foreach (Instruction call in method.Body.Instructions.Where(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
-                                                                              Calls(i, "UnityEngine.Component", "GetComponentInChildren")).ToArray())
+            foreach (Instruction call in method.Body.Instructions.Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt).ToArray())
             {
+                if (Calls(call, "UnityEngine.GameObject", "FindGameObjectsWithTag"))
+                {
+                    call.OpCode = OpCodes.Call;
+                    call.Operand = findTag;
+                    tagSites++;
+                    continue;
+                }
+                if (!Calls(call, "UnityEngine.Component", "GetComponentInChildren")) continue;
                 var generic = call.Operand as GenericInstanceMethod;
                 if (generic == null || generic.Parameters.Count != 0 || generic.GenericArguments.Count != 1 || generic.GenericArguments[0].Resolve() != enemy) continue;
                 ILProcessor il = method.Body.GetILProcessor();
@@ -321,8 +369,87 @@ partial class DowngradeAssemblies
             }
         }
         if (sites != 2) throw new InvalidOperationException("enemy-count: " + sites + " GetComponentInChildren<Enemy> calls in GetEnemiesObject/GetBerserksObject, expected 2");
+        MethodDefinition forceCheck = manager.Methods.Single(m => m.Name == "ForceCheckEnemies" && m.HasBody && m.Parameters.Count == 0);
+        FieldDefinition enemiesField = manager.Fields.Single(f => f.Name == "enemies" && f.IsStatic);
+        ReturnAtStartIf(forceCheck, OpCodes.Brtrue,
+                        Instruction.Create(OpCodes.Ldsfld, enemiesField),
+                        Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCrowdEnemies", "SkipForceCheck")));
         Count("crowd enemy-count GetComponentInChildren<Enemy> calls", sites);
-        return sites;
+        Count("crowd enemy-count FindGameObjectsWithTag calls", tagSites);
+        Count("crowd enemy-count ForceCheckEnemies throttle", 1);
+        return sites + tagSites + 1;
+    }
+
+    // -mrb-enemy-count (PerfCrowdEnemies.cs): cache repeated hierarchy walks and tag scans inside Enemy.FindTargets,
+    // Enemy.UpdateTargets(bool) and Enemy.DetectTarget (O(N^2) per riot crowd in Levels 2-2, 8-3, etc.).
+    static int HookEnemyTargets(ModuleDefinition module)
+    {
+        TypeDefinition enemy = GameType(module, "Enemy"), character = GameType(module, "Character"), player = GameType(module, "Player");
+        if (enemy == null || character == null || player == null) return 0;
+        MethodReference enemyIn = CompatMethod(module, "PerfCrowdEnemies", "EnemyIn");
+        MethodReference charIn = CompatMethod(module, "PerfCrowdEnemies", "CharacterIn");
+        MethodReference charInGo = CompatMethod(module, "PerfCrowdEnemies", "CharacterInGo");
+        MethodReference playerIn = CompatMethod(module, "PerfCrowdEnemies", "PlayerIn");
+        MethodReference findTag = CompatMethod(module, "PerfCrowdEnemies", "FindByTag");
+        MethodReference findChild = CompatMethod(module, "PerfPhysicsCrowd", "FindChild");
+        var systemType = new TypeReference("System", "Type", module, module.TypeSystem.CoreLibrary);
+        var handleType = new TypeReference("System", "RuntimeTypeHandle", module, module.TypeSystem.CoreLibrary, true);
+        var typeFromHandle = new MethodReference("GetTypeFromHandle", systemType, systemType) { HasThis = false };
+        typeFromHandle.Parameters.Add(new ParameterDefinition(handleType));
+        int compSites = 0, tagSites = 0, childSites = 0;
+        var targets = enemy.Methods.Where(m => m.HasBody && (m.Name == "FindTargets" || m.Name == "UpdateTargets" || m.Name == "DetectTarget")).ToArray();
+        foreach (MethodDefinition method in targets)
+        {
+            ILProcessor il = method.Body.GetILProcessor();
+            foreach (Instruction call in method.Body.Instructions.Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt).ToArray())
+            {
+                if (Calls(call, "UnityEngine.GameObject", "FindGameObjectsWithTag"))
+                {
+                    call.OpCode = OpCodes.Call;
+                    call.Operand = findTag;
+                    tagSites++;
+                    continue;
+                }
+                if (Calls(call, "UnityEngine.Transform", "FindChild") || Calls(call, "UnityEngine.Transform", "Find"))
+                {
+                    if (((MethodReference)call.Operand).Parameters.Count == 1)
+                    {
+                        call.OpCode = OpCodes.Call;
+                        call.Operand = findChild;
+                        childSites++;
+                    }
+                    continue;
+                }
+                var generic = call.Operand as GenericInstanceMethod;
+                if (generic == null || generic.Name != "GetComponentInChildren" || generic.Parameters.Count != 0 || generic.GenericArguments.Count != 1) continue;
+                TypeDefinition arg = generic.GenericArguments[0].Resolve();
+                string decl = generic.DeclaringType.FullName;
+                MethodReference helper = null;
+                if (decl == "UnityEngine.Component")
+                {
+                    if (arg == enemy) helper = enemyIn;
+                    else if (arg == character) helper = charIn;
+                    else if (arg == player) helper = playerIn;
+                }
+                else if (decl == "UnityEngine.GameObject" && arg == character)
+                {
+                    helper = charInGo;
+                }
+                if (helper == null) continue;
+                InsertBeforeRetarget(method, call, Instruction.Create(OpCodes.Ldtoken, module.ImportReference(arg)), Instruction.Create(OpCodes.Call, typeFromHandle));
+                call.OpCode = OpCodes.Call;
+                call.Operand = helper;
+                il.InsertAfter(call, Instruction.Create(OpCodes.Castclass, module.ImportReference(arg)));
+                compSites++;
+            }
+        }
+        if (compSites < 8 || tagSites < 6 || childSites < 2)
+            throw new InvalidOperationException("enemy-targets: comp=" + compSites + " tag=" + tagSites + " child=" + childSites + ", expected >= 8/6/2");
+        Count("crowd enemy-targets GetComponentInChildren calls", compSites);
+        Count("crowd enemy-targets FindGameObjectsWithTag calls", tagSites);
+        Count("crowd enemy-targets FindChild calls", childSites);
+        report.Add("crowd enemy-targets: comp=" + compSites + ", tag=" + tagSites + ", child=" + childSites);
+        return compSites + tagSites + childSites;
     }
 
     // -mrb-crowd-shadows (PerfCrowdShadow.cs): ShadowMaker.Animate and ShadowMaker.MrbSprite (added by

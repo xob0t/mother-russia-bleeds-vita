@@ -85,7 +85,15 @@ namespace MrbCompat
             if (count > state.count || count >= system.main.maxParticles) state.grew = now;
             state.count = count;
             if (count == 0) return true;
-            if (now - state.grew < 1.1f || now - state.full >= 0.25f || now < state.full)
+            if (now - state.grew < 1.1f)
+            {
+                // Stagger active blood wall-checks to 30 Hz (alternate frames by id): still checks every new
+                // droplet ~30 times within its 1 s landing window while halving ParticleCheck.LateUpdate cost.
+                if (((Time.frameCount ^ id) & 1) != 0 && count < system.main.maxParticles) return true;
+                state.full = now;
+                return false;
+            }
+            if (now - state.full >= 0.25f || now < state.full)
             {
                 state.full = now;
                 return false;

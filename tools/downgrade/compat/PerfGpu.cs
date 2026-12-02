@@ -78,6 +78,7 @@ namespace MrbCompat
             public int width, height;  // explicit render size, or 0 for scale
             public bool pixel;  // scale from the camera's default size
             public string filter = "bilinear";
+            public string[] resSkip;  // scenes kept at native res (CPU-bound scenes where RT+presenter costs FPS)
             public float particles = 1f;
             public string[] particleNames, hide;
             public float overdraw = -1f;  // < 0 off; 0 on; > 0 on, with a histogram every s
@@ -94,7 +95,7 @@ namespace MrbCompat
             {
                 return "bcg=" + bcg + " depth=" + depth + " berserk=" + berserk + " delirium=" + delirium +
                        (deliriumGrid != PerfGpuDelirium.DefaultGrid ? " delirium_grid=" + deliriumGrid : "") + " heal=" + heal + (healLayers != null ? " heal_layers=" + healLayers : "") + " keep_rt=" + keepRt + " res=" + (pixel ? "pixel" : width > 0 ? width + "x" + height : scale < 0.999f ? scale.ToString(Inv) : "native") +
-                       (Scaled ? " filter=" + filter : "") + " particles=" + particles.ToString(Inv) +
+                       (Scaled ? " filter=" + filter : "") + (Scaled && resSkip != null ? " res_skip=" + string.Join(",", resSkip) : "") + " particles=" + particles.ToString(Inv) +
                        (particleNames != null ? " particle_names=" + string.Join(",", particleNames) : "") +
                        (hide != null ? " hide=" + string.Join(",", hide) : "") +
                        (overdraw >= 0f ? " overdraw=" + overdraw.ToString(Inv) + (overdrawUi ? "+ui" : "") + (overdrawOnly != null ? " only=" + string.Join(",", overdrawOnly) : "") : "") + (probe > 0f ? " probe=" + probe.ToString(Inv) : "");
@@ -120,6 +121,13 @@ namespace MrbCompat
                 s.heal = "lite";
                 // The image effects' render textures kept between bursts: each burst made them again (150-235 ms).
                 s.keepRt = "on";
+                // Render the pixel-art world at native art-pixel resolution (480x270 exact 2x integer scale on
+                // standard scenes, 600x338 on unzoomed scenes) while overlaid HUD canvases render at full 960x544.
+                // Menu/Loading/Credits and CPU-bound scenes (where RT + presenter costs 1-3 fps) stay native.
+                // Cuts GPU fillrate 2.5-4x (+8-15 fps in 2-3, 4-1, 4-4, 7-3, 8-1).
+                s.pixel = true;
+                s.filter = "point";
+                s.resSkip = new[] { "2-2", "5-5", "6-2", "8-3", "8-5" };
                 // depth stays the game's: suspected use-after-free (docs/loading.md, "Texture lifetimes"). Clearing
                 // Depth releases the camera's depth texture; when the game enables SunshaftEffect again, its
                 // OnRenderImage sets Depth only after that frame's camera has rendered, and its composite samples
@@ -150,6 +158,11 @@ namespace MrbCompat
             if ((v = Value(words, "-mrb-gpu-res")) != null)
             {
                 v = v.ToLowerInvariant();
+                s.pixel = false;
+                s.width = 0;
+                s.height = 0;
+                s.scale = 1f;
+                s.filter = "bilinear";
                 string[] parts = v.Split('x');
                 int w, h;
                 float f;
@@ -158,15 +171,21 @@ namespace MrbCompat
                 {
                     s.width = w;
                     s.height = h;
+                    s.resSkip = null;
                 }
                 else if (v == "pixel")
                 {
                     s.pixel = true;
                     s.filter = "point";
                 }
-                else if (float.TryParse(v, NumberStyles.Float, Inv, out f) && f >= 0.25f && f <= 1f) s.scale = f;
+                else if (float.TryParse(v, NumberStyles.Float, Inv, out f) && f >= 0.25f && f <= 1f)
+                {
+                    s.scale = f;
+                    s.resSkip = null;
+                }
                 else if (v != "native" && v != "game") Debug.LogWarning("MRB_GPU unknown -mrb-gpu-res " + v);
             }
+            if ((v = Value(words, "-mrb-gpu-res-skip")) != null) s.resSkip = List(v);
             if ((v = Value(words, "-mrb-gpu-res-filter")) != null) s.filter = v.ToLowerInvariant();
             float n;
             if ((v = Value(words, "-mrb-gpu-particles")) != null && float.TryParse(v, NumberStyles.Float, Inv, out n) && n >= 0f) s.particles = n;
@@ -440,8 +459,8 @@ namespace MrbCompat
             if (!Platform.Vita) return;
             try
             {
-                string path = Platform.DataFolder + "/" + PerfLights.LiveFile;
-                if (!File.Exists(path))
+                string text = PerfLive.LightsText();
+                if (text.Length == 0)
                 {
                     if (liveText.Length > 0)
                     {
@@ -450,7 +469,6 @@ namespace MrbCompat
                     }
                     return;
                 }
-                string text = File.ReadAllText(path).Trim();
                 if (!first && text == liveText) return;
                 liveText = text;
                 Apply(Parse(Merge(Platform.Args, text), true), "live file");

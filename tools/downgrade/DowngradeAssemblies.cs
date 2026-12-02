@@ -83,6 +83,7 @@ partial class DowngradeAssemblies
         passes.Add(new Pass("crowd", Scope.Game, HookSecurityCasts));
         passes.Add(new Pass("crowd", Scope.Game, HookWallCasts));
         passes.Add(new Pass("crowd", Scope.Game, HookEnemyCount));
+        passes.Add(new Pass("crowd", Scope.Game, HookEnemyTargets));
         passes.Add(new Pass("crowd", Scope.Game, HookShadows));
         passes.Add(new Pass("crowd", Scope.Game, ProfileCrowdCalls, "MRB_CROWD_PROFILE"));
         // Diagnostics & harness (TimeUpdateRoots / TraceGameCalls outermost)

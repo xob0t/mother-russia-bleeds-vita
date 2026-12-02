@@ -108,20 +108,23 @@ namespace MrbCompat
         }
 
         // The per-frame gates.
-        static int lateEvery, animEvery, updateEvery, frameStagger;
+        static int lateEvery, animEvery, updateEvery, crowdAiEvery, frameStagger;
         static bool animEver, updateEver;
+        static int enemyFrame = -1, enemyCountThisFrame, prevEnemyCount;
 
         public static int LateEvery { get { return lateEvery; } }
         public static int AnimEvery { get { return animEvery; } }
         public static int UpdateEvery { get { return updateEvery; } }
+        public static int CrowdAiEvery { get { return crowdAiEvery; } }
 
-        public static void ConfigureFrame(int late, int anim, int update)
+        public static void ConfigureFrame(int late, int anim, int update, int crowdAi = 0)
         {
             lateEvery = late > 1 ? late : 0;
             animEvery = anim > 1 ? anim : 0;
             updateEvery = update > 1 ? update : 0;
+            crowdAiEvery = crowdAi > 1 ? crowdAi : 0;
             animEver |= animEvery > 1;
-            updateEver |= updateEvery > 1;
+            updateEver |= updateEvery > 1 || crowdAiEvery > 1;
             // Once on, the hooks keep running so paused Animators and owed time are given back.
             PerfPhysicsGate.Late = lateEvery > 1 || animEver || batchEver;
             PerfPhysicsGate.Update = updateEver;
@@ -389,25 +392,34 @@ namespace MrbCompat
         static bool deltaRaised;
         static float deltaKept;
 
-        public static bool SkipUpdate(bool quiet, ref int count, ref float owed, ref float delta)
+        public static bool SkipUpdate(bool quiet, bool crowdWalk, ref int count, ref float owed, ref float delta)
         {
             if (deltaRaised)
             {
                 delta = deltaKept;
                 deltaRaised = false;
             }
+            int frame = Time.frameCount;
+            if (frame != enemyFrame)
+            {
+                prevEnemyCount = enemyCountThisFrame;
+                enemyCountThisFrame = 0;
+                enemyFrame = frame;
+            }
+            enemyCountThisFrame++;
             updateCalls++;
-            if (quiet && updateEvery > 1)
+            int rate = quiet && updateEvery > 1 ? updateEvery : (crowdWalk && crowdAiEvery > 1 && prevEnemyCount >= 6 ? crowdAiEvery : 0);
+            if (rate > 1)
             {
                 updateQuiet++;
-                if (count <= 0 || count > updateEvery) count = 1 + frameStagger++ % updateEvery;
+                if (count <= 0 || count > rate) count = 1 + frameStagger++ % rate;
                 if (--count != 0)
                 {
                     owed += delta;
                     updateSkipped++;
                     return true;
                 }
-                count = updateEvery;
+                count = rate;
             }
             else
                 count = 0;
