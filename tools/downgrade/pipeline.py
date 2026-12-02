@@ -84,6 +84,7 @@ class Mrb(Pipeline):
         'compat/Saves.cs',
         'kit:compat/Clock.cs',
         'kit:compat/PowerWatch.cs',
+        'kit:compat/Trophies.cs',
         'kit:compat/Gc.cs',
         'kit:compat/RewiredPlatform.cs',
         *_MRB_COMPAT,

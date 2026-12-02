@@ -53,3 +53,15 @@ extra_python_modules = { soundfile = "soundfile" }
 
 [livearea]
 module = "livearea"
+
+[trophies]
+# np_comm_id defaults to "<[vita] title_id>_00" ("MRBV00001_00")
+# Names, descriptions, hidden flags, global unlock percentages and icons are fetched from Steam (app 361300)
+# at build time into work/trophies/. Stable key->id assignments live in trophies.lock so shipped IDs (1..33)
+# never shift.
+policy = "large"
+detail = "Trophies for Mother Russia Bleeds."
+
+[trophies.platinum]
+name = "Mother Russia Bleeds Platinum"
+detail = "Unlock every trophy in Mother Russia Bleeds."

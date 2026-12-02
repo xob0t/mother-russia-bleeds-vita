@@ -43,6 +43,7 @@ partial class DowngradeAssemblies
         // Steam, saves, platform, guards, characters, prompts, touch, menus
         passes.Add(new Pass("steam", Scope.Game, StubSteamworks));
         passes.Add(new Pass("steam", Scope.Game, GateSteamLibrary));
+        passes.Add(new Pass("trophies", Scope.Game, RouteAchievements));
         passes.Add(new Pass("saves", Scope.Game, RouteSaveFiles));
         passes.Add(new Pass("platform", Scope.Game, PatchFlashCapture));
         passes.Add(new Pass("guards", Scope.Game, GuardGameNulls));
