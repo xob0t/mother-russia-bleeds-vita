@@ -146,6 +146,7 @@ namespace MrbCompat
         int signature = int.MinValue, epoch = -1, lastFrame = -10, failuresLogged;
         float retryAt;
         public int Collects;
+        public bool Valid { get { return signature != int.MinValue && Time.realtimeSinceStartup >= retryAt; } }
 
         public PerfFind(Type type)
         {

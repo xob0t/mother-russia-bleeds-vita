@@ -368,6 +368,7 @@ partial class DowngradeAssemblies
         if (playerGui != null)
         {
             FieldDefinition lifeGauge = playerGui.Fields.Single(f => f.Name == "life_gauge_animator");
+            FieldDefinition avatar = playerGui.Fields.Single(f => f.Name == "avatar_animator");
             MethodDefinition refresh = playerGui.Methods.Single(m => m.Name == "Refresh" && HasParameters(m, "System.Single", "System.Single") && m.HasBody);
             ReturnAtStartIf(refresh, OpCodes.Brtrue,
                             Instruction.Create(OpCodes.Ldarg_0),
@@ -375,6 +376,8 @@ partial class DowngradeAssemblies
                             Instruction.Create(OpCodes.Ldarg_2),
                             Instruction.Create(OpCodes.Ldarg_0),
                             Instruction.Create(OpCodes.Ldfld, lifeGauge),
+                            Instruction.Create(OpCodes.Ldarg_0),
+                            Instruction.Create(OpCodes.Ldfld, avatar),
                             Instruction.Create(OpCodes.Call, skipRefresh));
             count++;
             MethodDefinition setPoison = playerGui.Methods.Single(m => m.Name == "SetPoison" && HasParameters(m, "System.Boolean") && m.HasBody);

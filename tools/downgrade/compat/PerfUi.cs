@@ -134,7 +134,7 @@ namespace MrbCompat
             return a;
         }
 
-        public static bool SkipRefresh(Component gui, float life, float maxLife, Animator lifeGauge)
+        public static bool SkipRefresh(Component gui, float life, float maxLife, Animator lifeGauge, Animator avatar)
         {
             if (!idle || instance == null || (object)gui == null) return false;
             int gid = gui.GetInstanceID();
@@ -145,6 +145,9 @@ namespace MrbCompat
                 return paused;
             instance.lastLife[gid] = new Vector2(life, maxLife);
             if (paused) Wake(lifeGauge);
+            // Wake/hold avatar_animator on HP change so PlayerGUI.Refresh's SetLayerWeight (hurt portrait
+            // threshold) is evaluated by Unity rather than dropped on a disabled Animator.
+            if ((object)avatar != null) Wake(avatar);
             return false;
         }
 
@@ -1041,6 +1044,7 @@ namespace MrbCompat
                 if (o != null && o != c && o.renderMode == RenderMode.ScreenSpaceOverlay) above = Mathf.Max(above, o.sortingOrder);
             if (above != int.MinValue && c.sortingOrder <= above) c.sortingOrder = above + 1;
             c.renderMode = RenderMode.ScreenSpaceOverlay;
+            PerfGpuRes.RestoreCanvas(c);
             int fitted = Fit(c);
             names.Add(prefix + c.name + " (order " + c.sortingOrder + (fitted > 0 ? ", " + fitted + " fitted" : "") + ")");
             overlaid[c.GetInstanceID()] = c;

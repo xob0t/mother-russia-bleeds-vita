@@ -22,7 +22,7 @@ namespace MrbCompat
         static readonly Dictionary<int, Component> byRootPlayer = new Dictionary<int, Component>();
         static readonly Dictionary<int, float> notPlayerUntil = new Dictionary<int, float>();
         static readonly Dictionary<string, GameObject[]> tagCache = new Dictionary<string, GameObject[]>();
-        static int tagFrame = -1, lastForceCheck = -10;
+        static int tagFrame = -1, tagSpawn = -1, lastForceCheck = -10, lastForceSpawn = -1;
         public static int Found, Kept;
 
         public static void Configure(bool on)
@@ -44,21 +44,34 @@ namespace MrbCompat
             notPlayerUntil.Clear();
             tagCache.Clear();
             tagFrame = -1;
+            tagSpawn = -1;
             lastForceCheck = -10;
+            lastForceSpawn = -1;
         }
 
         // Throttle redundant GameManager.ForceCheckEnemies() calls (3-4 SpawnCheckpoints call it every single frame
-        // while waiting for a wave to clear in Levels 2-2 and 8-3). 4-frame window (<= 50 ms) eliminates the storm.
+        // while waiting for a wave to clear in Levels 2-2 and 8-3). Never skip when enemies is empty (wave completion
+        // / CameraCheckpoint unlock gates) or after any new spawn (PerfSpawn.Made), so newly spawned enemies are
+        // counted immediately on the next frame.
         public static bool SkipForceCheck(object enemies)
         {
             if (!PerfCrowdGate.EnemyCount || enemies == null) return false;
+            var col = enemies as System.Collections.ICollection;
             int frame = Time.frameCount;
+            int spawn = PerfSpawn.Made;
+            if (col == null || col.Count == 0 || spawn != lastForceSpawn)
+            {
+                lastForceCheck = frame;
+                lastForceSpawn = spawn;
+                return false;
+            }
             if (frame >= lastForceCheck && frame - lastForceCheck < 4)
             {
                 Kept++;
                 return true;
             }
             lastForceCheck = frame;
+            lastForceSpawn = spawn;
             return false;
         }
 
@@ -143,14 +156,17 @@ namespace MrbCompat
         }
 
         // Per-frame cached GameObject.FindGameObjectsWithTag for Enemy.FindTargets / GameManager enemy counts.
+        // Invalidates on frame change or any Instantiate/AddComponent (PerfSpawn.Made) so same-frame spawns are seen.
         public static GameObject[] FindByTag(string tag)
         {
             if (!PerfCrowdGate.EnemyCount || tag == null) return GameObject.FindGameObjectsWithTag(tag);
             int frame = Time.frameCount;
-            if (frame != tagFrame)
+            int spawn = PerfSpawn.Made;
+            if (frame != tagFrame || spawn != tagSpawn)
             {
                 tagCache.Clear();
                 tagFrame = frame;
+                tagSpawn = spawn;
             }
             GameObject[] cached;
             if (tagCache.TryGetValue(tag, out cached))
