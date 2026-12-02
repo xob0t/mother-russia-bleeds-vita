@@ -174,7 +174,7 @@ partial class DowngradeAssemblies
         MethodReference camera = CompatMethod(module, "PerfCache", "MainCamera"), layer = CompatMethod(module, "PerfCache", "NameToLayer");
         MethodReference worldToVp = CompatMethod(module, "PerfCache", "WorldToViewportPoint");
         MethodReference invalidateVp = CompatMethod(module, "PerfCache", "InvalidateViewport");
-        var camMovers = new HashSet<string> { "CameraFollowing", "CameraZoom", "CameraShake", "TrainShake" };
+        var camMovers = new HashSet<string> { "CameraFollowing", "CameraZoom", "CameraShake", "TrainShake", "GameManager" };
         var xfWrites = new HashSet<string> { "set_position", "set_localPosition", "set_rotation", "set_localRotation", "Translate" };
         var camWrites = new HashSet<string> { "set_orthographicSize", "set_aspect", "set_rect", "set_orthographic" };
         int cameras = 0, layers = 0, viewports = 0, invalidates = 0;

@@ -42,9 +42,9 @@ namespace MrbCompat
 
         // -mrb-audio-crowd on|game (rewriter PerfCrowdPasses.cs, HookAudioCrowd): throttles simultaneous identical
         // NPC/melee/ground combat SFX (max 2 per 60 ms globally) and drops off-screen NPC SFX (> 4 u past camera edge)
-        // to avoid FMOD voice saturation in large riots (2-2, 8-3). Positive allowlist: only AI characters
-        // (IA_DEFAULT=4, IA_LIGHT=7, IA_STRONG=8) or melee/body/ground categories (0, 1, 60, 70, 300..595, 800..815)
-        // with charName==NONE(6); never touches players (0..3), bosses (5), Mortar (95), Helicopter (90),
+        // to avoid FMOD voice saturation in large riots (2-2, 8-3). Positive allowlist requires BOTH an eligible
+        // combat category (0, 1, 60, 70, 300..595, 800..815) AND an eligible character tag (IA_DEFAULT=4, NONE=6,
+        // IA_LIGHT=7, IA_STRONG=8); never touches players (0..3), bosses (5), Mortar (95), Helicopter (90),
         // FlameThrower (94), Machine (85), firearms (200..204), explosives (250..254), Sniper (640), Menu (700),
         // Global (900), Nekro (99), Thunder (670), Decor, or fatalities.
         public static bool SkipPlay(Component owner, string type, int ownerCategory, int forcedCategory, int charName, bool ignorePause)
@@ -52,10 +52,10 @@ namespace MrbCompat
             if (!CrowdOn || ignorePause || type == null || type.Length == 0) return false;
             if (type.StartsWith("Fatality", StringComparison.Ordinal)) return false;
             int cat = forcedCategory == 0 ? ownerCategory : forcedCategory;
-            bool aiChar = charName == 4 || charName == 7 || charName == 8;
-            bool meleeOrGround = charName == 6 && (cat == 0 || cat == 1 || cat == 60 || cat == 70 ||
-                                                   (cat >= 300 && cat <= 595) || (cat >= 800 && cat <= 815));
-            if (!aiChar && !meleeOrGround) return false;
+            bool allowedCat = cat == 0 || cat == 1 || cat == 60 || cat == 70 ||
+                              (cat >= 300 && cat <= 595) || (cat >= 800 && cat <= 815);
+            bool allowedChar = charName == 4 || charName == 6 || charName == 7 || charName == 8;
+            if (!allowedCat || !allowedChar) return false;
 
             if ((object)owner != null && owner != null)
             {
