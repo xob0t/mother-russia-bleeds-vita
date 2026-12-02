@@ -143,10 +143,11 @@ namespace MrbCompat
         readonly PerfSpawn.Feed feed = PerfSpawn.Open();
         readonly List<Component> items = new List<Component>();
         readonly HashSet<int> ids = new HashSet<int>();
-        int signature = int.MinValue, epoch = -1, lastFrame = -10, failuresLogged;
+        int signature = int.MinValue, epoch = -1, lastFrame = -10, lastMade = -1, failuresLogged;
         float retryAt;
         public int Collects;
         public bool Valid { get { return signature != int.MinValue && Time.realtimeSinceStartup >= retryAt; } }
+        public int LastMade { get { return lastMade; } }
 
         public PerfFind(Type type)
         {
@@ -202,7 +203,8 @@ namespace MrbCompat
         public List<Component> All()
         {
             int frame = Time.frameCount;
-            if (frame == lastFrame) return items;
+            int madeNow = PerfSpawn.Made;
+            if (frame == lastFrame && madeNow == lastMade) return items;
             bool gap = !feed.Continuous;
             lastFrame = frame;
             feed.Want();
@@ -215,6 +217,7 @@ namespace MrbCompat
                 try
                 {
                     Collect();
+                    lastMade = madeNow;
                 }
                 catch (Exception exception)
                 {
@@ -235,6 +238,7 @@ namespace MrbCompat
                 // (PerfSpawn hands over every component of a clone, and the component AddComponent added)
                 if (component != null && type.IsInstanceOfType(component)) Keep(component);
             }
+            lastMade = madeNow;
             if (made.Count > 0 || (frame & 63) == 0) Prune();
             if (Checking) Check();
             return items;

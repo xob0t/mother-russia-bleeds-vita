@@ -681,10 +681,10 @@ namespace MrbCompat
                 if (particleFind != null && particleSpawnSeen == made && particleEpochSeen == epoch && particleSceneSig == sig) return;
                 if (particleFind == null) particleFind = new PerfFind(typeof(ParticleSystem));
                 List<Component> all = particleFind.All();
-                // Cache snapshot whenever PerfFind is synchronized (either Collect() or feed.Take() succeeded).
+                // Cache the exact spawn generation that All() actually consumed once synchronized.
                 if (particleFind.Valid)
                 {
-                    particleSpawnSeen = made;
+                    particleSpawnSeen = particleFind.LastMade;
                     particleEpochSeen = epoch;
                     particleSceneSig = sig;
                 }
