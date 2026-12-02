@@ -24,15 +24,18 @@ namespace MrbCompat
 {
     public class PerfMenu : MonoBehaviour
     {
-        const float Hold = 1f;
+        const float Hold = 0.6f;
 
         static string mode;
         static bool pauseRoot;
+        static bool isolateCanvases;
+        static bool disablePixelPerfect;
         static PerfMenu instance;
         readonly List<Animator> animators = new List<Animator>();
         readonly List<Animator> panelAnimators = new List<Animator>();
         Animator rootAnimator;
         readonly HashSet<Animator> paused = new HashSet<Animator>();
+        readonly HashSet<Animator> pausedSettled = new HashSet<Animator>();
         readonly Dictionary<Animator, float> held = new Dictionary<Animator, float>();
         readonly Vector3[] corners = new Vector3[4];
         float next;
@@ -45,6 +48,8 @@ namespace MrbCompat
         {
             mode = Platform.Value("-mrb-menu-anim") ?? (Platform.Vita ? "hidden" : "game");
             pauseRoot = (Platform.Value("-mrb-menu-anim-root") ?? "on") != "off";
+            isolateCanvases = (Platform.Value("-mrb-menu-canvas") ?? (Platform.Vita ? "on" : "off")) != "off";
+            disablePixelPerfect = (Platform.Value("-mrb-menu-pp") ?? (Platform.Vita ? "off" : "game")) == "off";
             if (mode == "game") return;
             var host = new GameObject("MrbPerfMenu");
             host.hideFlags = HideFlags.HideAndDontSave;
@@ -63,22 +68,33 @@ namespace MrbCompat
                 return a;
             }
             instance.held[a] = Time.unscaledTime + Hold;
+            instance.pausedSettled.Remove(a);
             if (instance.paused.Contains(a)) instance.Resume(a);
             return a;
+        }
+
+        // Called right before Menu.Update's ExecuteEvents.Execute(submit/cancel) so serialized UnityEvent
+        // Animator.SetTrigger calls on Menu's root Animator never hit a disabled Animator.
+        public static void WakeRoot()
+        {
+            if (instance == null || !instance.inMenu || instance.rootAnimator == null) return;
+            Wake(instance.rootAnimator);
         }
 
         // Update(0) at once, so the game's calls that follow in this frame act on a running Animator.
         void Resume(Animator a)
         {
             paused.Remove(a);
+            pausedSettled.Remove(a);
             a.enabled = true;
             a.Update(0f);
         }
 
-        void Pause(Animator a)
+        void Pause(Animator a, bool settled)
         {
             a.keepAnimatorControllerStateOnDisable = true;
             paused.Add(a);
+            if (settled) pausedSettled.Add(a);
             a.enabled = false;
         }
 
@@ -101,10 +117,12 @@ namespace MrbCompat
                 panelAnimators.Clear();
                 rootAnimator = null;
                 paused.Clear();
+                pausedSettled.Clear();
                 held.Clear();
                 lastPaused = -1;
                 inMenu = scene == "Menu";
                 if (inMenu)
+                {
                     foreach (Animator a in FindObjectsOfType<Animator>())
                     {
                         if (!(a.transform is RectTransform))
@@ -116,28 +134,76 @@ namespace MrbCompat
                         else
                             panelAnimators.Add(a);
                     }
+                    if (isolateCanvases)
+                    {
+                        int isolated = 0;
+                        for (int i = 0; i < animators.Count; i++)
+                        {
+                            Animator a = animators[i];
+                            string n = a.gameObject.name;
+                            if (n.IndexOf("Arrow") < 0 && n.IndexOf("LevelImage") < 0) continue;
+                            if (a.GetComponent<Canvas>() != null) continue;
+                            if (a.GetComponentInParent<UnityEngine.UI.Mask>() != null) continue;
+                            if (a.GetComponentInParent<UnityEngine.UI.RectMask2D>() != null) continue;
+                            a.gameObject.AddComponent<Canvas>();
+                            isolated++;
+                        }
+                        if (isolated > 0)
+                            Debug.Log("MRB_MENU_CANVAS isolated " + isolated + " animated menu elements");
+                    }
+                    if (disablePixelPerfect)
+                    {
+                        int cleared = 0;
+                        foreach (Canvas c in FindObjectsOfType<Canvas>())
+                        {
+                            if (c.pixelPerfect)
+                            {
+                                c.pixelPerfect = false;
+                                cleared++;
+                            }
+                        }
+                        if (cleared > 0)
+                            Debug.Log("MRB_MENU_CANVAS pixelPerfect=false on " + cleared + " canvases");
+                    }
+                }
             }
             if (!inMenu || Time.unscaledTime < next) return;
             next = Time.unscaledTime + 0.2f;
             foreach (Animator a in animators)
-                Check(a, mode == "off" || Hidden(a.transform as RectTransform));
+            {
+                bool hidden = mode == "off" || Hidden(a.transform as RectTransform);
+                bool settled = !hidden && pauseRoot && IsSettled(a);
+                Check(a, hidden || settled, settled);
+            }
             foreach (Animator a in panelAnimators)
-                Check(a, mode == "off" || AncestorAlphaZero(a.transform as RectTransform));
+            {
+                bool hidden = mode == "off" || AncestorAlphaZero(a.transform as RectTransform);
+                bool settled = !hidden && pauseRoot && IsSettled(a);
+                Check(a, hidden || settled, settled);
+            }
             if (pauseRoot && rootAnimator != null)
-                Check(rootAnimator, mode == "off" || RootIdle(rootAnimator));
+            {
+                bool settled = mode == "off" || IsSettled(rootAnimator);
+                Check(rootAnimator, settled, settled);
+            }
             if (paused.Count != lastPaused)
             {
                 lastPaused = paused.Count;
                 Debug.Log("MRB_MENU_ANIM " + mode + ": " + paused.Count + " of " +
                           (animators.Count + panelAnimators.Count + (rootAnimator != null ? 1 : 0)) +
-                          " menu animators paused (root=" + (rootAnimator != null && paused.Contains(rootAnimator)) + ")");
+                          " menu animators paused (settled=" + pausedSettled.Count +
+                          " root=" + (rootAnimator != null && paused.Contains(rootAnimator)) + ")");
             }
         }
 
-        void Check(Animator a, bool hide)
+        void Check(Animator a, bool hide, bool settled)
         {
             if (a == null) return;
-            if (hide == paused.Contains(a)) return;
+            if (hide == paused.Contains(a))
+            {
+                if (hide && settled) pausedSettled.Add(a);
+                return;
+            }
             if (!hide)
             {
                 Resume(a);
@@ -150,19 +216,21 @@ namespace MrbCompat
                 held.Remove(a);
             }
             if (!a.isActiveAndEnabled) return;  // off by the game's own doing
-            Pause(a);
+            Pause(a, settled);
         }
 
         // In Unity 2018.2, Menu's root Animator (164 animated UI bindings across all sub-panels with
-        // WriteDefaultValues=1) takes ~8.4 ms/frame in DirectorUpdateAnimationEnd and forces ~14 ms/frame
-        // of PlayerUpdateCanvases rebuilds even when sitting in a finished/idle state. Pause it while
-        // settled; PerfMenu.Wake resumes it immediately before any Menu.animator SetTrigger/Play.
-        bool RootIdle(Animator a)
+        // WriteDefaultValues=1) and settled MenuLevel/MenuMode Animators (21+ cards sitting in 0-length
+        // Hidden/Idle states) burn DirectorUpdateAnimationEnd and force PlayerEmitCanvasGeometry /
+        // PlayerUpdateCanvases rebuilds every frame. Pause them while settled; PerfMenu.Wake and
+        // PerfMenu.WakeRoot resume them immediately before any script or UnityEvent trigger.
+        bool IsSettled(Animator a)
         {
-            if (paused.Contains(a)) return true;
+            if (pausedSettled.Contains(a)) return true;
+            if (paused.Contains(a)) return false;  // paused as hidden: let it resume when shown to check live state
             if (!a.isActiveAndEnabled || !a.isInitialized || a.IsInTransition(0)) return false;
             AnimatorStateInfo st = a.GetCurrentAnimatorStateInfo(0);
-            return !st.loop && (st.normalizedTime >= 1f || st.length <= 0.001f);
+            return st.length <= 0.001f || (!st.loop && st.normalizedTime >= 1f);
         }
 
         static bool AncestorAlphaZero(RectTransform rect)

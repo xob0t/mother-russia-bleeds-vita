@@ -12,6 +12,9 @@ namespace MrbCompat
     public static class PerfThrottle
     {
         static int decorEvery = -1;
+        static float lastCamX = float.NegativeInfinity, lastCamSize = -1f;
+        static int lastRunFrame = -1000;
+        static string lastScene;
 
         public static bool SkipDecors()
         {
@@ -19,9 +22,29 @@ namespace MrbCompat
             {
                 string word = Platform.Value("-mrb-decor-check");
                 int n;
-                decorEvery = word == "game" ? 1 : word != null && int.TryParse(word, out n) && n > 0 ? n : Platform.Vita ? 4 : 1;
+                decorEvery = word == "game" ? 1 : word != null && int.TryParse(word, out n) && n > 0 ? n : Platform.Vita ? 8 : 1;
             }
-            return decorEvery > 1 && Time.frameCount % decorEvery != 0;
+            if (decorEvery <= 1) return false;
+            int frame = Time.frameCount;
+            string scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+            if (scene != lastScene)
+            {
+                lastScene = scene;
+                lastCamX = float.NegativeInfinity;
+                lastCamSize = -1f;
+                lastRunFrame = frame;
+                return false;
+            }
+            Camera cam = PerfCache.MainCamera();
+            if (cam == null) return frame - lastRunFrame < decorEvery;
+            float x = cam.transform.position.x, size = cam.orthographicSize;
+            bool moved = x > lastCamX + 0.5f || Mathf.Abs(size - lastCamSize) > 0.1f;
+            int wait = moved ? decorEvery : 30;
+            if (frame - lastRunFrame < wait) return true;
+            lastCamX = x;
+            lastCamSize = size;
+            lastRunFrame = frame;
+            return false;
         }
     }
 }

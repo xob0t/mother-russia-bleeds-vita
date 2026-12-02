@@ -19,6 +19,7 @@ namespace MrbCompat
         static Rect gameRect = new Rect(0f, 0f, 1f, 1f);
         static Material material;
         static string described = "native";
+        static string activeScene;
 
         public static string Described
         {
@@ -30,6 +31,9 @@ namespace MrbCompat
             // The scene's camera is a new one; the old one went with its scene, and its canvases with it (a canvas kept
             // across scenes, such as the game's _Global, stays scaled and stays listed).
             main = null;
+            activeScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+            nextPixelScale = 0f;
+            nextCanvasScan = 0f;
             var gone = new System.Collections.Generic.List<int>();
             foreach (var pair in canvases)
                 if (pair.Value.canvas == null) gone.Add(pair.Key);
@@ -40,7 +44,10 @@ namespace MrbCompat
         {
             try
             {
-                if (settings == null || !settings.Scaled)
+                if (activeScene == null) activeScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+                string scene = activeScene;
+                if (settings == null || !settings.Scaled || scene == "Menu" || scene == "Loading" || scene == "Credits" || scene == "EndScore" ||
+                    (settings.resSkip != null && PerfGpu.ContainsAny(scene, settings.resSkip)))
                 {
                     Stop();
                     return;
@@ -120,9 +127,26 @@ namespace MrbCompat
 
         static void ScaleCanvases(Camera camera, float scale)
         {
+            // Restore any canvas that PerfUi (or the game) moved out of ScreenSpaceCamera into Overlay,
+            // so Overlay canvases never get stuck with a scaled-down referenceResolution.
+            if (canvases.Count > 0)
+            {
+                System.Collections.Generic.List<int> moved = null;
+                foreach (var pair in canvases)
+                {
+                    Canvas c = pair.Value.canvas;
+                    if (c == null || c.renderMode != RenderMode.ScreenSpaceCamera || c.worldCamera != camera)
+                    {
+                        if (moved == null) moved = new System.Collections.Generic.List<int>();
+                        moved.Add(pair.Key);
+                    }
+                }
+                if (moved != null)
+                    foreach (int id in moved) RestoreOne(id);
+            }
             float now = Time.realtimeSinceStartup;
             if (now < nextCanvasScan && scale == canvasScale) return;
-            nextCanvasScan = now + 0.5f;
+            nextCanvasScan = now + 2f;
             if (scale != canvasScale) RestoreCanvases();
             canvasScale = scale;
             foreach (Canvas canvas in UnityEngine.Object.FindObjectsOfType<Canvas>())
@@ -148,6 +172,24 @@ namespace MrbCompat
                 }
                 canvases[canvas.GetInstanceID()] = original;
             }
+        }
+
+        internal static void RestoreCanvas(Canvas canvas)
+        {
+            if (canvas == null) return;
+            RestoreOne(canvas.GetInstanceID());
+        }
+
+        static void RestoreOne(int id)
+        {
+            CanvasOriginal original;
+            if (!canvases.TryGetValue(id, out original)) return;
+            canvases.Remove(id);
+            if (original.canvas == null) return;
+            if (original.scaler == null) original.canvas.scaleFactor = original.factor;
+            else if (original.scaler.uiScaleMode == UnityEngine.UI.CanvasScaler.ScaleMode.ScaleWithScreenSize)
+                original.scaler.referenceResolution = original.reference;
+            else original.scaler.scaleFactor = original.factor;
         }
 
         static void RestoreCanvases()

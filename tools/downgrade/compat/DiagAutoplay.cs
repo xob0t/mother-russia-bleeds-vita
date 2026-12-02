@@ -310,26 +310,37 @@ namespace MrbCompat
             return box != null ? (Vector2)box.transform.position : (Vector2)character.transform.position;
         }
 
-        static void SetState(Component player, string name, object value)
+        static readonly System.Collections.Generic.Dictionary<string, FieldInfo> stateFields = new System.Collections.Generic.Dictionary<string, FieldInfo>();
+
+        static FieldInfo FindStateField(Type start, string name)
         {
-            for (Type type = player.GetType(); type != null; type = type.BaseType)
+            string key = start.FullName + "." + name;
+            FieldInfo cached;
+            if (stateFields.TryGetValue(key, out cached)) return cached;
+            for (Type type = start; type != null; type = type.BaseType)
             {
                 FieldInfo field = type.GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
-                if (field == null) continue;
-                field.SetValue(player, value);
-                return;
+                if (field != null)
+                {
+                    stateFields[key] = field;
+                    return field;
+                }
             }
+            stateFields[key] = null;
+            return null;
+        }
+
+        static void SetState(Component player, string name, object value)
+        {
+            FieldInfo field = FindStateField(player.GetType(), name);
+            if (field != null) field.SetValue(player, value);
         }
 
         // A field of the player's, private ones of its base classes included; null if none.
         static object State(Component player, string name)
         {
-            for (Type type = player.GetType(); type != null; type = type.BaseType)
-            {
-                FieldInfo field = type.GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
-                if (field != null) return field.GetValue(player);
-            }
-            return null;
+            FieldInfo field = FindStateField(player.GetType(), name);
+            return field != null ? field.GetValue(player) : null;
         }
 
         // The bot's target list: count and the first names, with each one's x.

@@ -58,32 +58,83 @@ namespace MrbCompat
         }
 
         // mrb_idle counts down: 0 is "not idle", 1..n the steps left to the next full one.
-        // mrb_rest: 0 the game's sleep mode, 1 the ground box let sleep by -mrb-idle-sleep (it was NeverSleep),
-        // 2 left alone (it wasn't NeverSleep).
-        public static bool SkipStep(bool quiet, ref int counter, ref int rest, Rigidbody2D ground)
+        // mrb_rest bit layout:
+        //   bits 0..3: consecutive quiet step streak (0 = awake, 1..2 = settling, 3 = sleeping ground & body in Box2D)
+        //   bit 4 (16): ground was NeverSleep
+        //   bit 5 (32): body was NeverSleep
+        public static bool SkipStep(bool quiet, ref int counter, ref int rest, Rigidbody2D ground, Rigidbody2D body, ref Vector2 firstPos)
         {
             charSteps++;
-            if (rest == 1)
+            int streak = rest & 15;
+            if (streak > 0)
             {
                 restingSteps++;
-                if (PerfPhysicsGate.Profile && ground != null && ground.IsSleeping()) asleepSteps++;
                 if (!quiet || !sleepOn)
                 {
-                    if (ground != null) ground.sleepMode = RigidbodySleepMode2D.NeverSleep;
+                    if ((rest & 16) != 0 && ground != null) ground.sleepMode = RigidbodySleepMode2D.NeverSleep;
+                    else if (ground != null && ground.IsSleeping()) ground.WakeUp();
+                    if ((rest & 32) != 0 && body != null) body.sleepMode = RigidbodySleepMode2D.NeverSleep;
+                    else if (body != null && body.IsSleeping()) body.WakeUp();
                     rest = 0;
+                    counter = 0;
+                    return false;
+                }
+                if (streak >= 3)
+                {
+                    bool gSleep = ground == null || ground.IsSleeping();
+                    bool bSleep = body == null || body.IsSleeping();
+                    if (gSleep && bSleep)
+                    {
+                        asleepSteps++;
+                        quietSteps++;
+                        skippedSteps++;
+                        return true;
+                    }
+                    // External collision or AI Move() woke a body: re-enter settling so physics resolves cleanly.
+                    rest = (rest & ~15) | 1;
+                }
+                else
+                {
+                    bool blocked = ground != null && (ground.velocity.x != 0f || ground.velocity.y != 0f);
+                    // Standing still (velocity == 0): sleep on step 2. Blocked pushing into a wall/crowd: wait until step 3,
+                    // then settle first_pos (only read by CAMP spectators) so it stops re-waking the Box2D island.
+                    if (!blocked || streak >= 2)
+                    {
+                        rest = (rest & ~15) | 3;
+                        if (ground != null)
+                        {
+                            if (blocked && (firstPos.x != 0f || firstPos.y != 0f))
+                                firstPos = ground.position;
+                            ground.velocity = Vector2.zero;
+                            ground.Sleep();
+                        }
+                        if (body != null)
+                        {
+                            body.velocity = Vector2.zero;
+                            body.Sleep();
+                        }
+                        asleepSteps++;
+                        quietSteps++;
+                        skippedSteps++;
+                        return true;
+                    }
+                    rest = (rest & ~15) | (streak + 1);
                 }
             }
-            else if (rest == 2 && !quiet)
-                rest = 0;
-            else if (rest == 0 && quiet && sleepOn && ground != null)
+            else if (quiet && sleepOn && ground != null)
             {
+                int flags = 1;
                 if (ground.sleepMode == RigidbodySleepMode2D.NeverSleep)
                 {
                     ground.sleepMode = RigidbodySleepMode2D.StartAwake;
-                    rest = 1;
+                    flags |= 16;
                 }
-                else
-                    rest = 2;
+                if (body != null && body.sleepMode == RigidbodySleepMode2D.NeverSleep)
+                {
+                    body.sleepMode = RigidbodySleepMode2D.StartAwake;
+                    flags |= 32;
+                }
+                rest = flags;
             }
             if (!quiet)
             {
@@ -108,20 +159,23 @@ namespace MrbCompat
         }
 
         // The per-frame gates.
-        static int lateEvery, animEvery, updateEvery, frameStagger;
+        static int lateEvery, animEvery, updateEvery, crowdAiEvery, frameStagger;
         static bool animEver, updateEver;
+        static int enemyFrame = -1, enemyCountThisFrame, prevEnemyCount;
 
         public static int LateEvery { get { return lateEvery; } }
         public static int AnimEvery { get { return animEvery; } }
         public static int UpdateEvery { get { return updateEvery; } }
+        public static int CrowdAiEvery { get { return crowdAiEvery; } }
 
-        public static void ConfigureFrame(int late, int anim, int update)
+        public static void ConfigureFrame(int late, int anim, int update, int crowdAi = 0)
         {
             lateEvery = late > 1 ? late : 0;
             animEvery = anim > 1 ? anim : 0;
             updateEvery = update > 1 ? update : 0;
+            crowdAiEvery = crowdAi > 1 ? crowdAi : 0;
             animEver |= animEvery > 1;
-            updateEver |= updateEvery > 1;
+            updateEver |= updateEvery > 1 || crowdAiEvery > 1;
             // Once on, the hooks keep running so paused Animators and owed time are given back.
             PerfPhysicsGate.Late = lateEvery > 1 || animEver || batchEver;
             PerfPhysicsGate.Update = updateEver;
@@ -389,25 +443,34 @@ namespace MrbCompat
         static bool deltaRaised;
         static float deltaKept;
 
-        public static bool SkipUpdate(bool quiet, ref int count, ref float owed, ref float delta)
+        public static bool SkipUpdate(bool quiet, bool crowdWalk, ref int count, ref float owed, ref float delta)
         {
             if (deltaRaised)
             {
                 delta = deltaKept;
                 deltaRaised = false;
             }
+            int frame = Time.frameCount;
+            if (frame != enemyFrame)
+            {
+                prevEnemyCount = enemyCountThisFrame;
+                enemyCountThisFrame = 0;
+                enemyFrame = frame;
+            }
+            enemyCountThisFrame++;
             updateCalls++;
-            if (quiet && updateEvery > 1)
+            int rate = quiet && updateEvery > 1 ? updateEvery : (crowdWalk && crowdAiEvery > 1 && prevEnemyCount >= 6 ? crowdAiEvery : 0);
+            if (rate > 1)
             {
                 updateQuiet++;
-                if (count <= 0 || count > updateEvery) count = 1 + frameStagger++ % updateEvery;
+                if (count <= 0 || count > rate) count = 1 + frameStagger++ % rate;
                 if (--count != 0)
                 {
                     owed += delta;
                     updateSkipped++;
                     return true;
                 }
-                count = updateEvery;
+                count = rate;
             }
             else
                 count = 0;

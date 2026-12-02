@@ -268,6 +268,60 @@ namespace MrbCompat
             return found;
         }
 
+        // BoxCastNonAlloc against tracked wall/destructible layers (e.g. Enemy.CheckDestructibles): skip when no
+        // tracked collider's bounds overlap the swept box's AABB.
+        public static int BoxCast(Vector2 origin, Vector2 size, float angle, Vector2 direction, RaycastHit2D[] results, float distance, int layerMask)
+        {
+            if (mode == 0 || !ready || PerfCrowdCast.SceneOff || angle != 0f || float.IsInfinity(distance) || (layerMask & ~Tracked()) != 0)
+                return Physics2D.BoxCastNonAlloc(origin, size, angle, direction, results, distance, layerMask);
+            if (PerfSpawn.Made != madeSeen) TakeMade();
+            ReadAll();
+            float len = direction.magnitude;
+            float dx = len > 1e-6f ? direction.x / len * distance : 0f;
+            float dy = len > 1e-6f ? direction.y / len * distance : 0f;
+            float ex = origin.x + dx, ey = origin.y + dy;
+            float hx = Mathf.Abs(size.x) * 0.5f, hy = Mathf.Abs(size.y) * 0.5f;
+            float x0 = (origin.x < ex ? origin.x : ex) - hx;
+            float x1 = (origin.x < ex ? ex : origin.x) + hx;
+            float y0 = (origin.y < ey ? origin.y : ey) - hy;
+            float y1 = (origin.y < ey ? ey : origin.y) + hy;
+            // Broad AABB overlap test against tracked colliders (conservative: never misses a rotated wall).
+            for (int i = 0; i < walls.Count; i++)
+            {
+                Wall wall = walls[i];
+                if ((wall.Bit & layerMask) == 0) continue;
+                if (!wall.Live)
+                {
+                    if (wall.Collider == null || !wall.Collider.isActiveAndEnabled) continue;
+                    Read(wall);
+                    Reread++;
+                }
+                else if (wall.Dynamic)
+                {
+                    if (wall.Collider == null) continue;
+                    if (x1 < wall.MinX - Reach || x0 > wall.MaxX + Reach || y1 < wall.MinY - Reach || y0 > wall.MaxY + Reach) continue;
+                    Checked++;
+                    Bounds now = wall.Collider.bounds;
+                    if (now.min != wall.RawMin || now.max != wall.RawMax)
+                    {
+                        Read(wall);
+                        Reread++;
+                        if (!wall.Live) continue;
+                    }
+                }
+                if (x1 >= wall.MinX && x0 <= wall.MaxX && y1 >= wall.MinY && y0 <= wall.MaxY)
+                {
+                    Cast++;
+                    return Physics2D.BoxCastNonAlloc(origin, size, angle, direction, results, distance, layerMask);
+                }
+            }
+            Skipped++;
+            if (mode != 2) return 0;
+            int found = Physics2D.BoxCastNonAlloc(origin, size, angle, direction, results, distance, layerMask);
+            if (found > 0) Missed++;
+            return found;
+        }
+
         public static int Count { get { return walls.Count; } }
     }
 }

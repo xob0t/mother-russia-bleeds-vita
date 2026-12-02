@@ -27,6 +27,22 @@ namespace MrbCompat
 
         static DiagHeartbeat runner;
         static MethodInfo[] freeMemory;  // LPDDR, CDRAM, PHYSCONT; null entries where missing
+        static float lastMemAt = -100f;
+        static long cachedMonoHeap, cachedUsedHeap, cachedMain = -1, cachedCdram = -1, cachedPhys = -1;
+
+        // PSVita.Diagnostics.GetFreeMemory* walks kernel allocators (~30 ms on real Vita); cache readings for 4 s
+        // so heartbeat + sweep sampling don't stall every second during benchmarks (force=true on sweep finish).
+        static void RefreshMemory(bool force)
+        {
+            float now = Time.realtimeSinceStartup;
+            if (!force && now - lastMemAt < 4f) return;
+            lastMemAt = now;
+            cachedMonoHeap = MonoHeap();
+            cachedUsedHeap = GC.GetTotalMemory(false);
+            cachedMain = Free(0);
+            cachedCdram = Free(1);
+            cachedPhys = Free(2);
+        }
 
         // A run of frames (since the last heartbeat, or one level of a sweep).
         public class Frames
@@ -47,14 +63,14 @@ namespace MrbCompat
                 Histogram[Math.Min(255, Math.Max(0, (int)ms))]++;
             }
 
-            public void Sample()
+            public void Sample(bool force = false)
             {
-                MonoHeapMax = Math.Max(MonoHeapMax, MonoHeap());
-                UsedHeapMax = Math.Max(UsedHeapMax, GC.GetTotalMemory(false));
-                long main = Free(0), cdram = Free(1), phys = Free(2);
-                if (main >= 0) FreeMainMin = Math.Min(FreeMainMin, main);
-                if (cdram >= 0) FreeCdramMin = Math.Min(FreeCdramMin, cdram);
-                if (phys >= 0) FreePhysMin = Math.Min(FreePhysMin, phys);
+                RefreshMemory(force);
+                MonoHeapMax = Math.Max(MonoHeapMax, cachedMonoHeap);
+                UsedHeapMax = Math.Max(UsedHeapMax, cachedUsedHeap);
+                if (cachedMain >= 0) FreeMainMin = Math.Min(FreeMainMin, cachedMain);
+                if (cachedCdram >= 0) FreeCdramMin = Math.Min(FreeCdramMin, cachedCdram);
+                if (cachedPhys >= 0) FreePhysMin = Math.Min(FreePhysMin, cachedPhys);
             }
 
             // The frame time that p of the frames don't exceed (1 ms resolution).

@@ -194,8 +194,7 @@ namespace MrbCompat
             }
             try
             {
-                string path = Platform.DataFolder + "/" + PerfLights.LiveFile;
-                string text = File.Exists(path) ? File.ReadAllText(path).Trim() : "";
+                string text = PerfLive.LightsText();
                 if (!first && text == liveText) return;
                 string why = first ? "start" : text.Length == 0 ? "live file removed" : "live file";
                 liveText = text;

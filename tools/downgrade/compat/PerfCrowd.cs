@@ -140,7 +140,7 @@ namespace MrbCompat
             if (batch != null) s.AnimBatch = int.TryParse(batch, out n) && n > 1 ? n : 0;
             string count = Value(words, "-mrb-enemy-count") ?? (start ? (vita ? "cache" : "game") : null);
             if (count != null) s.EnemyCount = count == "cache" ? "cache" : "game";
-            string load = Value(words, "-mrb-crowd-hz-load");
+            string load = Value(words, "-mrb-crowd-hz-load") ?? (start ? (vita ? "52" : null) : null);
             if (load != null) s.HzLoad = int.TryParse(load, out n) && n > 0 ? n : 0;
             return s;
         }
@@ -181,6 +181,7 @@ namespace MrbCompat
 
         void Update()
         {
+            PerfCrowdAnim.Frame++;
             PerfCrowdProfile.FrameStart(true);
             string scene = Scene();
             if (sceneHandle != castHandle || PerfFind.LevelEpoch != castEpoch || PerfCrowdCast.Recheck)
@@ -194,6 +195,7 @@ namespace MrbCompat
                 PerfCrowdCast.SceneStarted(scene);
                 PerfCrowdWall.SceneStarted(scene.StartsWith("Level_") || scene.StartsWith("Survival_"), started);
                 PerfCrowdEnemies.SceneChanged();
+                PerfCrowdAnim.SceneChanged();
             }
             frames++;
             Alternate();
@@ -245,8 +247,7 @@ namespace MrbCompat
             nextLive = Time.unscaledTime + 2f;
             try
             {
-                string path = Platform.DataFolder + "/perf.txt";
-                string text = System.IO.File.Exists(path) ? System.IO.File.ReadAllText(path) : "";
+                string text = PerfLive.PerfText();
                 if (text == liveText) return;
                 liveText = text;
                 string[] words = text.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);

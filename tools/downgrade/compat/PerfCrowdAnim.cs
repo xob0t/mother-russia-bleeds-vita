@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 // -mrb-anim-hash (PerfCrowd.cs). Every frame, Character.LateUpdate (Animate) sets about 35 Animator parameters by
@@ -8,6 +9,9 @@ using UnityEngine;
 // with the number of its call site; the name's hash is kept per site (the game passes string literals, so the same
 // string object every time; another string is hashed again), and the call goes to the Animator's id overload, which
 // Unity's own named overloads end in. With the flag at game, the game's named call is made.
+// In addition, SetBool/SetFloat/SetInteger cache the last value written per (Animator, hash) across consecutive
+// frames (invalidated automatically if an Animator isn't written for > 2 frames, on SetFloatDamp, Rebind or scene
+// change), skipping ~95% of redundant native Animator.Set* icalls in Character.Animate().
 // AnimatorStateInfo.IsName(name) is, in the PS Vita player's UnityEngine: h = StringToHash(name); h == m_FullPath ||
 // h == m_Name || h == m_Path (fullPathHash, shortNameHash, nameHash).
 namespace MrbCompat
@@ -17,6 +21,117 @@ namespace MrbCompat
         const int Sites = 8192;
         static string[] names;
         static int[] hashes;
+
+        // Per-Animator O(1) open-addressed parameter cache (64 slots, generation-stamped O(1) clear, zero GC allocations).
+        const int Cap = 64, Mask = 63;
+
+        sealed class Slot
+        {
+            public int Id;
+            public int LastFrame;
+            public int Gen = 1;
+            public int[] Gens = new int[Cap];
+            public int[] Hashes = new int[Cap];
+            public byte[] Kinds = new byte[Cap];  // 1=bool, 2=int, 3=float
+            public int[] IntVals = new int[Cap];
+            public float[] FloatVals = new float[Cap];
+
+            public void Clear(int frame)
+            {
+                if (++Gen == 0)
+                {
+                    System.Array.Clear(Gens, 0, Cap);
+                    Gen = 1;
+                }
+                LastFrame = frame;
+            }
+        }
+
+        // Incremented once per frame by PerfCrowd.Update() to avoid ~1000 native Time.frameCount icalls/frame.
+        public static int Frame = 1;
+        static readonly Dictionary<int, Slot> slots = new Dictionary<int, Slot>();
+        static Animator mruAnim;
+        static Slot mruSlot;
+
+        public static void SceneChanged()
+        {
+            slots.Clear();
+            mruAnim = null;
+            mruSlot = null;
+        }
+
+        public static void Invalidate(Animator animator)
+        {
+            if ((object)animator == null) return;
+            int id = animator.GetInstanceID();
+            Slot s;
+            if (slots.TryGetValue(id, out s)) s.Clear(Frame);
+            if ((object)animator == (object)mruAnim) mruAnim = null;
+        }
+
+        static Slot SlotFor(Animator animator)
+        {
+            int frame = Frame;
+            Slot s;
+            if ((object)animator == (object)mruAnim && mruSlot != null)
+            {
+                s = mruSlot;
+                if (frame - s.LastFrame > 1) s.Clear(frame);
+                else s.LastFrame = frame;
+                return s;
+            }
+            int id = animator.GetInstanceID();
+            if (!slots.TryGetValue(id, out s))
+            {
+                if (slots.Count > 512) slots.Clear();
+                s = new Slot { Id = id, LastFrame = frame };
+                slots[id] = s;
+            }
+            else if (frame - s.LastFrame > 1)
+            {
+                s.Clear(frame);
+            }
+            else
+            {
+                s.LastFrame = frame;
+            }
+            mruAnim = animator;
+            mruSlot = s;
+            return s;
+        }
+
+        static int FindOrAdd(Slot s, int hash, byte kind, out bool isNew)
+        {
+            int gen = s.Gen;
+            int[] gens = s.Gens;
+            int[] hs = s.Hashes;
+            int idx = hash & Mask;
+            for (int probe = 0; probe < Cap; probe++)
+            {
+                if (gens[idx] != gen)
+                {
+                    gens[idx] = gen;
+                    hs[idx] = hash;
+                    s.Kinds[idx] = kind;
+                    isNew = true;
+                    return idx;
+                }
+                if (hs[idx] == hash)
+                {
+                    if (s.Kinds[idx] != kind)
+                    {
+                        s.Kinds[idx] = kind;
+                        isNew = true;
+                        return idx;
+                    }
+                    isNew = false;
+                    return idx;
+                }
+                idx = (idx + 1) & Mask;
+            }
+            isNew = true;
+            return -1;
+        }
 
         static int Hash(string name, int site)
         {
@@ -35,26 +150,81 @@ namespace MrbCompat
 
         public static void SetBool(Animator animator, string name, bool value, int site)
         {
-            if (PerfCrowdGate.Anim && name != null) animator.SetBool(Hash(name, site), value);
+            if (PerfCrowdGate.Anim && name != null && (object)animator != null)
+            {
+                int hash = Hash(name, site);
+                Slot s = SlotFor(animator);
+                bool isNew;
+                int idx = FindOrAdd(s, hash, 1, out isNew);
+                int iv = value ? 1 : 0;
+                if (idx >= 0)
+                {
+                    if (!isNew && s.IntVals[idx] == iv) return;
+                    s.IntVals[idx] = iv;
+                }
+                animator.SetBool(hash, value);
+            }
             else animator.SetBool(name, value);
         }
 
         public static void SetFloat(Animator animator, string name, float value, int site)
         {
-            if (PerfCrowdGate.Anim && name != null) animator.SetFloat(Hash(name, site), value);
+            if (PerfCrowdGate.Anim && name != null && (object)animator != null)
+            {
+                int hash = Hash(name, site);
+                Slot s = SlotFor(animator);
+                bool isNew;
+                int idx = FindOrAdd(s, hash, 3, out isNew);
+                if (idx >= 0)
+                {
+                    if (!isNew && !float.IsNaN(value) && s.FloatVals[idx] == value) return;
+                    s.FloatVals[idx] = value;
+                }
+                animator.SetFloat(hash, value);
+            }
             else animator.SetFloat(name, value);
         }
 
         public static void SetFloatDamp(Animator animator, string name, float value, float dampTime, float deltaTime, int site)
         {
-            if (PerfCrowdGate.Anim && name != null) animator.SetFloat(Hash(name, site), value, dampTime, deltaTime);
+            if (PerfCrowdGate.Anim && name != null && (object)animator != null)
+            {
+                int hash = Hash(name, site);
+                Slot s = SlotFor(animator);
+                int idx = hash & Mask;
+                for (int probe = 0; probe < Cap; probe++)
+                {
+                    if (s.Gens[idx] != s.Gen) break;
+                    if (s.Hashes[idx] == hash) { s.Kinds[idx] = 0; break; }
+                    idx = (idx + 1) & Mask;
+                }
+                animator.SetFloat(hash, value, dampTime, deltaTime);
+            }
             else animator.SetFloat(name, value, dampTime, deltaTime);
         }
 
         public static void SetInteger(Animator animator, string name, int value, int site)
         {
-            if (PerfCrowdGate.Anim && name != null) animator.SetInteger(Hash(name, site), value);
+            if (PerfCrowdGate.Anim && name != null && (object)animator != null)
+            {
+                int hash = Hash(name, site);
+                Slot s = SlotFor(animator);
+                bool isNew;
+                int idx = FindOrAdd(s, hash, 2, out isNew);
+                if (idx >= 0)
+                {
+                    if (!isNew && s.IntVals[idx] == value) return;
+                    s.IntVals[idx] = value;
+                }
+                animator.SetInteger(hash, value);
+            }
             else animator.SetInteger(name, value);
+        }
+
+        public static void Rebind(Animator animator)
+        {
+            Invalidate(animator);
+            animator.Rebind();
         }
 
         public static void SetTrigger(Animator animator, string name, int site)
