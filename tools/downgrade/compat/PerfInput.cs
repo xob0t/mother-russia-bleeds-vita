@@ -72,9 +72,10 @@ namespace MrbCompat
         public static bool SkipRewired()
         {
             if (Mode == Off) return false;
+            int frame = Time.frameCount;
             try
             {
-                Follow();
+                Follow(frame);
             }
             catch (Exception exception)
             {
@@ -82,7 +83,7 @@ namespace MrbCompat
                 engaged = false;
                 Debug.Log("MRB_DIRECT failed, Rewired answers from now on: " + exception);
             }
-            if (engaged) Read();
+            if (engaged) Read(frame);
             return engaged && mode == On;
         }
 
@@ -147,55 +148,51 @@ namespace MrbCompat
             return -1;
         }
 
-        static void Follow()
+        static void Follow(int frame)
         {
             if (failed) return;
             if (helpers == null && !FindPlayers()) return;
-            int frame = Time.frameCount;
-            if (frame - lookedAt < 10 && !(engaged && frame - namesAt >= 120)) return;
-            if (frame - lookedAt >= 10)
-            {
-                lookedAt = frame;
-                // Rewired makes a joystick for each of Unity's 4 slots, named or not, and shares them out among the
-                // players (seen on the console: "joysticks 4" with only slot 1 named "PS Vita"). What counts is the
-                // joysticks in a slot Unity names: Player1 must have exactly one, the PS Vita's, and nobody else any.
-                object pad = null;
-                int padsOfPlayer1 = 0;
-                bool others = false;
-                for (int i = 0; i < helpers.Length; i++)
-                    foreach (object each in (IEnumerable)joysticksProperty.GetValue(helpers[i], null))
+            // Once engaged on the Vita pad, recheck joystick topology every 120 frames (2 s) instead of every 10 frames;
+            // while unengaged, check every 10 frames so it engages right at boot.
+            int interval = engaged ? 120 : 10;
+            if (frame - lookedAt < interval) return;
+            lookedAt = frame;
+            namesAt = frame;
+            string[] joyNames = Input.GetJoystickNames();
+            // Rewired makes a joystick for each of Unity's 4 slots, named or not, and shares them out among the
+            // players (seen on the console: "joysticks 4" with only slot 1 named "PS Vita"). What counts is the
+            // joysticks in a slot Unity names: Player1 must have exactly one, the PS Vita's, and nobody else any.
+            object pad = null;
+            int padsOfPlayer1 = 0;
+            bool others = false;
+            for (int i = 0; i < helpers.Length; i++)
+                foreach (object each in (IEnumerable)joysticksProperty.GetValue(helpers[i], null))
+                {
+                    int unitySlot = (int)Property(each, "unityId");
+                    if (unitySlot < 1 || unitySlot > 4 || !SlotHasPad(joyNames, unitySlot)) continue;
+                    if (i > 0) others = true;
+                    else
                     {
-                        int unitySlot = (int)Property(each, "unityId");
-                        if (unitySlot < 1 || unitySlot > 4 || !SlotHasPad(unitySlot)) continue;
-                        if (i > 0) others = true;
-                        else
-                        {
-                            pad = each;
-                            padsOfPlayer1++;
-                        }
+                        pad = each;
+                        padsOfPlayer1++;
                     }
-                if (others || padsOfPlayer1 != 1) pad = null;
-                if (pad != joystick || (pad == null && engaged))
-                {
-                    int unitySlot = 0;
-                    if (pad != null && (Guid)Property(pad, "hardwareTypeGuid") == VitaPad) unitySlot = (int)Property(pad, "unityId");
-                    if (unitySlot < 1 || unitySlot > 4 || !SlotHasPad(unitySlot)) unitySlot = 0;
-                    namesAt = frame;
-                    Debug.Log("MRB_DIRECT Player1's pad: " + (pad == null ? "none" : Property(pad, "name") + " in slot " + Property(pad, "unityId")) +
-                              (unitySlot > 0 ? ", read directly" : ", left to Rewired"));
-                    Engage(pad, unitySlot);
                 }
-            }
-            if (engaged && frame - namesAt >= 120)
+            if (others || padsOfPlayer1 != 1) pad = null;
+            if (pad != joystick || (pad == null && engaged))
             {
-                namesAt = frame;
-                if (!SlotHasPad(slot))
-                {
-                    Debug.Log("MRB_DIRECT slot " + slot + " is empty: Rewired answers");
-                    object pad = joystick;
-                    Engage(null, 0);
-                    joystick = pad;
-                }
+                int unitySlot = 0;
+                if (pad != null && (Guid)Property(pad, "hardwareTypeGuid") == VitaPad) unitySlot = (int)Property(pad, "unityId");
+                if (unitySlot < 1 || unitySlot > 4 || !SlotHasPad(joyNames, unitySlot)) unitySlot = 0;
+                Debug.Log("MRB_DIRECT Player1's pad: " + (pad == null ? "none" : Property(pad, "name") + " in slot " + Property(pad, "unityId")) +
+                          (unitySlot > 0 ? ", read directly" : ", left to Rewired"));
+                Engage(pad, unitySlot, frame);
+            }
+            else if (engaged && !SlotHasPad(joyNames, slot))
+            {
+                Debug.Log("MRB_DIRECT slot " + slot + " is empty: Rewired answers");
+                object old = joystick;
+                Engage(null, 0, frame);
+                joystick = old;
             }
         }
 
@@ -204,13 +201,12 @@ namespace MrbCompat
             return (int)countProperty.GetValue(helper, null);
         }
 
-        static bool SlotHasPad(int unitySlot)
+        static bool SlotHasPad(string[] names, int unitySlot)
         {
-            string[] names = Input.GetJoystickNames();
             return unitySlot <= names.Length && !string.IsNullOrEmpty(names[unitySlot - 1]);
         }
 
-        static void Engage(object pad, int unitySlot)
+        static void Engage(object pad, int unitySlot, int frame)
         {
             joystick = pad;
             if (unitySlot == slot && engaged == unitySlot > 0) return;
@@ -221,16 +217,15 @@ namespace MrbCompat
                 axisNames = new[] { 1, 2, 6, 7 }.Select(axis => "Joy" + slot + "Axis" + axis).ToArray();
                 // The frame before is what Rewired last answered, so a press across the switch is seen once.
                 readFrame = -1;
-                Read();
+                Read(frame);
                 heldBefore = RewiredHeld();
                 negativeBefore = negative;
             }
             Debug.Log("MRB_DIRECT " + (engaged ? "reads slot " + slot + (mode == On ? ", Rewired's frame skipped" : "") : "off: Rewired answers"));
         }
 
-        static void Read()
+        static void Read(int frame)
         {
-            int frame = Time.frameCount;
             if (frame == readFrame) return;
             readFrame = frame;
             heldBefore = held;

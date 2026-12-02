@@ -107,11 +107,16 @@ namespace MrbCompat
             finally { PerfCost.Stop(costUpdate, costStart); }
         }
 
+        int sceneHandle;
+
         void UpdateTimed()
         {
-            string now = SceneManager.GetActiveScene().name;
-            if (now != scene)
+            Scene active = SceneManager.GetActiveScene();
+            int handle = active.GetHashCode();
+            if (handle != sceneHandle)
             {
+                sceneHandle = handle;
+                string now = active.name;
                 scene = now;
                 animators.Clear();
                 panelAnimators.Clear();

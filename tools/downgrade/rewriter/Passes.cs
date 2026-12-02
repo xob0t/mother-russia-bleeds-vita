@@ -63,7 +63,7 @@ partial class DowngradeAssemblies
         TypeDefinition mouse = GameType(module, "Rewired.UnityUnifiedMouseSource");
         if (mouse == null) return 0;
         MethodDefinition update = mouse.Methods.Single(m => m.Name == "UpdateMouseInputData" && m.Parameters.Count == 1);
-        ReturnAtStartIf(update, OpCodes.Brtrue, Instruction.Create(OpCodes.Call, CompatMethod(module, "RewiredInput", "Trimmed")));
+        ReturnAtStartIf(update, OpCodes.Brtrue, Instruction.Create(OpCodes.Call, CompatMethod(module, "RewiredInput", "SkipMouse")));
         return 1;
     }
 

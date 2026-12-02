@@ -114,5 +114,15 @@ namespace MrbCompat
             }
             r.flipX = flip;
         }
+
+        public static void SetCanvasSortingOrder(Canvas c, int order)
+        {
+            if (PerfCrowdGate.Xf)
+            {
+                if (c.sortingOrder == order) { Skipped++; return; }
+                Written++;
+            }
+            c.sortingOrder = order;
+        }
     }
 }

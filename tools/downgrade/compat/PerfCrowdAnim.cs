@@ -69,6 +69,24 @@ namespace MrbCompat
             if ((object)animator == (object)mruAnim) mruAnim = null;
         }
 
+        // Keep cached values across consecutive frames only; PerfPhysicsCrowd.SkipLate calls KeepAlive(anim)
+        // on frames it intentionally throttles an active Character's LateUpdate, so deactivated/reactivated
+        // GameObjects (e.g. PlayerSelection avatars) always clear their cache after any unguarded frame gap.
+        public static void KeepAlive(Animator animator)
+        {
+            if (!PerfCrowdGate.Anim || (object)animator == null) return;
+            int frame = Frame;
+            Slot s;
+            if ((object)animator == (object)mruAnim && mruSlot != null)
+            {
+                s = mruSlot;
+                if (s.LastFrame == frame - 1) s.LastFrame = frame;
+                return;
+            }
+            if (slots.TryGetValue(animator.GetInstanceID(), out s) && s.LastFrame == frame - 1)
+                s.LastFrame = frame;
+        }
+
         static Slot SlotFor(Animator animator)
         {
             int frame = Frame;
@@ -225,6 +243,12 @@ namespace MrbCompat
         {
             Invalidate(animator);
             animator.Rebind();
+        }
+
+        public static void SetController(Animator animator, RuntimeAnimatorController controller)
+        {
+            Invalidate(animator);
+            animator.runtimeAnimatorController = controller;
         }
 
         public static void SetTrigger(Animator animator, string name, int site)

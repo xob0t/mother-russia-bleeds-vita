@@ -65,7 +65,8 @@ partial class DowngradeAssemblies
         var helpers = new Dictionary<string, MethodReference>();
         foreach (string name in AnimatorByName.Values.Distinct()) helpers[name] = CompatMethod(module, "PerfCrowdAnim", name);
         MethodReference rebindHelper = CompatMethod(module, "PerfCrowdAnim", "Rebind");
-        int site = 0, rebindSites = 0;
+        MethodReference ctrlHelper = CompatMethod(module, "PerfCrowdAnim", "SetController");
+        int site = 0, rebindSites = 0, ctrlSites = 0;
         var byName = new Dictionary<string, int>();
         foreach (MethodDefinition method in Bodies(module).ToArray())
         {
@@ -79,6 +80,16 @@ partial class DowngradeAssemblies
                         call.OpCode = OpCodes.Call;
                         call.Operand = rebindHelper;
                         rebindSites++;
+                    }
+                    continue;
+                }
+                if (called.DeclaringType.FullName == "UnityEngine.Animator" && called.Name == "set_runtimeAnimatorController" && called.Parameters.Count == 1)
+                {
+                    if (call.Previous == null || call.Previous.OpCode.OpCodeType != OpCodeType.Prefix)
+                    {
+                        call.OpCode = OpCodes.Call;
+                        call.Operand = ctrlHelper;
+                        ctrlSites++;
                     }
                     continue;
                 }
@@ -96,8 +107,9 @@ partial class DowngradeAssemblies
         if (site >= 8192) throw new InvalidOperationException("anim-hash: " + site + " call sites, PerfCrowdAnim keeps 8192");
         foreach (KeyValuePair<string, int> entry in byName) Count("crowd anim-hash " + entry.Key, entry.Value);
         Count("crowd anim-hash Rebind", rebindSites);
-        report.Add("crowd anim-hash: " + site + " call sites, " + rebindSites + " rebinds (" + string.Join(", ", byName.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
-        return site + rebindSites;
+        Count("crowd anim-hash SetController", ctrlSites);
+        report.Add("crowd anim-hash: " + site + " call sites, " + rebindSites + " rebinds, " + ctrlSites + " controllers (" + string.Join(", ", byName.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
+        return site + rebindSites + ctrlSites;
     }
 
     // -mrb-weapon-rest: Weapon.FixedUpdate and Weapon.LateUpdate of a weapon at rest (PerfCrowdWeapon.cs).
@@ -229,6 +241,7 @@ partial class DowngradeAssemblies
         MethodReference setVelocity = CompatMethod(module, "PerfCrowdXf", "SetVelocity");
         MethodReference setSortingOrder = CompatMethod(module, "PerfCrowdXf", "SetSortingOrder");
         MethodReference setFlipX = CompatMethod(module, "PerfCrowdXf", "SetFlipX");
+        MethodReference setCanvasOrder = CompatMethod(module, "PerfCrowdXf", "SetCanvasSortingOrder");
         var byType = new Dictionary<string, int>();
         foreach (TypeDefinition type in AllTypes(module.Types).ToArray())
         {
@@ -242,6 +255,7 @@ partial class DowngradeAssemblies
                     if (called.DeclaringType.FullName == "UnityEngine.SpriteRenderer" && called.Name == "set_sprite") helper = setSprite;
                     else if (called.DeclaringType.FullName == "UnityEngine.SpriteRenderer" && called.Name == "set_flipX" && called.Parameters.Count == 1) helper = setFlipX;
                     else if (called.DeclaringType.FullName == "UnityEngine.Renderer" && called.Name == "set_sortingOrder" && called.Parameters.Count == 1) helper = setSortingOrder;
+                    else if (called.DeclaringType.FullName == "UnityEngine.Canvas" && called.Name == "set_sortingOrder" && called.Parameters.Count == 1) helper = setCanvasOrder;
                     else if (called.DeclaringType.FullName == "UnityEngine.Rigidbody2D" && called.Name == "set_velocity" && called.Parameters.Count == 1) helper = setVelocity;
                     else if (outer.Name == "AnimatedSprite" || called.DeclaringType.FullName != "UnityEngine.Transform" || called.Parameters.Count != 1 ||
                              !helpers.TryGetValue(called.Name, out helper)) continue;
@@ -333,8 +347,8 @@ partial class DowngradeAssemblies
             }
         Count("crowd wall-cast linecasts", sites);
         Count("crowd wall-cast boxcasts", boxSites);
-        // Replace allocating Physics2D.LinecastAll calls in Enemy.DetectTarget with zero-alloc PerfCrowdWall.LinecastAll.
-        int allSites = 0;
+        // Replace allocating Physics2D.LinecastAll in Enemy.DetectTarget and OverlapAreaAll in DetectCloseEnemies/DetectSquad.
+        int allSites = 0, overlapSites = 0;
         TypeDefinition enemyType = GameType(module, "Enemy");
         if (enemyType != null)
         {
@@ -349,10 +363,21 @@ partial class DowngradeAssemblies
                     call.Operand = allHelper;
                     allSites++;
                 }
+            MethodReference overlapHelper = CompatMethod(module, "PerfCrowdWall", "OverlapAreaAll");
+            foreach (MethodDefinition m in enemyType.Methods.Where(m => m.HasBody && (m.Name == "DetectCloseEnemies" || m.Name == "DetectSquad")))
+                foreach (Instruction call in m.Body.Instructions.Where(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+                                                                             Calls(i, "UnityEngine.Physics2D", "OverlapAreaAll")).ToArray())
+                {
+                    if (!HasParameters((MethodReference)call.Operand, "UnityEngine.Vector2", "UnityEngine.Vector2", "System.Int32")) continue;
+                    call.OpCode = OpCodes.Call;
+                    call.Operand = overlapHelper;
+                    overlapSites++;
+                }
         }
         Count("crowd wall-cast DetectTarget LinecastAll", allSites);
-        report.Add("crowd wall-cast: " + sites + " linecasts, " + boxSites + " boxcasts, " + allSites + " detect-all (" + string.Join(", ", byType.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
-        return sites + boxSites + allSites;
+        Count("crowd wall-cast Enemy OverlapAreaAll", overlapSites);
+        report.Add("crowd wall-cast: " + sites + " linecasts, " + boxSites + " boxcasts, " + allSites + " detect-all, " + overlapSites + " overlap-all (" + string.Join(", ", byType.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
+        return sites + boxSites + allSites + overlapSites;
     }
 
     // -mrb-enemy-count (PerfCrowdEnemies.cs): in GameManager.GetEnemiesObject and GetBerserksObject,
@@ -421,7 +446,7 @@ partial class DowngradeAssemblies
         var typeFromHandle = new MethodReference("GetTypeFromHandle", systemType, systemType) { HasThis = false };
         typeFromHandle.Parameters.Add(new ParameterDefinition(handleType));
         int compSites = 0, tagSites = 0, childSites = 0;
-        var targets = enemy.Methods.Where(m => m.HasBody && (m.Name == "FindTargets" || m.Name == "UpdateTargets" || m.Name == "DetectTarget")).ToArray();
+        var targets = enemy.Methods.Where(m => m.HasBody && (m.Name == "FindTargets" || m.Name == "UpdateTargets" || m.Name == "DetectTarget" || m.Name == "DetectSquad")).ToArray();
         foreach (MethodDefinition method in targets)
         {
             ILProcessor il = method.Body.GetILProcessor();
@@ -478,29 +503,71 @@ partial class DowngradeAssemblies
 
     // -mrb-crowd-shadows (PerfCrowdShadow.cs): ShadowMaker.Animate and ShadowMaker.MrbSprite (added by
     // HookCharacterLateUpdate) start with
-    //   if (PerfCrowdGate.Shadow && PerfCrowdShadow.Animate|Sprite(this, sprite_renderer, reflection_renderer,
-    //       (int)shadow_type, ref mrb_hide)) return;
+    //   if (PerfCrowdGate.Shadow && PerfCrowdShadow.Animate|Sprite(...)) return;
+    // ShadowMaker.Animate also checks PerfCrowdShadow.FastAnimate (gated by PerfCrowdGate.Xf) to skip
+    // flipX/Math.Round/Euler/localPosition/localRotation/localScale when transform inputs are unchanged.
     static int HookShadows(ModuleDefinition module)
     {
         TypeDefinition shadowMaker = GameType(module, "ShadowMaker");
         if (shadowMaker == null) return 0;
         FieldReference gate = CrowdGate(module, "Shadow");
+        FieldReference xfGate = CrowdGate(module, "Xf");
         FieldDefinition hidden = AddCounter(module, shadowMaker, "mrb_hide", module.TypeSystem.Int32);
+        FieldDefinition scache = shadowMaker.Fields.SingleOrDefault(f => f.Name == "mrb_scache")
+                                 ?? AddCounter(module, shadowMaker, "mrb_scache", module.TypeSystem.Object);
         Func<string, FieldDefinition> field = name => shadowMaker.Fields.Single(f => f.Name == name);
         int count = 0;
-        foreach (var hook in new[] { Tuple.Create("Animate", "Animate"), Tuple.Create("MrbSprite", "Sprite") })
+        // Invalidate FastAnimate cache whenever Init or ChangeReflection reconfigures the shadow.
+        foreach (string resetName in new[] { "Init", "ChangeReflection" })
         {
-            MethodDefinition method = shadowMaker.Methods.Single(m => m.Name == hook.Item1 && m.HasBody);
-            Instruction first = method.Body.Instructions[0];
-            Instruction ret = method.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
-            Prepend(method,
+            MethodDefinition rm = shadowMaker.Methods.Single(m => m.Name == resetName && m.HasBody);
+            Prepend(rm, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldnull), Instruction.Create(OpCodes.Stfld, scache));
+            count++;
+        }
+        // ShadowMaker.Animate: FastAnimate first (runs after the Shadow hide check prepended next).
+        {
+            MethodDefinition animate = shadowMaker.Methods.Single(m => m.Name == "Animate" && m.HasBody);
+            Instruction first = animate.Body.Instructions[0];
+            Instruction ret = animate.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
+            Prepend(animate,
+                    Instruction.Create(OpCodes.Ldsfld, xfGate), Instruction.Create(OpCodes.Brfalse, first),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("sprite_renderer")),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("reflection_renderer")),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("shadow_type")),
+                    Instruction.Create(OpCodes.Ldarg_1),
+                    Instruction.Create(OpCodes.Ldarg_2),
+                    Instruction.Create(OpCodes.Ldarg_3),
+                    Instruction.Create(OpCodes.Ldarg_S, animate.Parameters[3]),
+                    Instruction.Create(OpCodes.Ldarg_S, animate.Parameters[4]),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, scache),
+                    Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCrowdShadow", "FastAnimate")),
+                    Instruction.Create(OpCodes.Brtrue, ret));
+            Instruction afterHide = animate.Body.Instructions[0];
+            Prepend(animate,
+                    Instruction.Create(OpCodes.Ldsfld, gate), Instruction.Create(OpCodes.Brfalse, afterHide),
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("sprite_renderer")),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("reflection_renderer")),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("shadow_type")),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, hidden),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, scache),
+                    Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCrowdShadow", "Animate")),
+                    Instruction.Create(OpCodes.Brtrue, ret));
+            count += 2;
+        }
+        // ShadowMaker.MrbSprite: Shadow hide check.
+        {
+            MethodDefinition mrbSprite = shadowMaker.Methods.Single(m => m.Name == "MrbSprite" && m.HasBody);
+            Instruction first = mrbSprite.Body.Instructions[0];
+            Instruction ret = mrbSprite.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
+            Prepend(mrbSprite,
                     Instruction.Create(OpCodes.Ldsfld, gate), Instruction.Create(OpCodes.Brfalse, first),
                     Instruction.Create(OpCodes.Ldarg_0),
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("sprite_renderer")),
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("reflection_renderer")),
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("shadow_type")),
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, hidden),
-                    Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCrowdShadow", hook.Item2)),
+                    Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfCrowdShadow", "Sprite")),
                     Instruction.Create(OpCodes.Brtrue, ret));
             count++;
         }

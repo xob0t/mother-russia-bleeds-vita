@@ -152,13 +152,17 @@ namespace MrbCompat
         }
 
         // AnimatedSprite pure-loop fast-path: advances current_time and returns true to skip the rest of Update()
-        // when the animation frame index hasn't changed (avoiding sprite_renderer.color, SkipSprite and r.sprite
-        // native calls on ~80% of frames for the 47 looping decor AnimatedSprites in Level 8-5, 22 in 7-3/4-1).
-        public static bool SameSpriteFrame(ref float currentTime, int dir, float animTime, float delta, int count, ref int lastFrame)
+        // when the animation frame index hasn't changed (avoiding sprite_renderer.color, SkipSprite, r.sprite and
+        // shadow_maker.Animate native calls on ~80% of frames).
+        public static bool SameSpriteFrame(ref float currentTime, int dir, float animTime, float pauseTime, float delta, int count, ref int lastFrame)
         {
             if (!On || count <= 0 || animTime <= 0f) { lastFrame = -1; return false; }
             float next = currentTime + dir * delta;
-            if ((dir == 1 && next >= animTime) || (dir == -1 && next <= 0f)) next = 0f;
+            if ((dir == 1 && next >= animTime) || (dir == -1 && next <= 0f))
+            {
+                if (pauseTime > 0f && dir == 1) { lastFrame = -1; return false; }
+                next = 0f;
+            }
             int idx = (int)Mathf.Floor(next / (animTime / count));
             if (idx >= count) idx = count - 1;
             else if (idx < 0) idx = 0;

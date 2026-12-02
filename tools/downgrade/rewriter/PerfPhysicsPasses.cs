@@ -176,19 +176,19 @@ partial class DowngradeAssemblies
     {
         FieldDefinition renderer = shadowMaker.Fields.Single(f => f.Name == "sprite_renderer");
         FieldDefinition reflection = shadowMaker.Fields.Single(f => f.Name == "reflection_renderer");
+        FieldDefinition scache = AddCounter(module, shadowMaker, "mrb_scache", module.TypeSystem.Object);
         MethodDefinition getter = renderer.FieldType.Resolve().Methods.Single(m => m.Name == "get_sprite" && m.Parameters.Count == 0);
-        MethodReference setSprite = module.ImportReference(renderer.FieldType.Resolve().Methods.Single(m => m.Name == "set_sprite" && m.Parameters.Count == 1));
+        MethodReference setSprite = CompatMethod(module, "PerfCrowdShadow", "SetSprite");
         var method = new MethodDefinition("MrbSprite", MethodAttributes.Public | MethodAttributes.HideBySig, module.TypeSystem.Void);
         method.Parameters.Add(new ParameterDefinition("sprite", ParameterAttributes.None, module.ImportReference(getter.ReturnType)));
         shadowMaker.Methods.Add(method);
         ILProcessor il = method.Body.GetILProcessor();
-        Instruction noRenderer = Instruction.Create(OpCodes.Nop), done = Instruction.Create(OpCodes.Ret);
-        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, renderer); il.Emit(OpCodes.Brfalse, noRenderer);
-        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, renderer); il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Callvirt, setSprite);
-        il.Append(noRenderer);
-        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, reflection); il.Emit(OpCodes.Brfalse, done);
-        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, reflection); il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Callvirt, setSprite);
-        il.Append(done);
+        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, renderer);
+        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, reflection);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldflda, scache);
+        il.Emit(OpCodes.Call, setSprite);
+        il.Emit(OpCodes.Ret);
         return method;
     }
 
