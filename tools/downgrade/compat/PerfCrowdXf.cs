@@ -82,5 +82,17 @@ namespace MrbCompat
             }
             t.localRotation = q;
         }
+
+        // Skip zero-velocity writes on an already-sleeping Rigidbody2D so Move(0, 0) never wakes sleeping spectators/weapons.
+        public static void SetVelocity(Rigidbody2D rb, Vector2 v)
+        {
+            if (PerfCrowdGate.Xf && v.x == 0f && v.y == 0f && rb.IsSleeping())
+            {
+                Skipped++;
+                return;
+            }
+            if (PerfCrowdGate.Xf) Written++;
+            rb.velocity = v;
+        }
     }
 }

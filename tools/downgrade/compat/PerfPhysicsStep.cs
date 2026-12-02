@@ -143,7 +143,7 @@ namespace MrbCompat
                                        (Platform.Value("-mrb-fixed-cache") ?? (vita ? "on" : "game")) == "on",
                                        (Platform.Value("-mrb-idle-sleep") ?? (vita ? "on" : "game")) == "on");
             PerfPhysicsCrowd.ConfigureFrame(Number(Platform.Value("-mrb-late-idle"), vita ? 4 : 0), Number(Platform.Value("-mrb-anim-idle"), 0),
-                                            Number(Platform.Value("-mrb-update-idle"), vita ? 4 : 0), Number(Platform.Value("-mrb-crowd-ai"), vita ? 2 : 0));
+                                            Number(Platform.Value("-mrb-update-idle"), vita ? 8 : 0), Number(Platform.Value("-mrb-crowd-ai"), vita ? 2 : 0));
             lastScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
             Apply("settings");
             realStart = Time.realtimeSinceStartup;

@@ -98,6 +98,8 @@ partial class DowngradeAssemblies
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, idle),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, rest),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, character.Fields.Single(f => f.Name == "ground_box_rigidbody2D")),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, character.Fields.Single(f => f.Name == "body_rigidbody2D")),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, character.Fields.Single(f => f.Name == "first_pos")),
                 Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfPhysicsCrowd", "SkipStep")),
                 Instruction.Create(OpCodes.Brtrue, ret));
         TimeCall(fixedUpdate, testQuiet, 1, profileGate, begin, end);
@@ -199,11 +201,16 @@ partial class DowngradeAssemblies
         Instruction first = update.Body.Instructions[0];
         Instruction ret = update.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
         Instruction callTest = Instruction.Create(OpCodes.Call, test);
+        Instruction pushFalse = Instruction.Create(OpCodes.Ldc_I4_0);
+        Instruction loadCount = Instruction.Create(OpCodes.Ldarg_0);
         Prepend(update,
                 Instruction.Create(OpCodes.Ldsfld, Gate(module, "Update")), Instruction.Create(OpCodes.Brfalse, first),
                 Instruction.Create(OpCodes.Ldarg_0), callTest,
+                Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Brtrue, pushFalse),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, crowdTest),
-                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, count),
+                Instruction.Create(OpCodes.Br, loadCount),
+                pushFalse,
+                loadCount, Instruction.Create(OpCodes.Ldflda, count),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, debt),
                 Instruction.Create(OpCodes.Ldsflda, delta),
                 Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfPhysicsCrowd", "SkipUpdate")),

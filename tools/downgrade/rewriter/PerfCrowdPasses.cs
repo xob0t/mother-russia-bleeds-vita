@@ -226,6 +226,7 @@ partial class DowngradeAssemblies
         var helpers = TransformSetters.ToDictionary(e => e.Key, e => CompatMethod(module, "PerfCrowdXf", e.Value));
         var owners = new HashSet<string> { "Weapon", "ShadowMaker", "Corpse", "AnimatedSprite" };
         MethodReference setSprite = CompatMethod(module, "PerfCrowdXf", "SetSprite");
+        MethodReference setVelocity = CompatMethod(module, "PerfCrowdXf", "SetVelocity");
         var byType = new Dictionary<string, int>();
         foreach (TypeDefinition type in AllTypes(module.Types).ToArray())
         {
@@ -237,6 +238,7 @@ partial class DowngradeAssemblies
                     var called = (MethodReference)call.Operand;
                     MethodReference helper;
                     if (called.DeclaringType.FullName == "UnityEngine.SpriteRenderer" && called.Name == "set_sprite") helper = setSprite;
+                    else if (called.DeclaringType.FullName == "UnityEngine.Rigidbody2D" && called.Name == "set_velocity" && called.Parameters.Count == 1) helper = setVelocity;
                     else if (outer.Name == "AnimatedSprite" || called.DeclaringType.FullName != "UnityEngine.Transform" || called.Parameters.Count != 1 ||
                              !helpers.TryGetValue(called.Name, out helper)) continue;
                     if (call.Previous != null && call.Previous.OpCode.OpCodeType == OpCodeType.Prefix) continue;

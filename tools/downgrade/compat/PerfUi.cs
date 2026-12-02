@@ -675,9 +675,12 @@ namespace MrbCompat
             if (!nest || c == null) return;
             if (c.name.StartsWith("Player", StringComparison.Ordinal))
             {
-                Transform score = c.transform.Find("Background/Score");
-                if (score != null && score.GetComponent<Canvas>() == null)
-                    PerfSpawn.Added(score.gameObject.AddComponent<Canvas>());
+                foreach (string child in new[] { "Background/Score", "Background/Name", "Background/Buttons" })
+                {
+                    Transform t = c.transform.Find(child);
+                    if (t != null && t.GetComponent<Canvas>() == null)
+                        PerfSpawn.Added(t.gameObject.AddComponent<Canvas>());
+                }
             }
             else if (c.name == "_Global")
             {

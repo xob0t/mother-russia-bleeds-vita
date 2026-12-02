@@ -22,24 +22,33 @@ namespace MrbCompat
         static string[] names;
         static int[] hashes;
 
-        // Per-Animator parameter cache: flat parallel arrays (<= 48 params per character, zero GC allocations).
+        // Per-Animator O(1) open-addressed parameter cache (64 slots, generation-stamped O(1) clear, zero GC allocations).
+        const int Cap = 64, Mask = 63;
+
         sealed class Slot
         {
             public int Id;
             public int LastFrame;
-            public int Count;
-            public int[] Hashes = new int[48];
-            public byte[] Kinds = new byte[48];  // 1=bool, 2=int, 3=float
-            public int[] IntVals = new int[48];
-            public float[] FloatVals = new float[48];
+            public int Gen = 1;
+            public int[] Gens = new int[Cap];
+            public int[] Hashes = new int[Cap];
+            public byte[] Kinds = new byte[Cap];  // 1=bool, 2=int, 3=float
+            public int[] IntVals = new int[Cap];
+            public float[] FloatVals = new float[Cap];
 
             public void Clear(int frame)
             {
-                Count = 0;
+                if (++Gen == 0)
+                {
+                    System.Array.Clear(Gens, 0, Cap);
+                    Gen = 1;
+                }
                 LastFrame = frame;
             }
         }
 
+        // Incremented once per frame by PerfCrowd.Update() to avoid ~1000 native Time.frameCount icalls/frame.
+        public static int Frame = 1;
         static readonly Dictionary<int, Slot> slots = new Dictionary<int, Slot>();
         static Animator mruAnim;
         static Slot mruSlot;
@@ -56,13 +65,13 @@ namespace MrbCompat
             if ((object)animator == null) return;
             int id = animator.GetInstanceID();
             Slot s;
-            if (slots.TryGetValue(id, out s)) s.Count = 0;
+            if (slots.TryGetValue(id, out s)) s.Clear(Frame);
             if ((object)animator == (object)mruAnim) mruAnim = null;
         }
 
         static Slot SlotFor(Animator animator)
         {
-            int frame = Time.frameCount;
+            int frame = Frame;
             Slot s;
             if ((object)animator == (object)mruAnim && mruSlot != null)
             {
@@ -93,32 +102,35 @@ namespace MrbCompat
 
         static int FindOrAdd(Slot s, int hash, byte kind, out bool isNew)
         {
-            int n = s.Count;
+            int gen = s.Gen;
+            int[] gens = s.Gens;
             int[] hs = s.Hashes;
-            for (int i = 0; i < n; i++)
+            int idx = hash & Mask;
+            for (int probe = 0; probe < Cap; probe++)
             {
-                if (hs[i] == hash)
+                if (gens[idx] != gen)
                 {
-                    if (s.Kinds[i] != kind)
+                    gens[idx] = gen;
+                    hs[idx] = hash;
+                    s.Kinds[idx] = kind;
+                    isNew = true;
+                    return idx;
+                }
+                if (hs[idx] == hash)
+                {
+                    if (s.Kinds[idx] != kind)
                     {
-                        s.Kinds[i] = kind;
+                        s.Kinds[idx] = kind;
                         isNew = true;
-                        return i;
+                        return idx;
                     }
                     isNew = false;
-                    return i;
+                    return idx;
                 }
+                idx = (idx + 1) & Mask;
             }
-            if (n >= hs.Length)
-            {
-                isNew = true;
-                return -1;
-            }
-            hs[n] = hash;
-            s.Kinds[n] = kind;
-            s.Count = n + 1;
             isNew = true;
-            return n;
+            return -1;
         }
 
         static int Hash(string name, int site)
@@ -179,8 +191,13 @@ namespace MrbCompat
             {
                 int hash = Hash(name, site);
                 Slot s = SlotFor(animator);
-                for (int i = 0; i < s.Count; i++)
-                    if (s.Hashes[i] == hash) { s.Kinds[i] = 0; break; }
+                int idx = hash & Mask;
+                for (int probe = 0; probe < Cap; probe++)
+                {
+                    if (s.Gens[idx] != s.Gen) break;
+                    if (s.Hashes[idx] == hash) { s.Kinds[idx] = 0; break; }
+                    idx = (idx + 1) & Mask;
+                }
                 animator.SetFloat(hash, value, dampTime, deltaTime);
             }
             else animator.SetFloat(name, value, dampTime, deltaTime);

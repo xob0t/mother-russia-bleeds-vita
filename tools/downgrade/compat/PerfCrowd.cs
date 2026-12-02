@@ -181,6 +181,7 @@ namespace MrbCompat
 
         void Update()
         {
+            PerfCrowdAnim.Frame++;
             PerfCrowdProfile.FrameStart(true);
             string scene = Scene();
             if (sceneHandle != castHandle || PerfFind.LevelEpoch != castEpoch || PerfCrowdCast.Recheck)
