@@ -348,12 +348,14 @@ namespace MrbCompat
             a.Play(stateName);
         }
 
-        // Returns true if Animator is initialized or owned by ScoreDriver (whose Animator is kept disabled).
+        // Returns true if Animator is initialized, owned by ScoreDriver, or idle-paused (whose Animator is kept disabled).
         public static bool IsInitializedOrDriven(Animator a)
         {
-            if ((object)a == null) return false;
+            if ((object)a == null || a == null) return false;
             if (a.isInitialized) return true;
-            return instance != null && instance.scoreDrivers.ContainsKey(a.GetInstanceID());
+            if (instance == null) return false;
+            int id = a.GetInstanceID();
+            return instance.scoreDrivers.ContainsKey(id) || instance.idlePaused.Contains(id);
         }
 
         public static void Rebind(Animator a)

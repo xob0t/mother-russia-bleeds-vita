@@ -184,6 +184,13 @@ namespace MrbCompat
                 else if (original.scaler.uiScaleMode == UnityEngine.UI.CanvasScaler.ScaleMode.ConstantPixelSize)
                     original.scaler.scaleFactor = original.factor * scale;
                 else return;
+                // CanvasScaler.Update already ran before PerfGpu.LateUpdate; toggling enabled forces OnEnable->Handle()
+                // synchronously so newly activated canvases (CinematicText, SkipCanvas) render at the right scale on Frame 0.
+                if (canvas.gameObject.activeInHierarchy)
+                {
+                    original.scaler.enabled = false;
+                    original.scaler.enabled = true;
+                }
             }
             else
             {
@@ -206,7 +213,7 @@ namespace MrbCompat
                     pendingCanvases.RemoveAt(last);
                     continue;
                 }
-                if (!c.gameObject.activeInHierarchy || c.renderMode != RenderMode.ScreenSpaceCamera || c.worldCamera != camera) continue;
+                if (!c.gameObject.activeInHierarchy || !c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceCamera || c.worldCamera != camera) continue;
                 ScaleOne(c, scale);
                 pendingIds.Remove(c.GetInstanceID());
                 int end = pendingCanvases.Count - 1;

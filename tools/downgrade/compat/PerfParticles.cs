@@ -7,10 +7,10 @@ using UnityEngine;
 // in its first second: kept under the wall's top edge, killed when it lands behind a wall (two Linecasts each), and
 // the oldest half dropped when the system is full or particles fall 20 units behind the camera. Older particles are
 // skipped, but still copied twice a frame: 5 ms of each frame in Level 3-2 on the console.
-// With the rewriter's HookParticleCheck (PerfPasses.cs), LateUpdate starts with
-//   if (PerfParticles.Skip(this, particle_system)) return;
-// which skips a frame when no particle of that system is in its first second (no emission for 1.1 s: the count
-// hasn't grown) and the last full pass was under 0.25 s ago. The full pass still runs every 0.25 s for the pruning.
+// With the rewriter's HookParticleCheck (PerfPasses.cs), LateUpdate delegates right before InitializeIfNeeded() to
+// PerfParticles.RunLateUpdate(...), which keeps raycast_timer and wall-top linecasts at exact frame cadence, then
+// skips GetParticles/SetParticles when no particle is in its first second (no emission for 1.1 s and last full pass
+// under 0.25 s ago, or alternate frames during emission), and skips SetParticles whenever no particle mutated.
 // Its particleCount read waits for the frame's particle jobs (Unity runs every system's update on the worker threads
 // from just before LateUpdate): 1.0-1.4 ms in Level 3-2 with every checked system empty. Reading the counts in
 // Update instead was tried (2026-11-27, docs/perf.md "Snow"): the wait moved to prerender and the frame didn't change.
@@ -87,16 +87,7 @@ namespace MrbCompat
                 if (nbHits > 0) limitYTop = wallHit[0].point.y - 0.5f;
             }
             bool skip = logEvery > 0f ? Counted(check, system, Decide(check, system)) : Decide(check, system);
-            if (skip)
-            {
-                if (nbHits == 0)
-                {
-                    Vector3 cp = mainCamera.transform.position;
-                    limitYTop = cp.y - sceneLimit;
-                    if (fightZone != Vector2.zero) limitYTop = fightZone.y - 0.9f;
-                }
-                return true;
-            }
+            if (skip) return true;
             int id = check.GetInstanceID();
             State state;
             if (!states.TryGetValue(id, out state))
