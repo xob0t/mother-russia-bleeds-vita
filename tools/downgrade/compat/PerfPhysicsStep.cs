@@ -142,8 +142,9 @@ namespace MrbCompat
             PerfPhysicsCrowd.Configure(Number(Platform.Value("-mrb-fixed-idle"), vita ? 4 : 0),
                                        (Platform.Value("-mrb-fixed-cache") ?? (vita ? "on" : "game")) == "on",
                                        (Platform.Value("-mrb-idle-sleep") ?? (vita ? "on" : "game")) == "on");
-            PerfPhysicsCrowd.ConfigureFrame(Number(Platform.Value("-mrb-late-idle"), vita ? 4 : 0), Number(Platform.Value("-mrb-anim-idle"), 0),
-                                            Number(Platform.Value("-mrb-update-idle"), vita ? 8 : 0), Number(Platform.Value("-mrb-crowd-ai"), vita ? 2 : 0));
+            PerfPhysicsCrowd.ConfigureFrame(Number(Platform.Value("-mrb-late-idle"), vita ? 6 : 0), Number(Platform.Value("-mrb-anim-idle"), 0),
+                                            Number(Platform.Value("-mrb-update-idle"), vita ? 8 : 0), Number(Platform.Value("-mrb-crowd-ai"), vita ? 2 : 0),
+                                            Number(Platform.Value("-mrb-crowd-late"), vita ? 2 : 0));
             lastScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
             Apply("settings");
             realStart = Time.realtimeSinceStartup;
@@ -184,8 +185,9 @@ namespace MrbCompat
                     string[] parts = iterations.Split(',');
                     int vi = int.Parse(parts[0], Inv);
                     int pi = int.Parse(parts[1], Inv);
-                    // Under crowd load (forcedHz 30 Hz active), relax Box2D solver to 3,1 to cut heavy-crowd Physics2D cost.
-                    if (forcedHz > 0 && vi > 3) vi = 3;
+                    // Under crowd load (forcedHz 30 Hz -> 3,1; severe load <= 24 Hz -> 2,1) relax Box2D solver.
+                    if (forcedHz > 0 && forcedHz <= 24 && vi > 2) vi = 2;
+                    else if (forcedHz > 0 && vi > 3) vi = 3;
                     if (forcedHz > 0 && pi > 1) pi = 1;
                     Physics2D.velocityIterations = vi;
                     Physics2D.positionIterations = pi;
@@ -226,9 +228,9 @@ namespace MrbCompat
             if ((word = After(words, "-mrb-physics-iter")) != null) { iterations = Iterations(word); changed = true; }
             if ((word = After(words, "-mrb-fixed-idle")) != null) { PerfPhysicsCrowd.Configure(Number(word, PerfPhysicsCrowd.IdleEvery), PerfPhysicsCrowd.CacheOn, PerfPhysicsCrowd.SleepOn); changed = true; }
             if ((word = After(words, "-mrb-fixed-cache")) != null) { PerfPhysicsCrowd.Configure(PerfPhysicsCrowd.IdleEvery, word == "on", PerfPhysicsCrowd.SleepOn); changed = true; }
-            if ((word = After(words, "-mrb-late-idle")) != null) { PerfPhysicsCrowd.ConfigureFrame(Number(word, PerfPhysicsCrowd.LateEvery), PerfPhysicsCrowd.AnimEvery, PerfPhysicsCrowd.UpdateEvery); changed = true; }
-            if ((word = After(words, "-mrb-anim-idle")) != null) { PerfPhysicsCrowd.ConfigureFrame(PerfPhysicsCrowd.LateEvery, Number(word, PerfPhysicsCrowd.AnimEvery), PerfPhysicsCrowd.UpdateEvery); changed = true; }
-            if ((word = After(words, "-mrb-update-idle")) != null) { PerfPhysicsCrowd.ConfigureFrame(PerfPhysicsCrowd.LateEvery, PerfPhysicsCrowd.AnimEvery, Number(word, PerfPhysicsCrowd.UpdateEvery)); changed = true; }
+            if ((word = After(words, "-mrb-late-idle")) != null) { PerfPhysicsCrowd.ConfigureFrame(Number(word, PerfPhysicsCrowd.LateEvery), PerfPhysicsCrowd.AnimEvery, PerfPhysicsCrowd.UpdateEvery, PerfPhysicsCrowd.CrowdAiEvery, PerfPhysicsCrowd.CrowdLateEvery); changed = true; }
+            if ((word = After(words, "-mrb-anim-idle")) != null) { PerfPhysicsCrowd.ConfigureFrame(PerfPhysicsCrowd.LateEvery, Number(word, PerfPhysicsCrowd.AnimEvery), PerfPhysicsCrowd.UpdateEvery, PerfPhysicsCrowd.CrowdAiEvery, PerfPhysicsCrowd.CrowdLateEvery); changed = true; }
+            if ((word = After(words, "-mrb-update-idle")) != null) { PerfPhysicsCrowd.ConfigureFrame(PerfPhysicsCrowd.LateEvery, PerfPhysicsCrowd.AnimEvery, Number(word, PerfPhysicsCrowd.UpdateEvery), PerfPhysicsCrowd.CrowdAiEvery, PerfPhysicsCrowd.CrowdLateEvery); changed = true; }
             if ((word = After(words, "-mrb-idle-sleep")) != null) { PerfPhysicsCrowd.Configure(PerfPhysicsCrowd.IdleEvery, PerfPhysicsCrowd.CacheOn, word == "on"); changed = true; }
             if (changed) Apply(first ? "live (perf.txt, at start)" : "live (perf.txt)");
         }

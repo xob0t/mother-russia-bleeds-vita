@@ -224,9 +224,11 @@ partial class DowngradeAssemblies
     static int HookSameTransformWrites(ModuleDefinition module)
     {
         var helpers = TransformSetters.ToDictionary(e => e.Key, e => CompatMethod(module, "PerfCrowdXf", e.Value));
-        var owners = new HashSet<string> { "Weapon", "ShadowMaker", "Corpse", "AnimatedSprite" };
+        var owners = new HashSet<string> { "Weapon", "ShadowMaker", "Corpse", "AnimatedSprite", "SpawnCheckpoint" };
         MethodReference setSprite = CompatMethod(module, "PerfCrowdXf", "SetSprite");
         MethodReference setVelocity = CompatMethod(module, "PerfCrowdXf", "SetVelocity");
+        MethodReference setSortingOrder = CompatMethod(module, "PerfCrowdXf", "SetSortingOrder");
+        MethodReference setFlipX = CompatMethod(module, "PerfCrowdXf", "SetFlipX");
         var byType = new Dictionary<string, int>();
         foreach (TypeDefinition type in AllTypes(module.Types).ToArray())
         {
@@ -238,6 +240,8 @@ partial class DowngradeAssemblies
                     var called = (MethodReference)call.Operand;
                     MethodReference helper;
                     if (called.DeclaringType.FullName == "UnityEngine.SpriteRenderer" && called.Name == "set_sprite") helper = setSprite;
+                    else if (called.DeclaringType.FullName == "UnityEngine.SpriteRenderer" && called.Name == "set_flipX" && called.Parameters.Count == 1) helper = setFlipX;
+                    else if (called.DeclaringType.FullName == "UnityEngine.Renderer" && called.Name == "set_sortingOrder" && called.Parameters.Count == 1) helper = setSortingOrder;
                     else if (called.DeclaringType.FullName == "UnityEngine.Rigidbody2D" && called.Name == "set_velocity" && called.Parameters.Count == 1) helper = setVelocity;
                     else if (outer.Name == "AnimatedSprite" || called.DeclaringType.FullName != "UnityEngine.Transform" || called.Parameters.Count != 1 ||
                              !helpers.TryGetValue(called.Name, out helper)) continue;
@@ -329,8 +333,26 @@ partial class DowngradeAssemblies
             }
         Count("crowd wall-cast linecasts", sites);
         Count("crowd wall-cast boxcasts", boxSites);
-        report.Add("crowd wall-cast: " + sites + " linecasts, " + boxSites + " boxcasts (" + string.Join(", ", byType.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
-        return sites + boxSites;
+        // Replace allocating Physics2D.LinecastAll calls in Enemy.DetectTarget with zero-alloc PerfCrowdWall.LinecastAll.
+        int allSites = 0;
+        TypeDefinition enemyType = GameType(module, "Enemy");
+        if (enemyType != null)
+        {
+            MethodReference allHelper = CompatMethod(module, "PerfCrowdWall", "LinecastAll");
+            MethodDefinition detect = enemyType.Methods.SingleOrDefault(m => m.Name == "DetectTarget" && m.HasBody && m.Parameters.Count == 0);
+            if (detect != null)
+                foreach (Instruction call in detect.Body.Instructions.Where(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+                                                                                  Calls(i, "UnityEngine.Physics2D", "LinecastAll")).ToArray())
+                {
+                    if (!HasParameters((MethodReference)call.Operand, "UnityEngine.Vector2", "UnityEngine.Vector2", "System.Int32")) continue;
+                    call.OpCode = OpCodes.Call;
+                    call.Operand = allHelper;
+                    allSites++;
+                }
+        }
+        Count("crowd wall-cast DetectTarget LinecastAll", allSites);
+        report.Add("crowd wall-cast: " + sites + " linecasts, " + boxSites + " boxcasts, " + allSites + " detect-all (" + string.Join(", ", byType.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
+        return sites + boxSites + allSites;
     }
 
     // -mrb-enemy-count (PerfCrowdEnemies.cs): in GameManager.GetEnemiesObject and GetBerserksObject,
@@ -497,6 +519,30 @@ partial class DowngradeAssemblies
         if (character != 1) throw new InvalidOperationException("ShadowMaker.ShadowType.CHARACTER is " + character + ", PerfCrowdShadow expects 1");
         Count("crowd shadows ShadowMaker hooks", count);
         return count;
+    }
+
+    // -mrb-audio-crowd (PerfAudio.cs): AudioManager.PlaySound starts with
+    //   if (PerfAudio.SkipPlay(this, type, (int)category, (int)forced_category, (int)char_name, ignore_pause)) return null;
+    static int HookAudioCrowd(ModuleDefinition module)
+    {
+        TypeDefinition audio = GameType(module, "AudioManager");
+        if (audio == null) return 0;
+        MethodDefinition play = audio.Methods.Single(m => m.Name == "PlaySound" && m.HasBody && m.Parameters.Count == 5);
+        FieldDefinition cat = audio.Fields.Single(f => f.Name == "category");
+        Instruction first = play.Body.Instructions[0];
+        Prepend(play,
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_1),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, cat),
+                Instruction.Create(OpCodes.Ldarg_2),
+                Instruction.Create(OpCodes.Ldarg_3),
+                Instruction.Create(OpCodes.Ldarg_S, play.Parameters[4]),
+                Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfAudio", "SkipPlay")),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldnull),
+                Instruction.Create(OpCodes.Ret));
+        Count("crowd AudioManager.PlaySound throttle", 1);
+        return 1;
     }
 
     // -mrb-crowd-profile (PerfCrowdProfile.cs): Begin(id)/End(id) around the engine and class-library calls of the

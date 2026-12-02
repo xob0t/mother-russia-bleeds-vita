@@ -431,7 +431,7 @@ namespace MrbCompat
                 nextEffects = now + 0.25f;
                 ManageEffects();
             }
-            if (now >= nextParticles && (settings.particles != 1f || particleOriginals.Count > 0))
+            if (now >= nextParticles && (settings.particles != 1f || particleOriginals.Count > 0 || (Platform.Vita && SceneName() == "Level_8-5")))
             {
                 nextParticles = now + 0.5f;
                 ScaleParticles();
@@ -618,11 +618,20 @@ namespace MrbCompat
             // -mrb-gpu-depth auto is handled per camera render (PerfGpuBerserk.PreCull): see there.
         }
 
+        static readonly string[] DefaultRainNames = { "Rain", "_Test" };
+        PerfFind particleFind;
+
         // -mrb-gpu-particles: emission rate and bursts times f; the originals come back when f returns to 1.
         void ScaleParticles()
         {
             if (settings == null) return;
             float f = settings.particles;
+            string[] names = settings.particleNames;
+            if (f == 1f && names == null && Platform.Vita && SceneName() == "Level_8-5")
+            {
+                f = 0.5f;
+                names = DefaultRainNames;
+            }
             int changed = 0;
             if (f == 1f)
             {
@@ -631,11 +640,24 @@ namespace MrbCompat
                 particleOriginals.Clear();
                 return;
             }
-            foreach (ParticleSystem system in FindObjectsOfType<ParticleSystem>())
+            IEnumerable<ParticleSystem> systems;
+            if (PerfFind.Enabled)
+            {
+                if (particleFind == null) particleFind = new PerfFind(typeof(ParticleSystem));
+                var list = new List<ParticleSystem>();
+                foreach (Component c in particleFind.All())
+                {
+                    ParticleSystem ps = c as ParticleSystem;
+                    if (ps != null && ps.gameObject.activeInHierarchy) list.Add(ps);
+                }
+                systems = list;
+            }
+            else systems = FindObjectsOfType<ParticleSystem>();
+            foreach (ParticleSystem system in systems)
             {
                 int id = system.GetInstanceID();
                 if (particleOriginals.ContainsKey(id)) continue;
-                if (settings.particleNames != null && !ContainsAny(system.name, settings.particleNames)) continue;
+                if (names != null && !ContainsAny(system.name, names)) continue;
                 if (PerfSnow.Manages(system)) continue;  // its rate is PerfSnow's share of the game's (PerfSnow.cs)
                 ParticleSystem.EmissionModule emission = system.emission;
                 ParticleOriginal original = new ParticleOriginal { system = system, rate = emission.rateOverTime };

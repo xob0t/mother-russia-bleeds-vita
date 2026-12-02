@@ -19,8 +19,76 @@ namespace MrbCompat
     public class PerfAudio : MonoBehaviour
     {
         static bool fxOff, census;
+        static int crowdMode = -1;
+        static readonly Dictionary<string, BurstWindow> burstWindows = new Dictionary<string, BurstWindow>(32, StringComparer.Ordinal);
+        public static int CrowdDropped;
         float nextFx, nextCensus;
         readonly HashSet<int> rerouted = new HashSet<int>();
+
+        struct BurstWindow
+        {
+            public float Start;
+            public int Count;
+        }
+
+        static bool CrowdOn
+        {
+            get
+            {
+                if (crowdMode < 0) crowdMode = (Platform.Value("-mrb-audio-crowd") ?? (Platform.Vita ? "on" : "game")) == "on" ? 1 : 0;
+                return crowdMode == 1;
+            }
+        }
+
+        // -mrb-audio-crowd on|game (rewriter PerfCrowdPasses.cs, HookAudioCrowd): throttles simultaneous identical
+        // NPC/melee/ground combat SFX (max 2 per 60 ms globally) and drops off-screen NPC SFX (> 4 u past camera edge)
+        // to avoid FMOD voice saturation in large riots (2-2, 8-3). Positive allowlist requires BOTH an eligible
+        // combat category (0, 1, 60, 70, 300..595, 800..815) AND an eligible character tag (IA_DEFAULT=4, NONE=6,
+        // IA_LIGHT=7, IA_STRONG=8); never touches players (0..3), bosses (5), Mortar (95), Helicopter (90),
+        // FlameThrower (94), Machine (85), firearms (200..204), explosives (250..254), Sniper (640), Menu (700),
+        // Global (900), Nekro (99), Thunder (670), Decor, or fatalities.
+        public static bool SkipPlay(Component owner, string type, int ownerCategory, int forcedCategory, int charName, bool ignorePause)
+        {
+            if (!CrowdOn || ignorePause || type == null || type.Length == 0) return false;
+            if (type.StartsWith("Fatality", StringComparison.Ordinal)) return false;
+            int cat = forcedCategory == 0 ? ownerCategory : forcedCategory;
+            bool allowedCat = cat == 0 || cat == 1 || cat == 60 || cat == 70 ||
+                              (cat >= 300 && cat <= 595) || (cat >= 800 && cat <= 815);
+            bool allowedChar = charName == 4 || charName == 6 || charName == 7 || charName == 8;
+            if (!allowedCat || !allowedChar) return false;
+
+            if ((object)owner != null && owner != null)
+            {
+                Camera cam = PerfCache.MainCamera();
+                if (cam != null && cam.orthographic && cam.isActiveAndEnabled)
+                {
+                    float halfW = cam.orthographicSize * cam.aspect;
+                    float dx = owner.transform.position.x - cam.transform.position.x;
+                    if (dx < -(halfW + 4f) || dx > halfW + 4f)
+                    {
+                        CrowdDropped++;
+                        return true;
+                    }
+                }
+            }
+
+            float now = Time.unscaledTime;
+            BurstWindow w;
+            if (burstWindows.TryGetValue(type, out w) && now - w.Start < 0.06f && now >= w.Start)
+            {
+                if (w.Count >= 2)
+                {
+                    CrowdDropped++;
+                    return true;
+                }
+                w.Count++;
+                burstWindows[type] = w;
+                return false;
+            }
+            if (burstWindows.Count > 128) burstWindows.Clear();
+            burstWindows[type] = new BurstWindow { Start = now, Count = 1 };
+            return false;
+        }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
         static void Install()

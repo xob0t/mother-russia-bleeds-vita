@@ -128,6 +128,7 @@ partial class DowngradeAssemblies
         FieldDefinition animState = AddCounter(module, character, "mrb_anim", module.TypeSystem.Int32);
         FieldDefinition animTime = AddCounter(module, character, "mrb_anim_dt", module.TypeSystem.Single);
         MethodDefinition test = AddLateQuietTest(module, character);
+        MethodDefinition crowdLate = AddCrowdLateTest(module, character);
         MethodDefinition sync = AddShadowSprite(module, shadowMaker);
         Func<string, FieldDefinition> field = name => character.Fields.Single(f => f.Name == name);
         MethodReference getSprite = Getter(module, field("sprite_renderer").FieldType.Resolve(), "get_sprite");
@@ -136,10 +137,18 @@ partial class DowngradeAssemblies
         Instruction first = lateUpdate.Body.Instructions[0];
         Instruction ret = lateUpdate.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
         Instruction callTest = Instruction.Create(OpCodes.Call, test);
+        Instruction pushFalse = Instruction.Create(OpCodes.Ldc_I4_0);
+        Instruction loadVis = Instruction.Create(OpCodes.Ldarg_0);
         Instruction callGate = Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfPhysicsCrowd", "SkipLate"));
+        FieldDefinition visibleField = field("is_visible");
         Prepend(lateUpdate,
                 Instruction.Create(OpCodes.Ldsfld, Gate(module, "Late")), Instruction.Create(OpCodes.Brfalse, first),
                 Instruction.Create(OpCodes.Ldarg_0), callTest,
+                Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Brtrue, pushFalse),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, crowdLate),
+                Instruction.Create(OpCodes.Br, loadVis),
+                pushFalse,
+                loadVis, Instruction.Create(OpCodes.Ldfld, visibleField),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, late),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, animState),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, animTime),
@@ -147,7 +156,9 @@ partial class DowngradeAssemblies
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("controls_activated")),
                 callGate,
                 Instruction.Create(OpCodes.Brfalse, first),
-                // Skipped: the shadow takes the Body's current sprite.
+                // Skipped: if visible, the shadow takes the Body's current sprite; if off-screen, return immediately.
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, visibleField),
+                Instruction.Create(OpCodes.Brfalse, ret),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("shadow_maker")),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field("sprite_renderer")),
                 Instruction.Create(OpCodes.Callvirt, getSprite),
@@ -202,15 +213,17 @@ partial class DowngradeAssemblies
         Instruction ret = update.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
         Instruction callTest = Instruction.Create(OpCodes.Call, test);
         Instruction pushFalse = Instruction.Create(OpCodes.Ldc_I4_0);
-        Instruction loadCount = Instruction.Create(OpCodes.Ldarg_0);
+        Instruction loadVis = Instruction.Create(OpCodes.Ldarg_0);
+        FieldDefinition visibleField = enemy.BaseType.Resolve().Fields.Single(f => f.Name == "is_visible");
         Prepend(update,
                 Instruction.Create(OpCodes.Ldsfld, Gate(module, "Update")), Instruction.Create(OpCodes.Brfalse, first),
                 Instruction.Create(OpCodes.Ldarg_0), callTest,
                 Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Brtrue, pushFalse),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, crowdTest),
-                Instruction.Create(OpCodes.Br, loadCount),
+                Instruction.Create(OpCodes.Br, loadVis),
                 pushFalse,
-                loadCount, Instruction.Create(OpCodes.Ldflda, count),
+                loadVis, Instruction.Create(OpCodes.Ldfld, visibleField),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, count),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, debt),
                 Instruction.Create(OpCodes.Ldsflda, delta),
                 Instruction.Create(OpCodes.Call, CompatMethod(module, "PerfPhysicsCrowd", "SkipUpdate")),
@@ -431,8 +444,8 @@ partial class DowngradeAssemblies
         {
             il.Emit(OpCodes.Ldloca, p); il.Emit(OpCodes.Ldfld, module.ImportReference(vector3.Fields.Single(f => f.Name == axis)));
             t.Load("mrb_g" + axis); il.Emit(OpCodes.Sub); il.Emit(OpCodes.Stloc, d);
-            il.Emit(OpCodes.Ldloc, d); il.Emit(OpCodes.Ldc_R4, 0.002f); il.Emit(OpCodes.Bgt, t.Fail("walking"));
-            il.Emit(OpCodes.Ldloc, d); il.Emit(OpCodes.Ldc_R4, -0.002f); il.Emit(OpCodes.Blt, t.Fail("walking"));
+            il.Emit(OpCodes.Ldloc, d); il.Emit(OpCodes.Ldc_R4, 0.006f); il.Emit(OpCodes.Bgt, t.Fail("walking"));
+            il.Emit(OpCodes.Ldloc, d); il.Emit(OpCodes.Ldc_R4, -0.006f); il.Emit(OpCodes.Blt, t.Fail("walking"));
         }
         il.Emit(OpCodes.Call, CompatMethod(module, "PerfPhysicsCrowd", "Blocked"));
         il.Append(standing);
@@ -528,9 +541,41 @@ partial class DowngradeAssemblies
         return t.Finish(CompatMethod(module, "PerfPhysicsCrowd", "NotQuiet"));
     }
 
-    // bool Enemy.MrbCrowdWalk(): non-boss, living, grounded AI enemy not mid-attack, hit, grab, dash or charge.
-    // Under crowd load (>= 6 enemies), Enemy.Update ticks at 30 Hz with accumulated GameManager.delta; the instant
-    // the enemy attacks, jumps, grabs or takes a hit it returns to full 60 Hz.
+    // bool Character.MrbCrowdLate(): non-boss, living, grounded AI enemy with no gun/grab/ejection/particles.
+    // Under heavy crowds (>= 8 enemies), Character.LateUpdate runs at 30 Hz while ShadowMaker.MrbSprite keeps shadows
+    // synced to the 60 Hz Animator every frame. Melee weapons are allowed (only Weapon.Type.GUN = 20 is rotated in
+    // Character.LateUpdate).
+    static MethodDefinition AddCrowdLateTest(ModuleDefinition module, TypeDefinition character)
+    {
+        var t = new QuietTest(module, character, "MrbCrowdLate", "crowd_late:");
+        ILProcessor il = t.Il;
+        MethodReference isBoss = character.Methods.Single(m => m.Name == "IsBoss" && m.Parameters.Count == 0);
+        t.NotNull("enemy_script");
+        t.Load("char_name"); il.Emit(OpCodes.Ldc_I4_4); il.Emit(OpCodes.Blt, t.Fail("player"));
+        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Call, isBoss); il.Emit(OpCodes.Brtrue, t.Fail("boss"));
+        t.IsTrue("grounded");
+        t.Load("current_life"); il.Emit(OpCodes.Ldc_R4, 0f); il.Emit(OpCodes.Ble_Un, t.Fail("dead"));
+        foreach (string name in new[] { "shadow_maker", "sprite_renderer" }) t.NotNull(name);
+        foreach (string name in new[] { "ejected", "catched", "grab", "crushed", "do_flip", "temp_material_smooth" })
+            t.IsFalse(name);
+        foreach (string name in new[] { "grab_char_script", "catcher_script", "char_fatality", "particle_emitter_loop", "breath_object" })
+            t.IsNull(name);
+        // Only exclude guns (Weapon.Type.GUN = 20); melee weapons need no per-frame rotation in Character.LateUpdate.
+        FieldDefinition weaponField = t.Field("weapon");
+        FieldDefinition weaponType = weaponField.FieldType.Resolve().Fields.Single(f => f.Name == "type");
+        Instruction noGun = Instruction.Create(OpCodes.Nop);
+        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, weaponField); il.Emit(OpCodes.Brfalse, noGun);
+        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, weaponField); il.Emit(OpCodes.Ldfld, weaponType);
+        il.Emit(OpCodes.Ldc_I4, 20); il.Emit(OpCodes.Beq, t.Fail("gun"));
+        il.Append(noGun);
+        return t.Finish(CompatMethod(module, "PerfPhysicsCrowd", "NotQuiet"));
+    }
+
+    // bool Enemy.MrbCrowdWalk(): non-boss, living, grounded AI enemy either:
+    //  - fighting another NPC (target_script.char_name >= 4, e.g. prisoner vs guard in Level 2-2), OR
+    //  - walking / repositioning (not mid-attack, hit, grab, dash or charge).
+    // Under crowd load (>= 6 enemies), Enemy.Update ticks at 30 Hz with accumulated GameManager.delta; any enemy
+    // targeting a player returns to full 60 Hz the instant it attacks, jumps, grabs or takes a hit.
     static MethodDefinition AddCrowdWalkTest(ModuleDefinition module, TypeDefinition enemy, TypeDefinition manager)
     {
         var t = new QuietTest(module, enemy, "MrbCrowdWalk", "crowd:");
@@ -541,13 +586,24 @@ partial class DowngradeAssemblies
         il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Call, isBoss); il.Emit(OpCodes.Brtrue, t.Fail("boss"));
         t.IsTrue("grounded");
         t.Load("current_life"); il.Emit(OpCodes.Ldc_R4, 0f); il.Emit(OpCodes.Ble_Un, t.Fail("dead"));
-        foreach (string name in new[] { "is_player", "dead", "disappear", "cinematic_only", "spawn_waiting", "punched", "struck", "hited",
-                                        "hard_punched", "ejected", "catched", "grab", "sliding", "slashing", "crushed", "jump", "punch",
-                                        "combo", "focus", "blocking", "special", "charge", "throwing", "dash" })
+        foreach (string name in new[] { "is_player", "dead", "disappear", "cinematic_only", "spawn_waiting",
+                                        "ejected", "catched", "grab", "crushed", "jump" })
             t.IsFalse(name);
         foreach (string name in new[] { "grab_char_script", "catcher_script", "char_fatality" }) t.IsNull(name);
         foreach (string name in new[] { "freeze_cooldown", "explosion_timer" }) t.IsZero(name);
         il.Emit(OpCodes.Ldsfld, manager.Fields.Single(f => f.Name == "scene_transition" && f.IsStatic)); il.Emit(OpCodes.Brtrue, t.Fail("scene_transition"));
+        // Fast accept: NPC-vs-NPC rioter (target_script != null && target_script.char_name >= 4).
+        FieldDefinition targetScript = t.Field("target_script");
+        FieldDefinition charName = character.Fields.Single(f => f.Name == "char_name");
+        Instruction checkCombat = Instruction.Create(OpCodes.Nop);
+        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, targetScript); il.Emit(OpCodes.Brfalse, checkCombat);
+        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, targetScript); il.Emit(OpCodes.Ldfld, charName);
+        il.Emit(OpCodes.Ldc_I4_4); il.Emit(OpCodes.Blt, checkCombat);
+        il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Ret);
+        il.Append(checkCombat);
+        foreach (string name in new[] { "punched", "struck", "hited", "hard_punched", "sliding", "slashing",
+                                        "punch", "combo", "focus", "blocking", "special", "charge", "throwing", "dash" })
+            t.IsFalse(name);
         return t.Finish(CompatMethod(module, "PerfPhysicsCrowd", "NotQuiet"));
     }
 }

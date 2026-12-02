@@ -73,6 +73,24 @@ namespace MrbCompat
         static readonly Color ScoreCombo = new Color(1f, 0.3f, 0.3f, 1f);
         static readonly Color ScoreBonus = new Color(0.6f, 0.8f, 1f, 1f);
         static readonly Color ScoreDead = new Color(0.36078432f, 0.36078432f, 0.36078432f, 1f);
+
+        // PlayerUI/Background's BloodMark Animator only has two states (Idle = static dark red, Berserk = 0.333 s
+        // ping-pong linear color pulse to bright red, both using the same sprite). Animating Image.m_Color via
+        // Animator triggers SetAllDirty -> PlayerUpdateCanvases every frame (~1.0-1.3 ms/frame during Berserk).
+        // Driving CanvasRenderer.SetColor directly reproduces the exact color pulse with zero Canvas rebuilds.
+        sealed class BloodMarkDriver
+        {
+            public Animator Anim;
+            public UnityEngine.UI.Image Image;
+            public CanvasRenderer Renderer;
+            public bool Berserk;
+            public float PhaseTime;
+            public Color LastColor;
+        }
+        readonly Dictionary<int, BloodMarkDriver> bloodDrivers = new Dictionary<int, BloodMarkDriver>();
+        readonly List<BloodMarkDriver> bloodDriverList = new List<BloodMarkDriver>();
+        static readonly Color BloodIdle = new Color(0.2647059f, 0.048659172f, 0.048659172f, 1f);
+        static readonly Color BloodBright = new Color(1f, 0f, 0f, 1f);
         static bool scoreDirect;
         string lastScene;
         float next;
@@ -98,6 +116,7 @@ namespace MrbCompat
         {
             if (instance == null || (object)a == null) return a;
             int id = a.GetInstanceID();
+            if (instance.scoreDrivers.ContainsKey(id) || instance.bloodDrivers.ContainsKey(id)) return a;
             instance.idleHeld[id] = Time.unscaledTime + IdleHold;
             instance.idleSettled.Remove(id);
             if (instance.idlePaused.Remove(id))
@@ -149,6 +168,69 @@ namespace MrbCompat
             text.color = Color.white;
             ApplyScoreColor(d, ScoreOrange);
             return d;
+        }
+
+        public static bool IsActiveOrDriven(Behaviour b)
+        {
+            if ((object)b == null || b == null) return false;
+            if (instance != null && instance.bloodDrivers.ContainsKey(b.GetInstanceID()))
+                return b.gameObject.activeInHierarchy;
+            return b.isActiveAndEnabled;
+        }
+
+        static BloodMarkDriver TakeOverBloodMark(Animator a)
+        {
+            if (!scoreDirect || instance == null || (object)a == null) return null;
+            int id = a.GetInstanceID();
+            BloodMarkDriver d;
+            if (instance.bloodDrivers.TryGetValue(id, out d)) return d;
+            RuntimeAnimatorController ctrl = a.runtimeAnimatorController;
+            if (ctrl == null || ctrl.name != "BloodMark") return null;
+            var img = a.GetComponent<UnityEngine.UI.Image>();
+            var cr = a.GetComponent<CanvasRenderer>();
+            if (img == null || cr == null) return null;
+            d = new BloodMarkDriver { Anim = a, Image = img, Renderer = cr, LastColor = new Color(-1f, -1f, -1f, -1f) };
+            instance.bloodDrivers[id] = d;
+            instance.bloodDriverList.Add(d);
+            if (a.enabled)
+            {
+                a.keepAnimatorControllerStateOnDisable = true;
+                a.enabled = false;
+                instance.stoppedByUs.Add(id);
+            }
+            img.color = Color.white;
+            ApplyBloodColor(d, BloodIdle);
+            return d;
+        }
+
+        static void ApplyBloodColor(BloodMarkDriver d, Color c)
+        {
+            if (d.Renderer == null) return;
+            if (c.r == d.LastColor.r && c.g == d.LastColor.g && c.b == d.LastColor.b && c.a == d.LastColor.a) return;
+            d.LastColor = c;
+            d.Renderer.SetColor(c);
+        }
+
+        void UpdateBloodDrivers()
+        {
+            float dt = Time.deltaTime;
+            for (int i = bloodDriverList.Count - 1; i >= 0; i--)
+            {
+                BloodMarkDriver d = bloodDriverList[i];
+                if (d.Anim == null || d.Renderer == null)
+                {
+                    bloodDriverList.RemoveAt(i);
+                    continue;
+                }
+                if (d.Berserk)
+                {
+                    d.PhaseTime += dt;
+                    float p = Mathf.PingPong(d.PhaseTime * 6f, 1f);
+                    // Exact Berserk.anim cubic Hermite curve (slope dy/T at 0, flat 0 at peak 1/6 s).
+                    float s = p + p * p - p * p * p;
+                    ApplyBloodColor(d, Color.Lerp(BloodIdle, BloodBright, s));
+                }
+            }
         }
 
         static void ApplyScoreColor(ScoreDriver d, Color c)
@@ -211,13 +293,27 @@ namespace MrbCompat
                 ApplyScoreColor(sd, EvalScoreColor(sd));
                 return;
             }
+            BloodMarkDriver bd = TakeOverBloodMark(a);
+            if (bd != null)
+            {
+                if (name == "Berserk")
+                {
+                    if (bd.Berserk != value) { bd.Berserk = value; bd.PhaseTime = 0f; }
+                    if (!bd.Berserk) ApplyBloodColor(bd, BloodIdle);
+                }
+                return;
+            }
             if (instance != null && idle)
             {
                 int id = a.GetInstanceID();
                 long key = ((long)id << 32) | (uint)name.GetHashCode();
                 bool prev;
-                if (instance.idlePaused.Contains(id) && instance.lastBools.TryGetValue(key, out prev) && prev == value)
+                if (instance.lastBools.TryGetValue(key, out prev) && prev == value)
+                {
+                    if (instance.idlePaused.Contains(id)) return;
+                    a.SetBool(name, value);
                     return;
+                }
                 instance.lastBools[key] = value;
                 Wake(a);
             }
@@ -459,22 +555,30 @@ namespace MrbCompat
                 cinematicSeen.Clear();
                 scoreDrivers.Clear();
                 scoreDriverList.Clear();
+                bloodDrivers.Clear();
+                bloodDriverList.Clear();
             }
             if (activeScene == "Menu") return;
             SyncCinematicCanvases();
             if (scoreDriverList.Count > 0) UpdateScoreDrivers();
+            if (bloodDriverList.Count > 0) UpdateBloodDrivers();
             long part = PerfCost.Start();
             Layouts();
             PerfCost.Stop("PerfUi layouts", part);
             part = PerfCost.Start();
             Overlays();
             PerfCost.Stop("PerfUi overlays", part);
-            if (rate > 1 && Time.frameCount % rate == 0)
+            bool useRate = rate > 1 && activeScene != "Loading";
+            if (useRate && Time.frameCount % rate == 0)
             {
                 float dt = Time.deltaTime * rate;
                 foreach (Animator a in animators)
-                    if (a != null && !a.enabled && a.gameObject.activeInHierarchy && stoppedByUs.Contains(a.GetInstanceID()) && !hiddenNow.Contains(a.GetInstanceID()))
+                {
+                    if (a == null || a.enabled || !a.gameObject.activeInHierarchy) continue;
+                    int id = a.GetInstanceID();
+                    if (stoppedByUs.Contains(id) && !hiddenNow.Contains(id) && !idlePaused.Contains(id) && !scoreDrivers.ContainsKey(id) && !bloodDrivers.ContainsKey(id))
                         a.Update(dt);
+                }
             }
             if (Time.unscaledTime < next) return;
             next = Time.unscaledTime + 0.25f;
@@ -503,7 +607,7 @@ namespace MrbCompat
                 if (!a.gameObject.activeInHierarchy) continue;
                 count++;
                 int id = a.GetInstanceID();
-                if (TakeOverScore(a) != null)
+                if (TakeOverScore(a) != null || TakeOverBloodMark(a) != null)
                 {
                     idleCount++;
                     continue;
@@ -511,15 +615,16 @@ namespace MrbCompat
                 bool hide = off || (hidden && Hidden(a.transform));
                 if (hide) hiddenNow.Add(id);
                 bool pauseIdle = false;
-                if (!hide && idle && rate <= 1)
+                float until = 0f;
+                bool held = idleHeld.TryGetValue(id, out until) && now < until;
+                if (!hide && idle)
                 {
                     RuntimeAnimatorController ctrl = a.runtimeAnimatorController;
                     if (ctrl != null && IdleControllers.Contains(ctrl.name))
                     {
-                        float until;
                         if (idlePaused.Contains(id))
                             pauseIdle = true;
-                        else if (idleHeld.TryGetValue(id, out until) && now < until)
+                        else if (held)
                             idleSettled.Remove(id);
                         else if (IsSettled(a))
                         {
@@ -534,7 +639,8 @@ namespace MrbCompat
                 }
                 if (pauseIdle) idleCount++;
                 // Only Animators this paused are started again: the game turns some off itself.
-                bool stop = hide || pauseIdle || rate > 1;
+                // Held animators stay enabled for 0.5 s after Wake() so state transitions apply immediately.
+                bool stop = hide || pauseIdle || (useRate && !held);
                 if (stop && a.enabled)
                 {
                     a.keepAnimatorControllerStateOnDisable = true;

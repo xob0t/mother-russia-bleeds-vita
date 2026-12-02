@@ -165,31 +165,70 @@ partial class DowngradeAssemblies
         return sites.Count;
     }
 
-    // PerfCache: the game's calls to Camera.main and LayerMask.NameToLayer(string) go to PerfCache.MainCamera() and
-    // PerfCache.NameToLayer(string).
+    // PerfCache: the game's calls to Camera.main, LayerMask.NameToLayer(string) and
+    // Camera.WorldToViewportPoint(Vector3) go to PerfCache. Any camera transform/projection write
+    // invalidates the cached viewport parameters so mid-frame camera moves/zooms are seen immediately.
     static int HookEngineLookups(ModuleDefinition module)
     {
         if (module.Assembly.Name.Name != "MRB.Game") return 0;
         MethodReference camera = CompatMethod(module, "PerfCache", "MainCamera"), layer = CompatMethod(module, "PerfCache", "NameToLayer");
-        int cameras = 0, layers = 0;
+        MethodReference worldToVp = CompatMethod(module, "PerfCache", "WorldToViewportPoint");
+        MethodReference invalidateVp = CompatMethod(module, "PerfCache", "InvalidateViewport");
+        var camMovers = new HashSet<string> { "CameraFollowing", "CameraZoom", "CameraShake", "TrainShake", "GameManager" };
+        var xfWrites = new HashSet<string> { "set_position", "set_localPosition", "set_rotation", "set_localRotation", "Translate" };
+        var camWrites = new HashSet<string> { "set_orthographicSize", "set_aspect", "set_rect", "set_orthographic" };
+        int cameras = 0, layers = 0, viewports = 0, invalidates = 0;
         foreach (MethodDefinition method in Bodies(module).ToArray())
+        {
+            bool isCamMover = camMovers.Contains(OuterType(method.DeclaringType).Name);
+            var invSites = new List<Instruction>();
             foreach (Instruction instruction in method.Body.Instructions)
             {
-                if (instruction.OpCode != OpCodes.Call) continue;
-                if (Calls(instruction, "UnityEngine.Camera", "get_main"))
+                if (instruction.OpCode == OpCodes.Call)
                 {
-                    instruction.Operand = camera;
-                    cameras++;
+                    if (Calls(instruction, "UnityEngine.Camera", "get_main"))
+                    {
+                        instruction.Operand = camera;
+                        cameras++;
+                    }
+                    else if (Calls(instruction, "UnityEngine.LayerMask", "NameToLayer"))
+                    {
+                        instruction.Operand = layer;
+                        layers++;
+                    }
                 }
-                else if (Calls(instruction, "UnityEngine.LayerMask", "NameToLayer"))
+                else if (instruction.OpCode == OpCodes.Callvirt)
                 {
-                    instruction.Operand = layer;
-                    layers++;
+                    var called = instruction.Operand as MethodReference;
+                    if (called == null) continue;
+                    string decl = called.DeclaringType.FullName;
+                    if (decl == "UnityEngine.Camera" && called.Name == "WorldToViewportPoint" &&
+                        HasParameters(called, "UnityEngine.Vector3"))
+                    {
+                        instruction.OpCode = OpCodes.Call;
+                        instruction.Operand = worldToVp;
+                        viewports++;
+                    }
+                    else if ((decl == "UnityEngine.Camera" && camWrites.Contains(called.Name)) ||
+                             (isCamMover && decl == "UnityEngine.Transform" && xfWrites.Contains(called.Name)))
+                    {
+                        invSites.Add(instruction);
+                    }
                 }
             }
+            if (invSites.Count > 0)
+            {
+                ILProcessor il = method.Body.GetILProcessor();
+                foreach (Instruction site in invSites)
+                    InsertAfter(il, site, Instruction.Create(OpCodes.Call, invalidateVp));
+                invalidates += invSites.Count;
+            }
+        }
         Count("perf Camera.main reads", cameras);
         Count("perf LayerMask.NameToLayer calls", layers);
-        return cameras + layers;
+        Count("perf Camera.WorldToViewportPoint calls", viewports);
+        Count("perf Camera viewport cache invalidations", invalidates);
+        return cameras + layers + viewports + invalidates;
     }
 
     // PerfMenu (-mrb-menu-anim hidden pauses the Menu scene's hidden UI Animators): every GetComponent<Animator>(),
@@ -284,6 +323,7 @@ partial class DowngradeAssemblies
         int count = 0;
         MethodReference wake = CompatMethod(module, "PerfUi", "Wake");
         MethodReference skipRefresh = CompatMethod(module, "PerfUi", "SkipRefresh");
+        MethodReference isActiveOrDriven = CompatMethod(module, "PerfUi", "IsActiveOrDriven");
         MethodReference setBool = CompatMethod(module, "PerfUi", "SetBool");
         MethodReference setTrigger = CompatMethod(module, "PerfUi", "SetTrigger");
         MethodReference play = CompatMethod(module, "PerfUi", "Play");
@@ -311,19 +351,34 @@ partial class DowngradeAssemblies
             count++;
             foreach (MethodDefinition method in Bodies(module).Where(m => OuterType(m.DeclaringType) == playerGui).ToArray())
             {
-                Instruction[] loads = method.Body.Instructions.Where(i =>
+                if (method.Name != "Refresh")
                 {
-                    if (i.OpCode != OpCodes.Ldfld) return false;
-                    var f = i.Operand as FieldReference;
-                    return f != null && (f.Name == "background_animator" || f.Name == "avatar_animator") && f.DeclaringType.Name == "PlayerGUI";
-                }).ToArray();
-                foreach (Instruction load in loads)
-                    InsertAfter(method.Body.GetILProcessor(), load, Instruction.Create(OpCodes.Call, wake));
-                count += loads.Length;
+                    Instruction[] loads = method.Body.Instructions.Where(i =>
+                    {
+                        if (i.OpCode != OpCodes.Ldfld) return false;
+                        var f = i.Operand as FieldReference;
+                        return f != null && (f.Name == "background_animator" || f.Name == "avatar_animator") && f.DeclaringType.Name == "PlayerGUI";
+                    }).ToArray();
+                    foreach (Instruction load in loads)
+                        InsertAfter(method.Body.GetILProcessor(), load, Instruction.Create(OpCodes.Call, wake));
+                    count += loads.Length;
+                }
+                // Route PlayerGUI's Behaviour.isActiveAndEnabled polls through PerfUi.IsActiveOrDriven so
+                // SetBerserk's wait loop completes immediately when BloodMarkDriver owns background_animator.
+                foreach (Instruction i in method.Body.Instructions)
+                {
+                    if ((i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+                        Calls(i, "UnityEngine.Behaviour", "get_isActiveAndEnabled"))
+                    {
+                        i.OpCode = OpCodes.Call;
+                        i.Operand = isActiveOrDriven;
+                        count++;
+                    }
+                }
             }
         }
 
-        var routed = new HashSet<string> { "Syringue", "PlayerScore", "Toolbox" };
+        var routed = new HashSet<string> { "Syringue", "PlayerScore", "Toolbox", "PlayerGUI" };
         foreach (MethodDefinition method in Bodies(module).Where(m => routed.Contains(OuterType(m.DeclaringType).Name)).ToArray())
         {
             string owner = OuterType(method.DeclaringType).Name;
@@ -333,7 +388,7 @@ partial class DowngradeAssemblies
                 var called = i.Operand as MethodReference;
                 if (called == null || called.DeclaringType.FullName != "UnityEngine.Animator") continue;
                 MethodReference target = null;
-                if ((owner == "Syringue" || owner == "PlayerScore") && called.Name == "SetBool" && HasParameters(called, "System.String", "System.Boolean"))
+                if ((owner == "Syringue" || owner == "PlayerScore" || owner == "PlayerGUI") && called.Name == "SetBool" && HasParameters(called, "System.String", "System.Boolean"))
                     target = setBool;
                 else if (owner == "Syringue" && called.Name == "SetTrigger" && HasParameters(called, "System.String"))
                     target = setTrigger;
