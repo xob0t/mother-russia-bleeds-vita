@@ -145,7 +145,22 @@ namespace MrbCompat
         // until Unity's pool has evicted them (staleUntilFrame).
         static readonly HashSet<string> stale = new HashSet<string>();
         static int staleUntilFrame;
+        static bool staleSkipped;
         static readonly List<RenderTexture> taken = new List<RenderTexture>();
+
+        static void ClearStale()
+        {
+            stale.Clear();
+            if (staleSkipped)
+            {
+                // Re-learn effect sets that saw a blacklisted descriptor before expiry.
+                staleSkipped = false;
+                learnedSets.Clear();
+                signature = 0;
+                setFrames = 0;
+                readFirst = 0;
+            }
+        }
 
         internal static void Apply(PerfGpu.Settings settings)
         {
@@ -162,7 +177,7 @@ namespace MrbCompat
             // Track level epoch unconditionally so HoldAfter elapses from level start (not from first burst learn).
             bool inLevel;
             bool hold = Holding(now, out inLevel);
-            if (stale.Count > 0 && Time.frameCount >= staleUntilFrame) stale.Clear();
+            if (stale.Count > 0 && Time.frameCount >= staleUntilFrame) ClearStale();
             Camera main = inLevel ? PerfCache.MainCamera() : null;
             if (main != null)
             {
@@ -170,7 +185,7 @@ namespace MrbCompat
                 if (view != viewKey)
                 {
                     if (viewKey != 0 && (kept.Count > 0 || learnedSets.Count > 0)) Forget(main);
-                    else if (stale.Count > 0) stale.Clear();
+                    else if (stale.Count > 0) ClearStale();
                     viewKey = view;
                 }
                 if (kept.Count < MaxKept && (learnedSets.Count < MaxSets || readFirst != 0))
@@ -260,6 +275,7 @@ namespace MrbCompat
             Debug.Log("MRB_GPU keep-rt forget: render size now " + main.pixelWidth + "x" + main.pixelHeight + " (screen " + Screen.width + "x" + Screen.height +
                       "), " + kept.Count + " descriptors, " + (bytes >> 10) + " KB let go");
             stale.Clear();
+            staleSkipped = false;
             foreach (Desc d in kept) stale.Add(d.Text());
             staleUntilFrame = Time.frameCount + 12;
             kept.Clear();
@@ -315,7 +331,7 @@ namespace MrbCompat
             try
             {
                 var watch = System.Diagnostics.Stopwatch.StartNew();
-                if (stale.Count > 0 && Time.frameCount >= staleUntilFrame) stale.Clear();
+                if (stale.Count > 0 && Time.frameCount >= staleUntilFrame) ClearStale();
                 // Counts per descriptor this moment: the chain may hold two of one size.
                 var now = new Dictionary<string, KeyValuePair<Desc, int>>();
                 int found = 0;
@@ -328,7 +344,7 @@ namespace MrbCompat
                     found++;
                     Desc d = Desc.From(rt);
                     string key = d.Text();
-                    if (stale.Contains(key)) continue;
+                    if (stale.Contains(key)) { staleSkipped = true; continue; }
                     KeyValuePair<Desc, int> seen;
                     now[key] = now.TryGetValue(key, out seen) ? new KeyValuePair<Desc, int>(d, seen.Value + 1) : new KeyValuePair<Desc, int>(d, 1);
                 }

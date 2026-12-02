@@ -74,6 +74,7 @@ namespace MrbCompat
 
         static readonly List<Candidate> candidates = new List<Candidate>();
         static readonly List<Candidate> directionals = new List<Candidate>();
+        static readonly List<Transform> changedLightTransforms = new List<Transform>();
         static readonly Dictionary<int, int> candidateById = new Dictionary<int, int>();
         static readonly Dictionary<int, Vector4> previousValues = new Dictionary<int, Vector4>();
         // A sum over what decides the ranking apart from intensity and range: the lights' positions, directions, cones,
@@ -502,6 +503,7 @@ namespace MrbCompat
             int n = 0, d = 0;
             bool set = false, dirs = false;
             moved.Clear();
+            changedLightTransforms.Clear();
             for (int i = 0; i < lights.Count; i++)
             {
                 Light light = lights[i];
@@ -519,7 +521,9 @@ namespace MrbCompat
                     n++;
                     if (c.transform.hasChanged)
                     {
-                        c.transform.hasChanged = false;
+                        // Defer clearing hasChanged until after all lights and targets finish reading it,
+                        // so multiple lights or a light+sprite sharing one Transform all observe movement.
+                        changedLightTransforms.Add(c.transform);
                         Vector3 pos = c.transform.position;
                         Vector3 fwd = c.transform.forward;
                         if (!Same(c.position, pos) || !Same(c.forward, fwd))
@@ -582,12 +586,13 @@ namespace MrbCompat
                 else live[n] = c;
                 c.index = n;
                 n++;
-                bool xfChanged = !present || c.transform.hasChanged;
+                bool hasChanged = c.transform.hasChanged;
+                bool xfChanged = !present || Verify || hasChanged;
                 Vector3 position = c.position;
                 Vector3 forward = c.forward;
                 if (xfChanged)
                 {
-                    c.transform.hasChanged = false;
+                    if (hasChanged) changedLightTransforms.Add(c.transform);
                     position = c.transform.position;
                     forward = c.transform.forward;
                 }
@@ -887,7 +892,16 @@ namespace MrbCompat
             else PrepareLights(lights);
             part.Stop();
             prepareMs += part.Elapsed.TotalMilliseconds;
-            if (lazy) UpdateLazy(now, perSprite, floor, relative, valuesHz, lazyValues);
+            if (lazy)
+            {
+                UpdateLazy(now, perSprite, floor, relative, valuesHz, lazyValues);
+                for (int i = 0; i < changedLightTransforms.Count; i++)
+                {
+                    Transform t = changedLightTransforms[i];
+                    if (t != null) t.hasChanged = false;
+                }
+                changedLightTransforms.Clear();
+            }
             else UpdateGame(now, perSprite, floor, relative);
             watch.Stop();
             frames++;

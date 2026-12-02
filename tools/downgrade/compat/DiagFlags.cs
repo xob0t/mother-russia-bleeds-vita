@@ -39,7 +39,7 @@ namespace MrbCompat
         {
             "-mrb-heartbeat", "-mrb-level", "-mrb-sweep", "-mrb-autoplay", "-mrb-god", "-mrb-shots", "-mrb-phases",
             "-mrb-census", "-mrb-quit-after", "-mrb-fps", "-mrb-scene-dump", "-mrb-disable-fx", "-mrb-corpse-trace", "-mrb-corpse-pixels", "-mrb-tie-test", "-mrb-burst",
-            "-mrb-pivot-test", "-mrb-cine-trace", "-mrb-skip-once",
+            "-mrb-pivot-test", "-mrb-cine-trace", "-mrb-skip-once", "-mrb-boss-phase",
         };
 
         public static bool Active { get; private set; }

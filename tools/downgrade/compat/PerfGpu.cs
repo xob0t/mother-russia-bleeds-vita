@@ -334,6 +334,8 @@ namespace MrbCompat
         {
             isLevel85 = SceneName() == "Level_8-5";
             particleSpawnSeen = -1;
+            particleEpochSeen = -1;
+            particleSceneSig = int.MinValue;
             particleOriginals.Clear();
             hidden.Clear();
             nextEffects = nextParticles = nextHide = 0f;
@@ -487,6 +489,8 @@ namespace MrbCompat
         {
             // The particle and hide settings start again from the game's state.
             particleSpawnSeen = -1;
+            particleEpochSeen = -1;
+            particleSceneSig = int.MinValue;
             foreach (ParticleOriginal original in particleOriginals.Values)
                 if (original.system != null) Restore(original);
             particleOriginals.Clear();
@@ -625,7 +629,14 @@ namespace MrbCompat
 
         static readonly string[] DefaultRainNames = { "Rain", "_Test" };
         PerfFind particleFind;
-        int particleSpawnSeen = -1;
+        int particleSpawnSeen = -1, particleEpochSeen = -1, particleSceneSig = int.MinValue;
+
+        static int SceneSig()
+        {
+            int count = UnityEngine.SceneManagement.SceneManager.sceneCount, sum = count * 7919;
+            for (int i = 0; i < count; i++) sum = sum * 31 + UnityEngine.SceneManagement.SceneManager.GetSceneAt(i).GetHashCode();
+            return sum;
+        }
 
         // Disable RGBSplit while its Amount is 0 (no-op Graphics.Blit in Phase 4 before Real Nekro is damaged),
         // matching -mrb-gpu-bcg auto: avoids a 6 ms/frame 960x540 RT pass that changes zero pixels.
@@ -656,19 +667,33 @@ namespace MrbCompat
                     if (original.system != null) Restore(original);
                 particleOriginals.Clear();
                 particleSpawnSeen = -1;
+                particleEpochSeen = -1;
+                particleSceneSig = int.MinValue;
                 return;
             }
-            if (PerfFind.Enabled && particleFind != null && particleSpawnSeen == PerfSpawn.Made) return;
             IEnumerable<ParticleSystem> systems;
             if (PerfFind.Enabled)
             {
+                int epoch = PerfFind.LevelEpoch;
+                int sig = SceneSig();
+                int made = PerfSpawn.Made;
+                if (particleFind != null && particleSpawnSeen == made && particleEpochSeen == epoch && particleSceneSig == sig) return;
                 if (particleFind == null) particleFind = new PerfFind(typeof(ParticleSystem));
-                particleSpawnSeen = PerfSpawn.Made;
-                var list = new List<ParticleSystem>();
-                foreach (Component c in particleFind.All())
+                int beforeCollects = particleFind.Collects;
+                List<Component> all = particleFind.All();
+                // Cache snapshot only after a successful Collect() so a throttled/failed Collect retries next tick.
+                if (particleFind.Collects > beforeCollects)
                 {
-                    ParticleSystem ps = c as ParticleSystem;
-                    if (ps != null && ps.gameObject.activeInHierarchy) list.Add(ps);
+                    particleSpawnSeen = made;
+                    particleEpochSeen = epoch;
+                    particleSceneSig = sig;
+                }
+                var list = new List<ParticleSystem>(all.Count);
+                for (int i = 0; i < all.Count; i++)
+                {
+                    ParticleSystem ps = all[i] as ParticleSystem;
+                    // Scale inactive scene systems too so activating one later (e.g. Weapon.cs) inherits scaling.
+                    if (ps != null) list.Add(ps);
                 }
                 systems = list;
             }
