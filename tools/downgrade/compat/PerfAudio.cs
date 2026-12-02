@@ -41,17 +41,21 @@ namespace MrbCompat
         }
 
         // -mrb-audio-crowd on|game (rewriter PerfCrowdPasses.cs, HookAudioCrowd): throttles simultaneous identical
-        // NPC/weapon combat SFX (max 2 per 60 ms globally) and drops off-screen NPC SFX (> 4 u past camera edge)
-        // to avoid FMOD voice saturation in large riots (2-2, 8-3). Never throttles players, bosses, menu/global/
-        // Nekro/atmosphere/thunder or fatalities.
+        // NPC/melee/ground combat SFX (max 2 per 60 ms globally) and drops off-screen NPC SFX (> 4 u past camera edge)
+        // to avoid FMOD voice saturation in large riots (2-2, 8-3). Positive allowlist: only AI characters
+        // (IA_DEFAULT=4, IA_LIGHT=7, IA_STRONG=8) or melee/body/ground categories (0, 1, 60, 70, 300..595, 800..815)
+        // with charName==NONE(6); never touches players (0..3), bosses (5), Mortar (95), Helicopter (90),
+        // FlameThrower (94), Machine (85), firearms (200..204), explosives (250..254), Sniper (640), Menu (700),
+        // Global (900), Nekro (99), Thunder (670), Decor, or fatalities.
         public static bool SkipPlay(Component owner, string type, int ownerCategory, int forcedCategory, int charName, bool ignorePause)
         {
             if (!CrowdOn || ignorePause || type == null || type.Length == 0) return false;
-            if ((charName >= 0 && charName < 4) || charName == 5) return false;
-            int cat = forcedCategory == 0 ? ownerCategory : forcedCategory;
-            if (cat == 700 || cat == 900 || cat == 999 || cat == 99 || cat == 100 || cat == 628 || cat == 629 || cat == 649 || cat == 670)
-                return false;
             if (type.StartsWith("Fatality", StringComparison.Ordinal)) return false;
+            int cat = forcedCategory == 0 ? ownerCategory : forcedCategory;
+            bool aiChar = charName == 4 || charName == 7 || charName == 8;
+            bool meleeOrGround = charName == 6 && (cat == 0 || cat == 1 || cat == 60 || cat == 70 ||
+                                                   (cat >= 300 && cat <= 595) || (cat >= 800 && cat <= 815));
+            if (!aiChar && !meleeOrGround) return false;
 
             if ((object)owner != null && owner != null)
             {

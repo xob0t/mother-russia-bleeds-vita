@@ -321,10 +321,13 @@ namespace MrbCompat
             }
             loadAvg += (dt - loadAvg) * Mathf.Min(1f, dt);
             float fps = 1f / loadAvg, now = Time.realtimeSinceStartup;
+            float severeAt = Mathf.Min(42f, hzLoad - 10f);
+            float midAt = severeAt + 5f;
+            float backAt = Mathf.Max(55f, hzLoad + 3f);
             loadBelow = fps < hzLoad ? loadBelow + dt : 0f;
-            loadSevere = fps < 42f ? loadSevere + dt : 0f;
-            loadMid = fps > 47f ? loadMid + dt : 0f;
-            loadAbove = fps > 55f ? loadAbove + dt : 0f;
+            loadSevere = severeAt > 0f && fps < severeAt ? loadSevere + dt : 0f;
+            loadMid = fps > midAt ? loadMid + dt : 0f;
+            loadAbove = fps > backAt ? loadAbove + dt : 0f;
             if (now - loadSince < 4f) return;
             if (loadedHz != 24 && loadSevere >= 1.5f)
             {

@@ -123,7 +123,13 @@ namespace MrbCompat
         }
 
         readonly Dictionary<int, Original> originals = new Dictionary<int, Original>();
+        static readonly HashSet<int> viewCulled = new HashSet<int>();
         readonly List<Light> lights = new List<Light>();
+
+        public static bool IsViewCulled(int lightId)
+        {
+            return viewCulled.Contains(lightId);
+        }
         Settings settings;
         string liveText = "";
         float nextScan, nextLive, nextFade, nextScene;
@@ -409,6 +415,7 @@ namespace MrbCompat
             SetAltExtra("");
             nextAlt = 0f;
             originals.Clear();
+            viewCulled.Clear();
             DiagLights.SceneChanged();
             PerfLightList.SceneChanged();
             Apply(settings, "scene");
@@ -668,6 +675,7 @@ namespace MrbCompat
                 if (original.bakedSet) SetBaked(original.light, original.baked);
             }
             originals.Clear();
+            viewCulled.Clear();
         }
 
         // -mrb-scans cached: the lights from a registry (PerfSpawn.cs) instead of FindObjectsOfType<Light> every second
@@ -820,16 +828,20 @@ namespace MrbCompat
             foreach (Light light in lights)
             {
                 if (light == null) continue;
-                bool dim = settings.min > 0f && (light.intensity < settings.min || Mathf.Max(light.color.r, Mathf.Max(light.color.g, light.color.b)) * light.intensity < settings.min);
-                if (!dim && cullView && (light.type == LightType.Point || light.type == LightType.Spot))
+                int id = light.GetInstanceID();
+                bool offView = false;
+                if (cullView && (light.type == LightType.Point || light.type == LightType.Spot))
                 {
                     Vector3 lp = light.transform.position;
                     float r = light.range;
                     if (lp.x + r < minX || lp.x - r > maxX || lp.y + r < minY || lp.y - r > maxY)
-                        dim = true;
+                        offView = true;
                 }
+                if (offView) viewCulled.Add(id);
+                else viewCulled.Remove(id);
+                bool dim = offView || (settings.min > 0f && (light.intensity < settings.min || Mathf.Max(light.color.r, Mathf.Max(light.color.g, light.color.b)) * light.intensity < settings.min));
                 Original original;
-                originals.TryGetValue(light.GetInstanceID(), out original);
+                originals.TryGetValue(id, out original);
                 if (dim && (original == null || !original.zeroed))
                 {
                     original = Remember(light);

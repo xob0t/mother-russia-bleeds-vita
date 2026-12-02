@@ -225,8 +225,10 @@ namespace MrbCompat
                 if (d.Berserk)
                 {
                     d.PhaseTime += dt;
-                    float t = Mathf.PingPong(d.PhaseTime * 6f, 1f);
-                    ApplyBloodColor(d, Color.Lerp(BloodIdle, BloodBright, t));
+                    float p = Mathf.PingPong(d.PhaseTime * 6f, 1f);
+                    // Exact Berserk.anim cubic Hermite curve (slope dy/T at 0, flat 0 at peak 1/6 s).
+                    float s = p + p * p - p * p * p;
+                    ApplyBloodColor(d, Color.Lerp(BloodIdle, BloodBright, s));
                 }
             }
         }

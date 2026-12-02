@@ -166,14 +166,22 @@ partial class DowngradeAssemblies
     }
 
     // PerfCache: the game's calls to Camera.main, LayerMask.NameToLayer(string) and
-    // Camera.WorldToViewportPoint(Vector3) go to PerfCache.
+    // Camera.WorldToViewportPoint(Vector3) go to PerfCache. Any camera transform/projection write
+    // invalidates the cached viewport parameters so mid-frame camera moves/zooms are seen immediately.
     static int HookEngineLookups(ModuleDefinition module)
     {
         if (module.Assembly.Name.Name != "MRB.Game") return 0;
         MethodReference camera = CompatMethod(module, "PerfCache", "MainCamera"), layer = CompatMethod(module, "PerfCache", "NameToLayer");
         MethodReference worldToVp = CompatMethod(module, "PerfCache", "WorldToViewportPoint");
-        int cameras = 0, layers = 0, viewports = 0;
+        MethodReference invalidateVp = CompatMethod(module, "PerfCache", "InvalidateViewport");
+        var camMovers = new HashSet<string> { "CameraFollowing", "CameraZoom", "CameraShake", "TrainShake" };
+        var xfWrites = new HashSet<string> { "set_position", "set_localPosition", "set_rotation", "set_localRotation", "Translate" };
+        var camWrites = new HashSet<string> { "set_orthographicSize", "set_aspect", "set_rect", "set_orthographic" };
+        int cameras = 0, layers = 0, viewports = 0, invalidates = 0;
         foreach (MethodDefinition method in Bodies(module).ToArray())
+        {
+            bool isCamMover = camMovers.Contains(OuterType(method.DeclaringType).Name);
+            var invSites = new List<Instruction>();
             foreach (Instruction instruction in method.Body.Instructions)
             {
                 if (instruction.OpCode == OpCodes.Call)
@@ -189,18 +197,38 @@ partial class DowngradeAssemblies
                         layers++;
                     }
                 }
-                else if (instruction.OpCode == OpCodes.Callvirt && Calls(instruction, "UnityEngine.Camera", "WorldToViewportPoint") &&
-                         HasParameters((MethodReference)instruction.Operand, "UnityEngine.Vector3"))
+                else if (instruction.OpCode == OpCodes.Callvirt)
                 {
-                    instruction.OpCode = OpCodes.Call;
-                    instruction.Operand = worldToVp;
-                    viewports++;
+                    var called = instruction.Operand as MethodReference;
+                    if (called == null) continue;
+                    string decl = called.DeclaringType.FullName;
+                    if (decl == "UnityEngine.Camera" && called.Name == "WorldToViewportPoint" &&
+                        HasParameters(called, "UnityEngine.Vector3"))
+                    {
+                        instruction.OpCode = OpCodes.Call;
+                        instruction.Operand = worldToVp;
+                        viewports++;
+                    }
+                    else if ((decl == "UnityEngine.Camera" && camWrites.Contains(called.Name)) ||
+                             (isCamMover && decl == "UnityEngine.Transform" && xfWrites.Contains(called.Name)))
+                    {
+                        invSites.Add(instruction);
+                    }
                 }
             }
+            if (invSites.Count > 0)
+            {
+                ILProcessor il = method.Body.GetILProcessor();
+                foreach (Instruction site in invSites)
+                    InsertAfter(il, site, Instruction.Create(OpCodes.Call, invalidateVp));
+                invalidates += invSites.Count;
+            }
+        }
         Count("perf Camera.main reads", cameras);
         Count("perf LayerMask.NameToLayer calls", layers);
         Count("perf Camera.WorldToViewportPoint calls", viewports);
-        return cameras + layers + viewports;
+        Count("perf Camera viewport cache invalidations", invalidates);
+        return cameras + layers + viewports + invalidates;
     }
 
     // PerfMenu (-mrb-menu-anim hidden pauses the Menu scene's hidden UI Animators): every GetComponent<Animator>(),

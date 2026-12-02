@@ -43,6 +43,11 @@ namespace MrbCompat
             return main;
         }
 
+        public static void InvalidateViewport()
+        {
+            vpFrame = -1;
+        }
+
         public static Vector3 WorldToViewportPoint(Camera cam, Vector3 p)
         {
             if (!On || (object)cam == null) return cam.WorldToViewportPoint(p);
