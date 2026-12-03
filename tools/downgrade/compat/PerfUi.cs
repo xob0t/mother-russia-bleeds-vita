@@ -305,7 +305,7 @@ namespace MrbCompat
                 if (dt <= 0f) continue;
                 d.Phase += dt;
                 if (d.Phase >= 1f) d.Phase -= Mathf.Floor(d.Phase);
-                // Exact Idle_58.anim curve: x=-26, y=18 - 8*sin(2*pi*t) (18 -> 10 -> 18 -> 26 -> 18 over 1 s).
+                // Sine approximation of Idle_58.anim (Hermite curve with x=-26, extrema y=10..26, 1 s period).
                 d.Rect.anchoredPosition = new Vector2(-26f, 18f - 8f * Mathf.Sin(d.Phase * 6.2831853f));
             }
         }
@@ -695,14 +695,25 @@ namespace MrbCompat
                 idleHeld.Clear();
                 lastBools.Clear();
                 lastLife.Clear();
-                cinematicCanvases.Clear();
-                cinematicSeen.Clear();
                 scoreDrivers.Clear();
                 scoreDriverList.Clear();
                 bloodDrivers.Clear();
                 bloodDriverList.Clear();
-                dialogArrowDrivers.Clear();
-                dialogArrowList.Clear();
+                // Preserve live cinematic canvases and dialog arrow drivers across additive Loading -> Level scene switches.
+                for (int i = cinematicCanvases.Count - 1; i >= 0; i--)
+                    if (cinematicCanvases[i] == null) cinematicCanvases.RemoveAt(i);
+                cinematicSeen.Clear();
+                for (int i = 0; i < cinematicCanvases.Count; i++)
+                    cinematicSeen.Add(cinematicCanvases[i].GetInstanceID());
+                for (int i = dialogArrowList.Count - 1; i >= 0; i--)
+                {
+                    DialogArrowDriver d = dialogArrowList[i];
+                    if (d.Anim == null || d.Rect == null)
+                    {
+                        dialogArrowDrivers.Remove(d.Id);
+                        dialogArrowList.RemoveAt(i);
+                    }
+                }
                 if (overlaid.Count > 0)
                 {
                     var dead = new List<int>();
@@ -1055,10 +1066,10 @@ namespace MrbCompat
             {
                 if (disablePixelPerfect && c.pixelPerfect) c.pixelPerfect = false;
                 long step = PerfCost.Start();
-                bool candidate = c.isRootCanvas && c.renderMode == RenderMode.ScreenSpaceCamera;
+                bool isRoot = c.isRootCanvas;
+                bool candidate = isRoot && c.renderMode == RenderMode.ScreenSpaceCamera;
                 PerfCost.Stop(costCanvasRoot, step);
-                if (!candidate) continue;
-                if (c.name == "CinematicText")
+                if (isRoot && c.name == "CinematicText")
                 {
                     int cid = c.GetInstanceID();
                     if (cinematicSeen.Add(cid))
@@ -1068,6 +1079,7 @@ namespace MrbCompat
                         if (c.enabled != hasActive) c.enabled = hasActive;
                     }
                 }
+                if (!candidate) continue;
                 roots++;
                 step = PerfCost.Start();
                 if (PerfFind.Enabled && UnderLoader(c.transform)) loaderCanvases.Add(c);
