@@ -28,6 +28,23 @@ namespace MrbCompat
             get { return described; }
         }
 
+        // Camera.WorldToScreenPoint returns pixels of the camera's render target (480x270 while scaled), not of the
+        // screen (960x544). Game code (CinematicDialog, PlayerTaunt, GameManager) divides by Screen.width/height, so
+        // scaled cameras shift dialogue and taunt bubbles halfway left/down. Map via viewport + gameRect instead.
+        public static Vector3 WorldToScreenPoint(Camera camera, Vector3 position)
+        {
+            if (camera == null) return Vector3.zero;
+            if (camera == main && texture != null)
+            {
+                Vector3 vp = camera.WorldToViewportPoint(position);
+                return new Vector3(
+                    (gameRect.x + vp.x * gameRect.width) * Screen.width,
+                    (gameRect.y + vp.y * gameRect.height) * Screen.height,
+                    vp.z);
+            }
+            return camera.WorldToScreenPoint(position);
+        }
+
         internal static void SettingsChanged()
         {
             steadyFrames = 0;
@@ -290,9 +307,17 @@ namespace MrbCompat
             canvases.Remove(id);
             if (original.canvas == null) return;
             if (original.scaler == null) original.canvas.scaleFactor = original.factor;
-            else if (original.scaler.uiScaleMode == UnityEngine.UI.CanvasScaler.ScaleMode.ScaleWithScreenSize)
-                original.scaler.referenceResolution = original.reference;
-            else original.scaler.scaleFactor = original.factor;
+            else
+            {
+                if (original.scaler.uiScaleMode == UnityEngine.UI.CanvasScaler.ScaleMode.ScaleWithScreenSize)
+                    original.scaler.referenceResolution = original.reference;
+                else original.scaler.scaleFactor = original.factor;
+                if (original.scaler.enabled && original.canvas.gameObject.activeInHierarchy)
+                {
+                    original.scaler.enabled = false;
+                    original.scaler.enabled = true;
+                }
+            }
         }
 
         static void RestoreCanvases()

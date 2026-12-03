@@ -63,12 +63,15 @@ partial class DowngradeAssemblies
         passes.Add(new Pass("perf", Scope.Game, HookEngineLookups));
         passes.Add(new Pass("perf", Scope.Game, HookMenuAnimators));
         passes.Add(new Pass("perf", Scope.Game, HookUiAnimators));
+        passes.Add(new Pass("perf", Scope.Game, HookDialogUi));
         passes.Add(new Pass("perf", Scope.Game, HookAchievementPages));
         passes.Add(new Pass("perf", Scope.All, HookSpawns));
         passes.Add(new Pass("perf", Scope.Game, HookCorpseRest));
         passes.Add(new Pass("gpu", Scope.Game, HookPerfGpuInstall));
         passes.Add(new Pass("gpu", Scope.Game, HookHealPulse));
         passes.Add(new Pass("gpu", Scope.Game, PinLensBlurPass));
+        passes.Add(new Pass("gpu", Scope.Game, HookWorldToScreenPoint));
+        passes.Add(new Pass("gpu", Scope.Game, FixGlitchTempRt));
         passes.Add(new Pass("perf", Scope.All, HookLoad));
         passes.Add(new Pass("physics", Scope.Game, HookPerfPhysicsInstall));
         passes.Add(new Pass("physics", Scope.Game, HookCharacterFixedUpdate));
