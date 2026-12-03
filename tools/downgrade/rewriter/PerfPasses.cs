@@ -464,6 +464,71 @@ partial class DowngradeAssemblies
         return count;
     }
 
+    // CinematicDialog UI clarity & performance (PerfUi.cs):
+    // - Awake ends with PerfUi.OnDialogAwake(this.transform, this.skip_canvas) so CinematicText and SkipCanvas
+    //   promote to native-resolution ScreenSpaceOverlay and SkipArrow's DialogArrow Animator is handed off on Frame 0.
+    // - CheckSkipCanvas ends with PerfUi.PromoteDialogCanvas(this.skip_canvas) so SkipCanvas stays Overlay.
+    // - Update routes RectTransform.set_anchoredPosition through PerfUi.SetDialogPosition to avoid dirtying the
+    //   dialog's 4 nested LayoutGroups every frame when the speaker hasn't moved.
+    static int HookDialogUi(ModuleDefinition module)
+    {
+        if (module.Assembly.Name.Name != "MRB.Game") return 0;
+        TypeDefinition dialog = GameType(module, "CinematicDialog");
+        if (dialog == null) return 0;
+        FieldDefinition skipCanvas = dialog.Fields.SingleOrDefault(f => f.Name == "skip_canvas");
+        MethodDefinition awake = dialog.Methods.SingleOrDefault(m => m.Name == "Awake" && m.HasBody && m.Parameters.Count == 0);
+        MethodDefinition checkSkip = dialog.Methods.SingleOrDefault(m => m.Name == "CheckSkipCanvas" && m.HasBody);
+        MethodDefinition update = dialog.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0);
+        if (skipCanvas == null || awake == null || checkSkip == null || update == null)
+        {
+            Count("perf CinematicDialog UI hooks", 0);
+            return 0;
+        }
+        MethodReference onDialogAwake = CompatMethod(module, "PerfUi", "OnDialogAwake");
+        MethodReference promoteCanvas = CompatMethod(module, "PerfUi", "PromoteDialogCanvas");
+        MethodReference setDialogPos = CompatMethod(module, "PerfUi", "SetDialogPosition");
+        MethodReference getTransform = Getter(module, dialog, "get_transform");
+
+        int count = 0;
+        foreach (Instruction ret in awake.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToArray())
+        {
+            InsertBeforeRetarget(awake, ret,
+                                 Instruction.Create(OpCodes.Ldarg_0),
+                                 Instruction.Create(OpCodes.Call, getTransform),
+                                 Instruction.Create(OpCodes.Ldarg_0),
+                                 Instruction.Create(OpCodes.Ldfld, skipCanvas),
+                                 Instruction.Create(OpCodes.Call, onDialogAwake));
+            count++;
+        }
+        ILProcessor checkIl = checkSkip.Body.GetILProcessor();
+        foreach (Instruction call in checkSkip.Body.Instructions.Where(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+                                                                            Calls(i, "UnityEngine.Canvas", "set_worldCamera")).ToArray())
+        {
+            InsertAfter(checkIl, call,
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldfld, skipCanvas),
+                        Instruction.Create(OpCodes.Call, promoteCanvas));
+            count++;
+        }
+        int posSites = 0;
+        foreach (Instruction call in update.Body.Instructions)
+        {
+            if (call.OpCode != OpCodes.Call && call.OpCode != OpCodes.Callvirt) continue;
+            var target = call.Operand as MethodReference;
+            if (target == null || target.Name != "set_anchoredPosition" ||
+                target.DeclaringType.FullName != "UnityEngine.RectTransform" ||
+                !HasParameters(target, "UnityEngine.Vector2"))
+                continue;
+            call.OpCode = OpCodes.Call;
+            call.Operand = setDialogPos;
+            posSites++;
+            count++;
+        }
+        Count("perf CinematicDialog UI hooks", count);
+        Count("perf CinematicDialog SetDialogPosition", posSites);
+        return count;
+    }
+
     // PerfAchievements (-mrb-ach-slide): Menu.BuildAchievementsList ends with
     //   PerfAchievements.Built(this.achievements, this.current_achievement_page);
     // and Menu.DoAchievementTransition (each frame of a left/right page slide) with

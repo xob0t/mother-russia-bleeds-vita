@@ -91,6 +91,22 @@ namespace MrbCompat
         readonly List<BloodMarkDriver> bloodDriverList = new List<BloodMarkDriver>();
         static readonly Color BloodIdle = new Color(0.2647059f, 0.048659172f, 0.048659172f, 1f);
         static readonly Color BloodBright = new Color(1f, 0f, 0f, 1f);
+
+        // CinematicText/Layout/Panel/SkipArrow's DialogArrow Animator loops m_AnchoredPosition.y (10..26, 1 s) and
+        // m_AnchoredPosition.x (-26). Because SkipArrow also carries a LayoutElement (ignoreLayout=1) inside 4 nested
+        // LayoutGroups, Animator invokes LayoutElement.OnDidApplyAnimationProperties -> LayoutRebuilder every frame
+        // (~7.5-8.3 ms/frame in PlayerUpdateCanvases while a dialog is open). Driving anchoredPosition directly keeps
+        // the exact bobbing animation with zero LayoutRebuilder rebuilds.
+        sealed class DialogArrowDriver
+        {
+            public int Id;
+            public Animator Anim;
+            public RectTransform Rect;
+            public CanvasGroup Group;
+            public float Phase;
+        }
+        readonly Dictionary<int, DialogArrowDriver> dialogArrowDrivers = new Dictionary<int, DialogArrowDriver>();
+        readonly List<DialogArrowDriver> dialogArrowList = new List<DialogArrowDriver>();
         static bool scoreDirect;
         int lastSceneHandle;
         string lastScene = "";
@@ -119,7 +135,7 @@ namespace MrbCompat
         {
             if (instance == null || (object)a == null) return a;
             int id = a.GetInstanceID();
-            if (instance.scoreDrivers.ContainsKey(id) || instance.bloodDrivers.ContainsKey(id)) return a;
+            if (instance.scoreDrivers.ContainsKey(id) || instance.bloodDrivers.ContainsKey(id) || instance.dialogArrowDrivers.ContainsKey(id)) return a;
             instance.idleHeld[id] = Time.unscaledTime + IdleHold;
             instance.idleSettled.Remove(id);
             if (instance.idlePaused.Remove(id))
@@ -237,6 +253,114 @@ namespace MrbCompat
                     ApplyBloodColor(d, Color.Lerp(BloodIdle, BloodBright, s));
                 }
             }
+        }
+
+        static DialogArrowDriver TakeOverDialogArrow(Animator a)
+        {
+            if (!idle || instance == null || (object)a == null) return null;
+            int id = a.GetInstanceID();
+            DialogArrowDriver d;
+            if (instance.dialogArrowDrivers.TryGetValue(id, out d)) return d;
+            RuntimeAnimatorController ctrl = a.runtimeAnimatorController;
+            if (ctrl == null || ctrl.name != "DialogArrow") return null;
+            RectTransform rt = a.transform as RectTransform;
+            if (rt == null) return null;
+            d = new DialogArrowDriver { Id = id, Anim = a, Rect = rt, Group = a.GetComponent<CanvasGroup>() };
+            instance.dialogArrowDrivers[id] = d;
+            instance.dialogArrowList.Add(d);
+            if (a.enabled)
+            {
+                a.enabled = false;
+                instance.stoppedByUs.Add(id);
+            }
+            return d;
+        }
+
+        void UpdateDialogArrowDrivers()
+        {
+            if (!idle)
+            {
+                for (int i = dialogArrowList.Count - 1; i >= 0; i--)
+                {
+                    DialogArrowDriver d = dialogArrowList[i];
+                    if (d.Anim != null && stoppedByUs.Remove(d.Id)) d.Anim.enabled = true;
+                }
+                dialogArrowList.Clear();
+                dialogArrowDrivers.Clear();
+                return;
+            }
+            float dt = Time.deltaTime;
+            for (int i = dialogArrowList.Count - 1; i >= 0; i--)
+            {
+                DialogArrowDriver d = dialogArrowList[i];
+                if (d.Anim == null || d.Rect == null)
+                {
+                    dialogArrowDrivers.Remove(d.Id);
+                    dialogArrowList.RemoveAt(i);
+                    continue;
+                }
+                if (d.Anim.enabled) d.Anim.enabled = false;
+                if (!d.Rect.gameObject.activeInHierarchy) continue;
+                if (d.Group != null && d.Group.alpha <= 0f) continue;
+                if (dt <= 0f) continue;
+                d.Phase += dt;
+                if (d.Phase >= 1f) d.Phase -= Mathf.Floor(d.Phase);
+                // Exact Idle_58.anim curve: x=-26, y=18 - 8*sin(2*pi*t) (18 -> 10 -> 18 -> 26 -> 18 over 1 s).
+                d.Rect.anchoredPosition = new Vector2(-26f, 18f - 8f * Mathf.Sin(d.Phase * 6.2831853f));
+            }
+        }
+
+        // CinematicDialog.Update writes Layout.anchoredPosition every frame even when the speaker hasn't moved,
+        // dirtying the dialog RectTransform and its 4 nested LayoutGroups. Skip no-op writes (< 0.1 canvas units).
+        public static void SetDialogPosition(RectTransform rt, Vector2 pos)
+        {
+            if (rt == null) return;
+            Vector2 cur = rt.anchoredPosition;
+            float dx = cur.x - pos.x, dy = cur.y - pos.y;
+            if (dx * dx + dy * dy < 0.01f) return;
+            rt.anchoredPosition = pos;
+        }
+
+        // Called from CinematicDialog.Awake and CheckSkipCanvas so newly activated dialogs (including chained ones)
+        // promote to crisp native ScreenSpaceOverlay and hand SkipArrow to DialogArrowDriver on Frame 0.
+        public static void OnDialogAwake(Transform dialogRoot, Transform skipCanvas)
+        {
+            if (dialogRoot != null)
+            {
+                Transform text = dialogRoot.Find("CinematicText");
+                if (text != null)
+                {
+                    PromoteDialogCanvas(text);
+                    Transform arrow = text.Find("Layout/Panel/SkipArrow");
+                    if (arrow != null) TakeOverDialogArrow(arrow.GetComponent<Animator>());
+                }
+            }
+            if (skipCanvas != null) PromoteDialogCanvas(skipCanvas);
+        }
+
+        public static void PromoteDialogCanvas(Transform canvasRoot)
+        {
+            if (canvasRoot == null) return;
+            Canvas c = canvasRoot.GetComponent<Canvas>();
+            if (c == null || !c.isRootCanvas) return;
+            if (disablePixelPerfect && c.pixelPerfect) c.pixelPerfect = false;
+            if (instance != null && c.name == "CinematicText")
+            {
+                int cid = c.GetInstanceID();
+                if (instance.cinematicSeen.Add(cid))
+                {
+                    instance.cinematicCanvases.Add(c);
+                    bool hasActive = HasActiveChild(c.transform);
+                    if (c.enabled != hasActive) c.enabled = hasActive;
+                }
+            }
+            if (!overlay || !OverlayNamed(c.name)) return;
+            if (c.renderMode != RenderMode.ScreenSpaceOverlay)
+            {
+                c.renderMode = RenderMode.ScreenSpaceOverlay;
+                PerfGpuRes.RestoreCanvas(c);
+            }
+            if (instance != null) instance.overlaid[c.GetInstanceID()] = c;
         }
 
         static void ApplyScoreColor(ScoreDriver d, Color c)
@@ -577,12 +701,22 @@ namespace MrbCompat
                 scoreDriverList.Clear();
                 bloodDrivers.Clear();
                 bloodDriverList.Clear();
+                dialogArrowDrivers.Clear();
+                dialogArrowList.Clear();
+                if (overlaid.Count > 0)
+                {
+                    var dead = new List<int>();
+                    foreach (var pair in overlaid)
+                        if (pair.Value == null) dead.Add(pair.Key);
+                    foreach (int id in dead) overlaid.Remove(id);
+                }
             }
             string activeScene = lastScene;
             if (activeScene == "Menu") return;
             SyncCinematicCanvases();
             if (scoreDriverList.Count > 0) UpdateScoreDrivers();
             if (bloodDriverList.Count > 0) UpdateBloodDrivers();
+            if (dialogArrowList.Count > 0) UpdateDialogArrowDrivers();
             long part = PerfCost.Start();
             Layouts();
             PerfCost.Stop("PerfUi layouts", part);
@@ -597,7 +731,8 @@ namespace MrbCompat
                 {
                     if (a == null || a.enabled || !a.gameObject.activeInHierarchy) continue;
                     int id = a.GetInstanceID();
-                    if (stoppedByUs.Contains(id) && !hiddenNow.Contains(id) && !idlePaused.Contains(id) && !scoreDrivers.ContainsKey(id) && !bloodDrivers.ContainsKey(id))
+                    if (stoppedByUs.Contains(id) && !hiddenNow.Contains(id) && !idlePaused.Contains(id) &&
+                        !scoreDrivers.ContainsKey(id) && !bloodDrivers.ContainsKey(id) && !dialogArrowDrivers.ContainsKey(id))
                         a.Update(dt);
                 }
             }
@@ -635,7 +770,7 @@ namespace MrbCompat
                 if (!a.gameObject.activeInHierarchy) continue;
                 count++;
                 int id = a.GetInstanceID();
-                if (TakeOverScore(a) != null || TakeOverBloodMark(a) != null)
+                if (TakeOverScore(a) != null || TakeOverBloodMark(a) != null || TakeOverDialogArrow(a) != null)
                 {
                     idleCount++;
                     continue;
@@ -752,9 +887,16 @@ namespace MrbCompat
         // _Game is converted too (in 4-3, leaving it camera-space cost 8 ms of uGUI a frame: 29 fps against 55), with
         // its full-screen children fitted to the screen (Fit): its Title card and Fade are 2000x1200 rects centred on
         // a camera-sized canvas, and as an overlay their edge showed as the red line.
-        static readonly string[] DefaultOverlayNames = { "_Global", "Player1UI", "Player2UI", "Player3UI", "Player4UI", "_Game" };
+        static readonly string[] DefaultOverlayNames = { "_Global", "Player1UI", "Player2UI", "Player3UI", "Player4UI", "_Game", "CinematicText", "SkipCanvas" };
         static string[] overlayNames = DefaultOverlayNames;
         readonly Dictionary<int, Canvas> overlaid = new Dictionary<int, Canvas>();
+
+        // CinematicText/Layout and SkipCanvas/SkipBackground are 1920x1080 containers anchored at (0,0) and
+        // positioned via anchoredPosition / localScale; Fit() must not stretch them to full-screen (0,0)-(1,1).
+        static bool ShouldFit(string name)
+        {
+            return name != "CinematicText" && name != "SkipCanvas";
+        }
 
         // A converted canvas's direct children that cover the whole canvas (full-screen fades, title cards, sized past
         // the camera's view) are stretched to the canvas exactly, so as an overlay their edges don't land on screen.
@@ -925,7 +1067,6 @@ namespace MrbCompat
                         bool hasActive = HasActiveChild(c.transform);
                         if (c.enabled != hasActive) c.enabled = hasActive;
                     }
-                    continue;
                 }
                 roots++;
                 step = PerfCost.Start();
@@ -943,7 +1084,7 @@ namespace MrbCompat
                 }
                 c.renderMode = RenderMode.ScreenSpaceOverlay;
                 PerfGpuRes.RestoreCanvas(c);
-                int fitted = Fit(c);
+                int fitted = ShouldFit(c.name) ? Fit(c) : 0;
                 IsolatePlayerScore(c);
                 names.Add(c.name + (fitted > 0 ? " (" + fitted + " fitted)" : ""));
                 overlaid[c.GetInstanceID()] = c;

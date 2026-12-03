@@ -108,4 +108,94 @@ partial class DowngradeAssemblies
         Count("gpu LensDistortionBlur.OnRenderImage Blit pass 0", count);
         return count;
     }
+
+    // PerfGpuRes (-mrb-gpu-res pixel): Camera.WorldToScreenPoint returns pixels of the scaled RenderTexture (480x270)
+    // instead of Screen.width x Screen.height (960x544), shifting CinematicDialog and PlayerTaunt bubbles halfway left
+    // and down. Route all Camera.WorldToScreenPoint(Vector3) calls in MRB.Game through PerfGpuRes.WorldToScreenPoint.
+    static int HookWorldToScreenPoint(ModuleDefinition module)
+    {
+        if (module.Assembly.Name.Name != "MRB.Game") return 0;
+        MethodReference worldToScreen = CompatMethod(module, "PerfGpuRes", "WorldToScreenPoint");
+        int count = 0;
+        foreach (MethodDefinition method in Bodies(module))
+        {
+            foreach (Instruction call in method.Body.Instructions)
+            {
+                if (call.OpCode != OpCodes.Call && call.OpCode != OpCodes.Callvirt) continue;
+                var target = call.Operand as MethodReference;
+                if (target == null || target.Name != "WorldToScreenPoint" ||
+                    target.DeclaringType.FullName != "UnityEngine.Camera" ||
+                    !HasParameters(target, "UnityEngine.Vector3"))
+                    continue;
+                call.OpCode = OpCodes.Call;
+                call.Operand = worldToScreen;
+                count++;
+            }
+        }
+        Count("gpu Camera.WorldToScreenPoint", count);
+        return count;
+    }
+
+    // Colorful.Glitch.OnRenderImage (Mode == Complete, used by every Delirium) has two bugs in the shipped game:
+    //   1. Calls RenderTexture.GetTemporary(source.width, source.width, 0, ARGB32) -> allocates a 480x480 square RT
+    //      instead of matching source's 480x270 dimensions;
+    //   2. Calls temporary.Release() instead of RenderTexture.ReleaseTemporary(temporary) -> leaks a TempBuffer every
+    //      frame, causing PerfGpuKeepRt to learn up to 9 leaked 480x480 RTs and exhaust CDRAM.
+    static int FixGlitchTempRt(ModuleDefinition module)
+    {
+        TypeDefinition glitch = GameType(module, "Colorful.Glitch");
+        if (glitch == null) return 0;
+        MethodDefinition render = glitch.Methods.FirstOrDefault(m => m.Name == "OnRenderImage" && m.HasBody);
+        if (render == null)
+        {
+            Count("gpu Glitch.OnRenderImage temp RT fix", 0);
+            return 0;
+        }
+        int fixedWidth = 0, fixedRelease = 0;
+        Instruction[] insns = render.Body.Instructions.ToArray();
+        for (int i = 0; i < insns.Length; i++)
+        {
+            Instruction call = insns[i];
+            if (call.OpCode != OpCodes.Call && call.OpCode != OpCodes.Callvirt) continue;
+            var target = call.Operand as MethodReference;
+            if (target == null) continue;
+            if (target.DeclaringType.FullName == "UnityEngine.RenderTexture" && target.Name == "GetTemporary" && target.Parameters.Count >= 2)
+            {
+                // Find the two preceding get_width calls (source.width, source.width) and replace the second with get_height.
+                var widthCalls = new System.Collections.Generic.List<Instruction>();
+                for (int j = i - 1; j >= 0 && j >= i - 12; j--)
+                {
+                    Instruction prev = insns[j];
+                    if (prev.OpCode != OpCodes.Call && prev.OpCode != OpCodes.Callvirt) continue;
+                    var pm = prev.Operand as MethodReference;
+                    if (pm != null && pm.Name == "get_width" && pm.Parameters.Count == 0 &&
+                        (pm.DeclaringType.FullName == "UnityEngine.RenderTexture" || pm.DeclaringType.FullName == "UnityEngine.Texture"))
+                        widthCalls.Add(prev);
+                }
+                if (widthCalls.Count == 2)
+                {
+                    var secondWidth = (MethodReference)widthCalls[0].Operand;
+                    MethodDefinition getHeight = secondWidth.DeclaringType.Resolve().Methods.FirstOrDefault(m => m.Name == "get_height" && m.Parameters.Count == 0);
+                    if (getHeight != null)
+                    {
+                        widthCalls[0].Operand = module.ImportReference(getHeight);
+                        fixedWidth++;
+                    }
+                }
+            }
+            else if (target.DeclaringType.FullName == "UnityEngine.RenderTexture" && target.Name == "Release" && target.Parameters.Count == 0)
+            {
+                MethodDefinition releaseTemp = target.DeclaringType.Resolve().Methods.FirstOrDefault(
+                    m => m.IsStatic && m.Name == "ReleaseTemporary" && m.Parameters.Count == 1 &&
+                         m.Parameters[0].ParameterType.FullName == "UnityEngine.RenderTexture");
+                if (releaseTemp == null) throw new InvalidOperationException("UnityEngine.RenderTexture has no ReleaseTemporary(RenderTexture)");
+                call.OpCode = OpCodes.Call;
+                call.Operand = module.ImportReference(releaseTemp);
+                fixedRelease++;
+            }
+        }
+        Count("gpu Glitch.OnRenderImage width->height", fixedWidth);
+        Count("gpu Glitch.OnRenderImage Release->ReleaseTemporary", fixedRelease);
+        return fixedWidth + fixedRelease;
+    }
 }

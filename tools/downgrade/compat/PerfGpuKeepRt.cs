@@ -41,7 +41,7 @@ namespace MrbCompat
 {
     public static class PerfGpuKeepRt
     {
-        const int MaxKept = 10, MaxSets = 32;
+        const int MaxKept = 10, MaxSameDesc = 2, MaxSets = 32;
         const long MaxBytes = 20L << 20;
         static bool on;
         static readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>();
@@ -227,8 +227,8 @@ namespace MrbCompat
                     // first drawn into: the next burst would make it then. So it is made here, once the level runs.
                     if (!rt.IsCreated())
                     {
-                        if (created++ == 0) start = System.Diagnostics.Stopwatch.GetTimestamp();
-                        rt.Create();
+                        if (start == 0) start = System.Diagnostics.Stopwatch.GetTimestamp();
+                        if (rt.Create()) created++;
                     }
                 }
             }
@@ -340,7 +340,7 @@ namespace MrbCompat
                     if (rt == null || rt.name == null) continue;
                     // the camera's chain (ImageEffects Temp) and the effects' own (TempBuffer <n> <w>x<h>): both Unity's pool
                     if (!rt.name.StartsWith("TempBuffer", StringComparison.Ordinal) && !rt.name.StartsWith("ImageEffects", StringComparison.Ordinal)) continue;
-                    if (rt.width <= 0 || rt.height <= 0) continue;
+                    if (rt.width <= 0 || rt.height <= 0 || !rt.IsCreated()) continue;
                     found++;
                     Desc d = Desc.From(rt);
                     string key = d.Text();
@@ -353,7 +353,8 @@ namespace MrbCompat
                     int have = 0;
                     foreach (Desc k in kept)
                         if (k.Text() == pair.Key.Text()) have++;
-                    for (int i = have; i < pair.Value && kept.Count < MaxKept; i++)
+                    int target = pair.Value > MaxSameDesc ? MaxSameDesc : pair.Value;
+                    for (int i = have; i < target && kept.Count < MaxKept; i++)
                     {
                         Desc d = pair.Key;
                         long size = d.Bytes();
